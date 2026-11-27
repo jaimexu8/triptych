@@ -7,11 +7,9 @@ services:
     user: "${TRIPTYCH_UID:-1000}:${TRIPTYCH_GID:-1000}"
     environment:
       TRIPTYCH_TOKEN: ${TRIPTYCH_TOKEN:?the launcher sets a session token}
-      TRIPTYCH_MOUNT_ROOT: ${TRIPTYCH_MOUNT_ROOT:?the launcher sets the mounted parent folder}
-      TRIPTYCH_MOUNT_TARGET: /host
+      TRIPTYCH_MOUNTS: ${TRIPTYCH_MOUNTS:?the launcher maps the mount roots}
     volumes:
       - ${TRIPTYCH_DATA_DIR:?the launcher sets the data folder}:/data
-      - ${TRIPTYCH_MOUNT_ROOT}:/host
     tmpfs:
       - /tmp
     stop_grace_period: 20s

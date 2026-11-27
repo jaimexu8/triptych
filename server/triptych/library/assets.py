@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+import json
+import logging
+import time
+from collections.abc import Callable
+from concurrent.futures import Future
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from triptych.blobs import BlobStore
+from triptych.catalog.db import Catalog, Row, transaction
+from triptych.jobs import Priority, WorkQueue
+from triptych.media import imaging, video
+
+log = logging.getLogger(__name__)
+
+AssetKind = Literal["thumb", "reel", "display"]
+
+
+@dataclass(frozen=True)
+class ReelSettings:
+    clip_ms: int = 1500
+    max_clips: int = 10
+
+
+@dataclass(frozen=True)
+class Asset:
+    data: bytes
+    meta: dict[str, object]
+
+
+class NotGeneratedError(Exception):
+    pass
+
+
+class Assets:
+    def __init__(
+        self,
+        catalog: Catalog,
+        blobs: BlobStore,
+        *,
+        work: WorkQueue,
+        roots: dict[int, Path],
+        reel_settings: Callable[[], ReelSettings],
+        on_change: Callable[[], None],
+    ) -> None:
+        self._catalog = catalog
+        self._blobs = blobs
+        self._work = work
+        self._roots = roots
+        self._reel_settings = reel_settings
+        self._on_change = on_change
+
+    def _source(self, media_id: int) -> tuple[Path, Row] | None:
+        row = (
+            self._catalog.conn()
+            .execute(
+                "SELECT local_folder_id, rel_path, type, ext, mtime, size_bytes, duration_ms, status "
+                "FROM media WHERE id = ?",
+                (media_id,),
+            )
+            .fetchone()
+        )
+        if row is None or row["local_folder_id"] is None:
+            return None
+        root = self._roots.get(int(row["local_folder_id"]))
+        if root is None:
+            return None
+        return root / row["rel_path"], row
+
+    def _fresh_meta(self, kind: AssetKind) -> dict[str, object]:
+        if kind == "reel":
+            settings = self._reel_settings()
+            return {"clip_ms": settings.clip_ms, "max_clips": settings.max_clips}
+        return {}
+
+    def get(self, media_id: int, kind: AssetKind) -> Asset | None:
+        row = (
+            self._catalog.conn()
+            .execute(
+                "SELECT a.blob_id, a.meta FROM asset a JOIN media m ON m.id = a.media_id "
+                "WHERE a.media_id = ? AND a.kind = ? AND a.source_mtime = m.mtime AND a.source_size = m.size_bytes",
+                (media_id, kind),
+            )
+            .fetchone()
+        )
+        if row is None:
+            return None
+        meta: dict[str, object] = json.loads(row["meta"]) if row["meta"] else {}
+        if any(meta.get(k) != v for k, v in self._fresh_meta(kind).items()):
+            return None
+        try:
+            return Asset(self._blobs.get(row["blob_id"]), meta)
+        except FileNotFoundError:
+            return None
+
+    def ensure(self, media_id: int, kind: AssetKind, priority: Priority) -> Future[object]:
+        return self._work.submit((kind, media_id), priority, lambda: self._generate(media_id, kind))
+
+    def _generate(self, media_id: int, kind: AssetKind) -> bool:
+        if self.get(media_id, kind) is not None:
+            return True
+        source = self._source(media_id)
+        if source is None:
+            raise NotGeneratedError("media is not available locally")
+        path, row = source
+        meta = self._fresh_meta(kind)
+        mtime, size = int(row["mtime"]), int(row["size_bytes"])
+        duration_ms: int | None = row["duration_ms"]
+        try:
+            if kind == "thumb":
+                if row["type"] == "image":
+                    data = imaging.thumbnail(path)
+                elif row["type"] == "video":
+                    data = video.poster(path, duration_ms)
+                else:
+                    raise NotGeneratedError("no thumbnail for this type")
+            elif kind == "display":
+                data = imaging.display_copy(path)
+            else:
+                settings = self._reel_settings()
+                clips = video.reel_plan(duration_ms or 0, settings.clip_ms, settings.max_clips)
+                if not clips:
+                    raise NotGeneratedError("video is too short for a reel")
+                data = video.reel(path, clips)
+                meta["clips"] = [{"source_ms": c.source_ms, "clip_ms": c.clip_ms} for c in clips]
+                meta["duration_ms"] = duration_ms
+        except (imaging.ImageUnreadableError, video.VideoError) as exc:
+            if kind == "thumb":
+                with transaction(self._catalog.conn()) as conn:
+                    conn.execute(
+                        "UPDATE media SET status = 'error', error = ? WHERE id = ? AND status = 'ok'",
+                        (f"cannot render preview ({type(exc).__name__})", media_id),
+                    )
+                self._on_change()
+            raise NotGeneratedError(str(exc)) from exc
+        blob_id = self._blobs.put(data)
+        conn = self._catalog.conn()
+        with transaction(conn):
+            old = conn.execute("SELECT blob_id FROM asset WHERE media_id = ? AND kind = ?", (media_id, kind)).fetchone()
+            conn.execute(
+                "INSERT INTO asset (media_id, kind, blob_id, bytes, meta, source_mtime, source_size, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (media_id, kind) DO UPDATE SET "
+                "blob_id = excluded.blob_id, bytes = excluded.bytes, meta = excluded.meta, "
+                "source_mtime = excluded.source_mtime, source_size = excluded.source_size, "
+                "created_at = excluded.created_at",
+                (media_id, kind, blob_id, len(data), json.dumps(meta), mtime, size, int(time.time() * 1000)),
+            )
+        if old is not None:
+            self._blobs.delete(old["blob_id"])
+        self._on_change()
+        return True
+
+    def sweep_orphans(self) -> int:
+        referenced = {r[0] for r in self._catalog.conn().execute("SELECT blob_id FROM asset")}
+        removed = 0
+        for blob_id in self._blobs.all_ids() - referenced:
+            self._blobs.delete(blob_id)
+            removed += 1
+        return removed

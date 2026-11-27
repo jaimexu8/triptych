@@ -187,8 +187,18 @@ def rename_item(
                 "rename",
                 media_id,
                 None,
-                before={"media_id": media_id, "name": old_name, "rel_path": old_rel, "local_folder_id": local_folder_id},
-                after={"media_id": media_id, "name": clean_name, "rel_path": new_rel, "local_folder_id": local_folder_id},
+                before={
+                    "media_id": media_id,
+                    "name": old_name,
+                    "rel_path": old_rel,
+                    "local_folder_id": local_folder_id,
+                },
+                after={
+                    "media_id": media_id,
+                    "name": clean_name,
+                    "rel_path": new_rel,
+                    "local_folder_id": local_folder_id,
+                },
             )
 
         # Update folder store
@@ -229,8 +239,18 @@ def rename_item(
                 "rename",
                 None,
                 folder_id,
-                before={"folder_id": folder_id, "name": old_name, "rel_path": old_rel, "local_folder_id": local_folder_id},
-                after={"folder_id": folder_id, "name": clean_name, "rel_path": new_rel, "local_folder_id": local_folder_id},
+                before={
+                    "folder_id": folder_id,
+                    "name": old_name,
+                    "rel_path": old_rel,
+                    "local_folder_id": local_folder_id,
+                },
+                after={
+                    "folder_id": folder_id,
+                    "name": clean_name,
+                    "rel_path": new_rel,
+                    "local_folder_id": local_folder_id,
+                },
             )
             # Update child folders and media rel_paths
             conn.execute(
@@ -363,7 +383,12 @@ def move_items(
                 mid,
                 None,
                 before={"media_id": mid, "folder_id": old_folder_id, "local_folder_id": src_lf_id, "rel_path": old_rel},
-                after={"media_id": mid, "folder_id": target_folder_id, "local_folder_id": dst_lf_id, "rel_path": new_rel},
+                after={
+                    "media_id": mid,
+                    "folder_id": target_folder_id,
+                    "local_folder_id": dst_lf_id,
+                    "rel_path": new_rel,
+                },
             )
 
         # Update folder stores

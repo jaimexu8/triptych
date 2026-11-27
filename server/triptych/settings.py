@@ -37,6 +37,9 @@ SPECS: dict[str, Spec] = {
     "focus_info_visible": Spec(True, bool),
     "video_loop": Spec(True, bool),
     "video_muted": Spec(False, bool),
+    "auto_advance_trash": Spec(True, bool),
+    "auto_advance_move": Spec(True, bool),
+    "auto_advance_tag": Spec(False, bool),
 }
 
 

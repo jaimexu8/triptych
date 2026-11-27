@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { getJson, send } from "../api";
 import { SettingsPage } from "../settings/SettingsPage";
 import { Hotbar, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
+import { BatchRenameModal, HistoryModal, MoveModal, NewFolderModal, SingleRenameModal } from "./FileModals";
 import { FocusView } from "./FocusView";
 import { Grid, type GridLayout, type RubberBand } from "./Grid";
 import { ListView } from "./ListView";
@@ -19,7 +20,21 @@ import {
   union,
   type Direction,
 } from "./selection";
-import type { BrowseParams, Item, Settings, Source, Status, View } from "./types";
+import { TagPicker } from "./TagPicker";
+import { ToastContainer, type ToastInfo } from "./Toast";
+import type {
+  ActionBatch,
+  BrowseParams,
+  Item,
+  PinnedTag,
+  SavedView,
+  Settings,
+  Source,
+  Status,
+  Tag,
+  TagGroup,
+  View,
+} from "./types";
 
 const STATUS_POLL_MS = 2000;
 const HOME: Nav = { view: "sources", folderId: null, flat: false };
@@ -44,6 +59,7 @@ export function Home({ onLock }: { onLock: () => void }) {
   const [back, setBack] = useState<Nav[]>([]);
   const [forward, setForward] = useState<Nav[]>([]);
   const [seed, setSeed] = useState(1);
+  const [search, setSearch] = useState("");
   const [selection, setSelection] = useState<Selection>(EMPTY);
   const [focusIndex, setFocusIndex] = useState<number | null>(null);
   const [focusOpen, setFocusOpen] = useState(remembered?.focusOpen ?? false);
@@ -52,35 +68,91 @@ export function Home({ onLock }: { onLock: () => void }) {
   const [sources, setSources] = useState<Source[]>([]);
   const [summary, setSummary] = useState({ count: 0, bytes: 0 });
   const [settingsAnchor, setSettingsAnchor] = useState<string | null>(null);
+
+  // Milestone 2 State
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [tagGroups, setTagGroups] = useState<TagGroup[]>([]);
+  const [pinnedTags, setPinnedTags] = useState<PinnedTag[]>([]);
+  const [savedViews, setSavedViews] = useState<SavedView[]>([]);
+  const [activeTagIds, setActiveTagIds] = useState<Set<number>>(new Set());
+  const [someTagIds, setSomeTagIds] = useState<Set<number>>(new Set());
+  const [tagPickerOpen, setTagPickerOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastInfo[]>([]);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+
+  // Modals state
+  const [singleRename, setSingleRename] = useState<{ id: number; name: string; kind: "media" | "folder" } | null>(null);
+  const [batchRename, setBatchRename] = useState<number[] | null>(null);
+  const [moveItems, setMoveItems] = useState<{ id: number; kind: "media" | "folder" }[] | null>(null);
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+
   const layout = useRef<GridLayout>({ columns: 1, tileWidth: 1, rowHeight: 1 });
   const rubberBase = useRef<Selection | null>(null);
   const video = useRef<HTMLVideoElement | null>(null);
   const generation = useRef(-1);
+
+  const loadTagsAndViews = useCallback(() => {
+    Promise.all([
+      getJson<{ tags: Tag[] }>("/api/tags"),
+      getJson<{ groups: TagGroup[] }>("/api/tag-groups"),
+      getJson<{ pinned: PinnedTag[] }>("/api/tags/pinned"),
+      getJson<{ views: SavedView[] }>("/api/saved-views"),
+    ])
+      .then(([t, g, p, v]) => {
+        setTags(t.tags);
+        setTagGroups(g.groups);
+        setPinnedTags(p.pinned);
+        setSavedViews(v.views);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const checkHistory = useCallback(() => {
+    getJson<{ batches: ActionBatch[] }>("/api/actions/history?limit=10")
+      .then((res) => {
+        setCanUndo(res.batches.some((b) => !b.undone));
+        setCanRedo(res.batches.some((b) => b.undone));
+      })
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     void getJson<Settings>("/api/settings").then(setSettings);
     void getJson<{ sources: Source[] }>("/api/sources").then((r) => {
       setSources(r.sources);
     });
-  }, []);
+    loadTagsAndViews();
+    checkHistory();
+  }, [loadTagsAndViews, checkHistory]);
 
   const updateSettings = useCallback((changes: Partial<Settings>) => {
     setSettings((current) => (current ? { ...current, ...changes } : current));
     void send<Settings>("PUT", "/api/settings", changes).catch(() => undefined);
   }, []);
 
-  const browseView: View = nav.view === "settings" ? "sources" : nav.view;
+  const browseView: View = nav.view === "settings" ? "sources" : nav.view === "important" ? "all" : nav.view;
+  const effectiveSearch = useMemo(() => {
+    if (nav.view === "important") {
+      return search.trim() ? `${search.trim()} is:important` : "is:important";
+    }
+    return search.trim() || undefined;
+  }, [nav.view, search]);
+
   const query: BrowseParams = useMemo(
     () => ({
       view: browseView,
       folder_id: nav.folderId,
-      flat: nav.flat,
+      flat: nav.view === "important" ? true : nav.flat,
       sort: settings?.sort_field ?? "name",
       desc: settings?.sort_desc ?? false,
       seed,
+      search: effectiveSearch,
     }),
-    [browseView, nav.folderId, nav.flat, settings?.sort_field, settings?.sort_desc, seed],
+    [browseView, nav.folderId, nav.flat, nav.view, settings?.sort_field, settings?.sort_desc, seed, effectiveSearch],
   );
+
   const list = useMemo(() => new PagedList(query), [query]);
   const version = useSyncExternalStore(list.subscribe, list.getVersion);
 
@@ -129,7 +201,57 @@ export function Home({ onLock }: { onLock: () => void }) {
     remembered = { nav, focusKey: focusItem?.key ?? null, focusOpen };
   }, [nav, focusItem, focusOpen]);
 
-  const hasSelection = activeSelection.all || activeSelection.keys.size > 0;
+  const hasSelection = activeSelection.all || activeSelection.keys.size > 0 || activeFocus !== null;
+
+  // Add toast
+  const addToast = useCallback((message: string, undoBatchId?: string) => {
+    const id = `${String(Date.now())}-${String(Math.random())}`;
+    const onUndo = undoBatchId
+      ? () => {
+          void send("POST", "/api/actions/undo", { batch_id: undoBatchId }).then(() => {
+            list.refresh();
+            checkHistory();
+          });
+        }
+      : undefined;
+    setToasts((prev) => [...prev, { id, message, undoBatchId, onUndo }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 6000);
+  }, [list, checkHistory]);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  // Update selection tags
+  useEffect(() => {
+    let cancelled = false;
+    if (activeFocus !== null && activeSelection.keys.size <= 1) {
+      const it = list.item(activeFocus);
+      if (it?.kind === "media") {
+        getJson<{ tag_ids: number[] }>(`/api/media/${String(it.id)}/tags`)
+          .then((res) => {
+            if (!cancelled) {
+              setActiveTagIds(new Set(res.tag_ids));
+              setSomeTagIds(new Set());
+            }
+          })
+          .catch(() => undefined);
+        return;
+      }
+    }
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setActiveTagIds(new Set());
+        setSomeTagIds(new Set());
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeFocus, activeSelection, list, version]);
+
   useEffect(() => {
     if (!hasSelection) return;
     let cancelled = false;
@@ -276,7 +398,7 @@ export function Home({ onLock }: { onLock: () => void }) {
 
   const focusUpDown = useCallback(
     async (direction: "up" | "down") => {
-      const flatView = nav.view === "all" || nav.view === "recent" || nav.flat;
+      const flatView = nav.view === "all" || nav.view === "recent" || nav.view === "important" || nav.flat;
       if (flatView) {
         await jumpFolder(direction === "down" ? 1 : -1);
         return;
@@ -295,11 +417,153 @@ export function Home({ onLock }: { onLock: () => void }) {
     [nav, activeFocus, list, navigate, parentNav, jumpFolder],
   );
 
+  // Helper to extract selected items
+  const getSelectedItems = useCallback((): { id: number; kind: "media" | "folder" }[] => {
+    if (activeSelection.keys.size > 0) {
+      const result: { id: number; kind: "media" | "folder" }[] = [];
+      for (const k of activeSelection.keys) {
+        const [prefix, rawId] = k.split(":");
+        if (rawId) {
+          result.push({
+            id: Number(rawId),
+            kind: prefix === "f" ? "folder" : "media",
+          });
+        }
+      }
+      return result;
+    }
+    if (activeFocus !== null) {
+      const it = list.item(activeFocus);
+      if (it) return [{ id: it.id, kind: it.kind }];
+    }
+    return [];
+  }, [activeSelection, activeFocus, list]);
+
+  const advanceSelection = useCallback(() => {
+    if (activeFocus === null) return;
+    const next = step(activeFocus, "right", 1, list.total);
+    if (next !== null) {
+      setFocusIndex(next);
+      const it = list.item(next);
+      if (it) setSelection(selectOnly(it.key, next));
+    }
+  }, [activeFocus, list]);
+
+  // Actions
+  const toggleImportant = useCallback(
+    async (targetMediaId?: number) => {
+      const items = targetMediaId !== undefined ? [{ id: targetMediaId, kind: "media" as const }] : getSelectedItems();
+      const mediaIds = items.filter((i) => i.kind === "media").map((i) => i.id);
+      if (mediaIds.length === 0) return;
+      const isFocusImportant = focusItem?.kind === "media" && focusItem.important;
+      const targetState = !isFocusImportant;
+      await send("POST", "/api/media/important/bulk", {
+        media_ids: mediaIds,
+        important: targetState,
+      });
+      list.refresh();
+      checkHistory();
+    },
+    [focusItem, getSelectedItems, list, checkHistory],
+  );
+
+  const toggleTag = useCallback(
+    async (tagId: number, targetMediaId?: number) => {
+      const items = targetMediaId !== undefined ? [{ id: targetMediaId, kind: "media" as const }] : getSelectedItems();
+      const mediaIds = items.filter((i) => i.kind === "media").map((i) => i.id);
+      if (mediaIds.length === 0) return;
+      await send("POST", "/api/tags/bulk", {
+        media_ids: mediaIds,
+        toggle_tag_ids: [tagId],
+      });
+      list.refresh();
+      checkHistory();
+      if (settings?.auto_advance_tag) {
+        advanceSelection();
+      }
+    },
+    [getSelectedItems, list, checkHistory, settings, advanceSelection],
+  );
+
+  const trashSelected = useCallback(async () => {
+    const items = getSelectedItems();
+    if (items.length === 0) return;
+    try {
+      const res = await send<{ batch_id: string; trashed_count: number }>("POST", "/api/actions/trash", {
+        items,
+      });
+      addToast(`Moved ${String(res.trashed_count)} items to trash`, res.batch_id);
+      list.refresh();
+      checkHistory();
+      if (settings?.auto_advance_trash) {
+        advanceSelection();
+      }
+    } catch (err: unknown) {
+      addToast(err instanceof Error ? err.message : "Trash failed");
+    }
+  }, [getSelectedItems, list, checkHistory, addToast, settings, advanceSelection]);
+
+  const onRename = useCallback(() => {
+    const items = getSelectedItems();
+    if (items.length === 0) return;
+    if (items.length === 1 && items[0]) {
+      const it = list.item(activeFocus ?? 0);
+      setSingleRename({ id: items[0].id, kind: items[0].kind, name: it?.name ?? "" });
+    } else {
+      const mediaIds = items.filter((i) => i.kind === "media").map((i) => i.id);
+      if (mediaIds.length > 0) setBatchRename(mediaIds);
+    }
+  }, [getSelectedItems, list, activeFocus]);
+
+  const onMove = useCallback(() => {
+    const items = getSelectedItems();
+    if (items.length === 0) return;
+    setMoveItems(items);
+  }, [getSelectedItems]);
+
+  const onProject = useCallback(() => {
+    addToast("Projects arrive in milestone 3");
+  }, [addToast]);
+
+  const handleUndo = useCallback(async () => {
+    try {
+      const res = await send<{ description: string }>("POST", "/api/actions/undo");
+      addToast(`Undone: ${res.description}`);
+      list.refresh();
+      checkHistory();
+    } catch {
+      addToast("Nothing to undo");
+    }
+  }, [addToast, list, checkHistory]);
+
+  const handleRedo = useCallback(async () => {
+    try {
+      const res = await send<{ description: string }>("POST", "/api/actions/redo");
+      addToast(`Redone: ${res.description}`);
+      list.refresh();
+      checkHistory();
+    } catch {
+      addToast("Nothing to redo");
+    }
+  }, [addToast, list, checkHistory]);
+
+  const handleUndoTo = useCallback(
+    async (batchId: string) => {
+      await send("POST", "/api/actions/undo-to", { batch_id: batchId });
+      addToast("Restored history state");
+      list.refresh();
+      checkHistory();
+    },
+    [addToast, list, checkHistory],
+  );
+
+  // Keyboard navigation & shortcuts
   useEffect(() => {
     if (nav.view === "settings" || !settings) return;
     const onKey = (e: KeyboardEvent) => {
       if (isTyping(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
+
       if ((e.altKey && e.key === "ArrowLeft") || (e.metaKey && e.key === "[")) {
         e.preventDefault();
         goBack();
@@ -318,6 +582,78 @@ export function Home({ onLock }: { onLock: () => void }) {
         updateSettings({ hotbar_visible: !settings.hotbar_visible });
         return;
       }
+
+      // Undo / Redo
+      if (mod && (e.key === "z" || e.key === "Z")) {
+        e.preventDefault();
+        if (e.shiftKey) void handleRedo();
+        else void handleUndo();
+        return;
+      }
+      if (mod && (e.key === "y" || e.key === "Y")) {
+        e.preventDefault();
+        void handleRedo();
+        return;
+      }
+
+      // New folder: Shift+N
+      if (e.shiftKey && (e.key === "N" || e.key === "n") && !mod) {
+        e.preventDefault();
+        setNewFolderOpen(true);
+        return;
+      }
+
+      // Pinned tag 1-9
+      if (/^[1-9]$/.test(e.key) && !mod && !e.altKey) {
+        e.preventDefault();
+        const slot = Number(e.key);
+        const pinned = pinnedTags.find((p) => p.slot === slot);
+        if (pinned) void toggleTag(pinned.tag.id);
+        return;
+      }
+
+      // Tags picker: T
+      if ((e.key === "t" || e.key === "T") && !mod && !e.altKey) {
+        e.preventDefault();
+        setTagPickerOpen((o) => !o);
+        return;
+      }
+
+      // Important: I
+      if ((e.key === "i" || e.key === "I") && !mod && !e.altKey) {
+        e.preventDefault();
+        void toggleImportant();
+        return;
+      }
+
+      // Rename: F2 or R
+      if ((e.key === "F2" || ((e.key === "r" || e.key === "R") && !mod && !e.altKey)) && hasSelection) {
+        e.preventDefault();
+        onRename();
+        return;
+      }
+
+      // Move: M
+      if ((e.key === "m" || e.key === "M") && !mod && !e.altKey && hasSelection) {
+        e.preventDefault();
+        onMove();
+        return;
+      }
+
+      // Project: P
+      if ((e.key === "p" || e.key === "P") && !mod && !e.altKey) {
+        e.preventDefault();
+        onProject();
+        return;
+      }
+
+      // Trash: Delete or Backspace
+      if ((e.key === "Delete" || e.key === "Backspace") && hasSelection && !focusOpen) {
+        e.preventDefault();
+        void trashSelected();
+        return;
+      }
+
       if (focusOpen) {
         if (e.key === "Escape") {
           setFocusOpen(false);
@@ -339,6 +675,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         }
         return;
       }
+
       const direction = ARROWS[e.key];
       if (direction && !e.altKey) {
         e.preventDefault();
@@ -362,6 +699,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         });
         return;
       }
+
       if (e.key === "Enter" && activeFocus !== null) {
         e.preventDefault();
         openIndex(activeFocus);
@@ -375,6 +713,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         if (up) navigate(up.nav, up.key);
       }
     };
+
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
@@ -386,9 +725,19 @@ export function Home({ onLock }: { onLock: () => void }) {
     activeFocus,
     list,
     activeSelection,
+    hasSelection,
+    pinnedTags,
     goBack,
     goForward,
     updateSettings,
+    handleUndo,
+    handleRedo,
+    toggleTag,
+    toggleImportant,
+    trashSelected,
+    onRename,
+    onMove,
+    onProject,
     openIndex,
     focusUpDown,
     parentNav,
@@ -427,6 +776,11 @@ export function Home({ onLock }: { onLock: () => void }) {
         showInfo={settings.focus_info_visible}
         loop={settings.video_loop}
         muted={settings.video_muted}
+        tags={tags}
+        tagGroups={tagGroups}
+        onToggleTag={(mediaId, tagId) => void toggleTag(tagId, mediaId)}
+        onToggleImportant={(mediaId) => void toggleImportant(mediaId)}
+        onTagCreated={(tag) => { setTags((prev) => [...prev, tag]); }}
         onVideo={onVideo}
       />
     );
@@ -479,6 +833,9 @@ export function Home({ onLock }: { onLock: () => void }) {
         sortDesc={settings.sort_desc}
         sidebarVisible={settings.sidebar_visible}
         hotbarVisible={settings.hotbar_visible}
+        search={search}
+        tags={tags}
+        tagGroups={tagGroups}
         onNavigate={(next) => {
           navigate(next);
         }}
@@ -504,52 +861,105 @@ export function Home({ onLock }: { onLock: () => void }) {
         onFlat={(flat) => {
           navigate({ ...nav, flat });
         }}
+        onSearch={setSearch}
+        onSavedViewCreated={loadTagsAndViews}
       />
+
       {settings.sidebar_visible && (
         <Sidebar
           nav={nav}
           sources={sources}
           rootFolderId={rootFolderId}
+          savedViews={savedViews}
+          tags={tags}
           onNavigate={(next) => {
             navigate(next);
           }}
+          onSelectSavedView={(view) => {
+            setSearch(view.query);
+            navigate({ view: "all", folderId: null, flat: true });
+          }}
+          onDeleteSavedView={(id) => {
+            void send("DELETE", `/api/saved-views/${String(id)}`).then(loadTagsAndViews);
+          }}
+          onSelectTag={(tagName) => {
+            setSearch(`tag:"${tagName}"`);
+            navigate({ view: "all", folderId: null, flat: true });
+          }}
+          onOpenHistory={() => { setHistoryOpen(true); }}
           onLock={lock}
           onQuit={quit}
         />
       )}
+
       <main className="main">
         {main}
         {empty && !showFocus && nav.view !== "settings" && <EmptyState view={nav.view} sources={sources.length} />}
       </main>
+
       {settings.hotbar_visible && (
-        <Hotbar
-          focusOpen={showFocus}
-          position={activeFocus !== null ? `${String(activeFocus + 1)} / ${String(total)}` : ""}
-          showInfo={settings.focus_info_visible}
-          loop={settings.video_loop}
-          muted={settings.video_muted}
-          isVideo={focusItem?.kind === "media" && focusItem.type === "video"}
-          canOpen={activeFocus !== null}
-          onOpen={() => {
-            if (activeFocus !== null) openIndex(activeFocus);
-          }}
-          onClose={() => {
-            setFocusOpen(false);
-          }}
-          onSelectAll={() => {
-            setSelection((s) => selectAll(s));
-          }}
-          onInfo={() => {
-            updateSettings({ focus_info_visible: !settings.focus_info_visible });
-          }}
-          onLoop={() => {
-            updateSettings({ video_loop: !settings.video_loop });
-          }}
-          onMute={() => {
-            updateSettings({ video_muted: !settings.video_muted });
-          }}
-        />
+        <div style={{ position: "relative" }}>
+          {tagPickerOpen && (
+            <TagPicker
+              tags={tags}
+              tagGroups={tagGroups}
+              activeTagIds={activeTagIds}
+              someTagIds={someTagIds}
+              onToggleTag={(tagId) => void toggleTag(tagId)}
+              onTagCreated={(tag) => { setTags((prev) => [...prev, tag]); }}
+              onClose={() => { setTagPickerOpen(false); }}
+            />
+          )}
+
+          <Hotbar
+            focusOpen={showFocus}
+            position={activeFocus !== null ? `${String(activeFocus + 1)} / ${String(total)}` : ""}
+            showInfo={settings.focus_info_visible}
+            loop={settings.video_loop}
+            muted={settings.video_muted}
+            isVideo={focusItem?.kind === "media" && focusItem.type === "video"}
+            canOpen={activeFocus !== null}
+            hasSelection={hasSelection}
+            pinnedTags={pinnedTags}
+            activeTagIds={activeTagIds}
+            someTagIds={someTagIds}
+            isImportant={focusItem?.kind === "media" && focusItem.important}
+            canUndo={canUndo}
+            canRedo={canRedo}
+            onOpen={() => {
+              if (activeFocus !== null) openIndex(activeFocus);
+            }}
+            onClose={() => {
+              setFocusOpen(false);
+            }}
+            onSelectAll={() => {
+              setSelection((s) => selectAll(s));
+            }}
+            onInfo={() => {
+              updateSettings({ focus_info_visible: !settings.focus_info_visible });
+            }}
+            onLoop={() => {
+              updateSettings({ video_loop: !settings.video_loop });
+            }}
+            onMute={() => {
+              updateSettings({ video_muted: !settings.video_muted });
+            }}
+            onTogglePinnedTag={(slot) => {
+              const pinned = pinnedTags.find((p) => p.slot === slot);
+              if (pinned) void toggleTag(pinned.tag.id);
+            }}
+            onToggleTagsPicker={() => { setTagPickerOpen((o) => !o); }}
+            onToggleImportant={() => void toggleImportant()}
+            onRename={onRename}
+            onMove={onMove}
+            onTrash={() => void trashSelected()}
+            onProject={onProject}
+            onUndo={() => void handleUndo()}
+            onRedo={() => void handleRedo()}
+          />
+        </div>
       )}
+
       <StatusBar
         total={total}
         selected={selectedCount}
@@ -561,6 +971,71 @@ export function Home({ onLock }: { onLock: () => void }) {
           setSettingsAnchor("errors");
         }}
       />
+
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+
+      {/* Modals */}
+      {singleRename && (
+        <SingleRenameModal
+          name={singleRename.name}
+          onClose={() => { setSingleRename(null); }}
+          onRename={async (newName) => {
+            const res = await send<{ batch_id: string }>("POST", "/api/actions/rename", {
+              item_id: singleRename.id,
+              kind: singleRename.kind,
+              new_name: newName,
+            });
+            addToast(`Renamed to "${newName}"`, res.batch_id);
+            list.refresh();
+            checkHistory();
+          }}
+        />
+      )}
+
+      {batchRename && (
+        <BatchRenameModal
+          mediaIds={batchRename}
+          onClose={() => { setBatchRename(null); }}
+          onApplied={(desc, batchId) => {
+            addToast(desc, batchId);
+            list.refresh();
+            checkHistory();
+          }}
+        />
+      )}
+
+      {moveItems && (
+        <MoveModal
+          items={moveItems}
+          onClose={() => { setMoveItems(null); }}
+          onMoved={(desc, batchId) => {
+            addToast(desc, batchId);
+            list.refresh();
+            checkHistory();
+            if (settings.auto_advance_move) advanceSelection();
+          }}
+          onNewFolder={() => { setNewFolderOpen(true); }}
+        />
+      )}
+
+      {newFolderOpen && (
+        <NewFolderModal
+          currentFolderId={nav.folderId}
+          onClose={() => { setNewFolderOpen(false); }}
+          onCreated={(desc, batchId) => {
+            addToast(desc, batchId);
+            list.refresh();
+            checkHistory();
+          }}
+        />
+      )}
+
+      {historyOpen && (
+        <HistoryModal
+          onClose={() => { setHistoryOpen(false); }}
+          onUndoTo={handleUndoTo}
+        />
+      )}
     </div>
   );
 }
@@ -570,5 +1045,6 @@ function EmptyState({ view, sources }: { view: Nav["view"]; sources: number }) {
   if (view === "sources" && sources === 0) text = "No local folders yet. Add one in Settings › Local folders.";
   else if (view === "recent") text = "Files you open in Triptych appear here.";
   else if (view === "all") text = "No images or videos found yet.";
+  else if (view === "important") text = "No files marked as important yet.";
   return <div className="empty">{text}</div>;
 }

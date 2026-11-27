@@ -4,7 +4,15 @@ import type { BrowsePage, BrowseParams, Crumb, Item } from "./types";
 export const PAGE = 200;
 
 function params(p: BrowseParams): Record<string, string | number | boolean | null> {
-  return { view: p.view, folder_id: p.folder_id, flat: p.flat, sort: p.sort, desc: p.desc, seed: p.seed };
+  return {
+    view: p.view,
+    folder_id: p.folder_id,
+    flat: p.flat,
+    sort: p.sort,
+    desc: p.desc,
+    seed: p.seed,
+    search: p.search ?? null,
+  };
 }
 
 export class PagedList {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, getJson, send } from "../api";
 import { formatCount, formatDate } from "../library/format";
-import type { Settings, Source } from "../library/types";
+import type { Settings, Source, Tag, TagGroup } from "../library/types";
 
 interface Props {
   settings: Settings;
@@ -103,6 +103,36 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit }: Pro
   const [newPass, setNewPass] = useState("");
   const [passMessage, setPassMessage] = useState<string | null>(null);
   const errorsRef = useRef<HTMLElement>(null);
+
+  // Tag management
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [tagGroups, setTagGroups] = useState<TagGroup[]>([]);
+  const [newGroupName, setNewGroupName] = useState("");
+  const [newGroupExclusive, setNewGroupExclusive] = useState(false);
+  const [newTagName, setNewTagName] = useState("");
+  const [newTagGroupId, setNewTagGroupId] = useState<number | "">("");
+  const [newTagColor, setNewTagColor] = useState("#df3c85");
+  const [newTagPinned, setNewTagPinned] = useState<number | "">("");
+  const [newTagImplies, setNewTagImplies] = useState(false);
+  const [mergeSource, setMergeSource] = useState<number | "">("");
+  const [mergeTarget, setMergeTarget] = useState<number | "">("");
+  const [tagMessage, setTagMessage] = useState<string | null>(null);
+
+  const loadTags = () => {
+    Promise.all([
+      getJson<{ tags: Tag[] }>("/api/tags"),
+      getJson<{ groups: TagGroup[] }>("/api/tag-groups"),
+    ])
+      .then(([t, g]) => {
+        setTags(t.tags);
+        setTagGroups(g.groups);
+      })
+      .catch(() => undefined);
+  };
+
+  useEffect(() => {
+    loadTags();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -343,6 +373,299 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit }: Pro
             onChange({ hotbar_visible: v });
           }}
         />
+      </section>
+
+      <section aria-labelledby="advance">
+        <h2 id="advance">Auto-advance</h2>
+        <Toggle
+          label="Advance selection on trash"
+          hint="Select the next item automatically when trashing."
+          value={settings.auto_advance_trash}
+          onChange={(v) => {
+            onChange({ auto_advance_trash: v });
+          }}
+        />
+        <Toggle
+          label="Advance selection on move"
+          hint="Select the next item automatically when moving to another folder."
+          value={settings.auto_advance_move}
+          onChange={(v) => {
+            onChange({ auto_advance_move: v });
+          }}
+        />
+        <Toggle
+          label="Advance selection on tagging"
+          hint="Select the next item automatically when toggling tags."
+          value={settings.auto_advance_tag}
+          onChange={(v) => {
+            onChange({ auto_advance_tag: v });
+          }}
+        />
+      </section>
+
+      <section aria-labelledby="tags">
+        <h2 id="tags">Tags and Groups</h2>
+        {tagMessage && <p style={{ color: "var(--hl)" }}>{tagMessage}</p>}
+
+        {/* Existing Groups and Tags */}
+        <div style={{ display: "grid", gap: 14, marginBottom: 20 }}>
+          {tagGroups.map((g) => {
+            const grpTags = tags.filter((t) => t.group_id === g.id);
+            return (
+              <div
+                key={g.id}
+                style={{
+                  border: "1px solid var(--border)",
+                  borderRadius: "var(--radius)",
+                  padding: 12,
+                  background: "var(--surface)",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                  <strong>
+                    {g.name} {g.exclusive ? <span className="chip">exclusive (radio)</span> : null}
+                  </strong>
+                  <button
+                    className="danger"
+                    style={{ fontSize: 11, padding: "2px 6px" }}
+                    onClick={() => {
+                      void send("DELETE", `/api/tag-groups/${String(g.id)}`).then(() => {
+                        setTagMessage(`Deleted group ${g.name}`);
+                        loadTags();
+                      });
+                    }}
+                  >
+                    Delete group
+                  </button>
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {grpTags.map((t) => (
+                    <span key={t.id} className="tag-badge active" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      {t.color && <span className="dot" style={{ background: t.color }} />}
+                      <span>{t.name}</span>
+                      {t.pinned_slot && <kbd style={{ fontSize: 10 }}>{t.pinned_slot}</kbd>}
+                      {t.implies_important && <span title="Implies important">★</span>}
+                      <button
+                        type="button"
+                        className="ghost"
+                        style={{ padding: 0, fontSize: 10, color: "var(--muted)" }}
+                        onClick={() => {
+                          void send("DELETE", `/api/tags/${String(t.id)}`).then(() => {
+                            setTagMessage(`Deleted tag ${t.name}`);
+                            loadTags();
+                          });
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  ))}
+                  {grpTags.length === 0 && <span className="muted" style={{ fontSize: 12 }}>No tags in this group</span>}
+                </div>
+              </div>
+            );
+          })}
+
+          {/* Ungrouped tags */}
+          <div
+            style={{
+              border: "1px solid var(--border)",
+              borderRadius: "var(--radius)",
+              padding: 12,
+              background: "var(--surface)",
+            }}
+          >
+            <div style={{ fontWeight: 600, marginBottom: 8 }}>Ungrouped tags</div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {tags
+                .filter((t) => t.group_id === null)
+                .map((t) => (
+                  <span key={t.id} className="tag-badge active" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    {t.color && <span className="dot" style={{ background: t.color }} />}
+                    <span>{t.name}</span>
+                    {t.pinned_slot && <kbd style={{ fontSize: 10 }}>{t.pinned_slot}</kbd>}
+                    {t.implies_important && <span title="Implies important">★</span>}
+                    <button
+                      type="button"
+                      className="ghost"
+                      style={{ padding: 0, fontSize: 10, color: "var(--muted)" }}
+                      onClick={() => {
+                        void send("DELETE", `/api/tags/${String(t.id)}`).then(() => {
+                          setTagMessage(`Deleted tag ${t.name}`);
+                          loadTags();
+                        });
+                      }}
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Create Group Form */}
+        <form
+          className="inline-form"
+          style={{ marginBottom: 16 }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!newGroupName.trim()) return;
+            send("POST", "/api/tag-groups", {
+              name: newGroupName.trim(),
+              exclusive: newGroupExclusive,
+            })
+              .then(() => {
+                setTagMessage(`Created group "${newGroupName.trim()}"`);
+                setNewGroupName("");
+                setNewGroupExclusive(false);
+                loadTags();
+              })
+              .catch(() => { setTagMessage("Failed to create group"); });
+          }}
+        >
+          <input
+            type="text"
+            placeholder="New group name (e.g. Rating, Status)"
+            value={newGroupName}
+            onChange={(e) => { setNewGroupName(e.target.value); }}
+          />
+          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+            <input
+              type="checkbox"
+              checked={newGroupExclusive}
+              onChange={(e) => { setNewGroupExclusive(e.target.checked); }}
+            />
+            Exclusive
+          </label>
+          <button type="submit" disabled={!newGroupName.trim()}>
+            Add group
+          </button>
+        </form>
+
+        {/* Create Tag Form */}
+        <form
+          style={{ display: "grid", gap: 8, marginBottom: 16, padding: 12, border: "1px solid var(--border)", borderRadius: "var(--radius)" }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!newTagName.trim()) return;
+            send("POST", "/api/tags", {
+              name: newTagName.trim(),
+              group_id: newTagGroupId === "" ? null : newTagGroupId,
+              color: newTagColor,
+              pinned_slot: newTagPinned === "" ? null : newTagPinned,
+              implies_important: newTagImplies,
+            })
+              .then(() => {
+                setTagMessage(`Created tag "${newTagName.trim()}"`);
+                setNewTagName("");
+                setNewTagPinned("");
+                setNewTagImplies(false);
+                loadTags();
+              })
+              .catch(() => { setTagMessage("Failed to create tag"); });
+          }}
+        >
+          <div style={{ fontWeight: 600, fontSize: 13 }}>Create new tag</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <input
+              type="text"
+              placeholder="Tag name"
+              value={newTagName}
+              onChange={(e) => { setNewTagName(e.target.value); }}
+              style={{ flex: 1, minWidth: 140 }}
+            />
+            <select
+              value={newTagGroupId}
+              onChange={(e) => { setNewTagGroupId(e.target.value === "" ? "" : Number(e.target.value)); }}
+            >
+              <option value="">No group</option>
+              {tagGroups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            <input
+              type="color"
+              value={newTagColor}
+              onChange={(e) => { setNewTagColor(e.target.value); }}
+              title="Tag color"
+              style={{ width: 36, height: 32, padding: 2, background: "transparent", border: "1px solid var(--border)", borderRadius: "var(--radius)" }}
+            />
+            <select
+              value={newTagPinned}
+              onChange={(e) => { setNewTagPinned(e.target.value === "" ? "" : Number(e.target.value)); }}
+              title="Pinned shortcut slot"
+            >
+              <option value="">Not pinned</option>
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((slot) => (
+                <option key={slot} value={slot}>
+                  Slot {slot}
+                </option>
+              ))}
+            </select>
+            <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={newTagImplies}
+                onChange={(e) => { setNewTagImplies(e.target.checked); }}
+              />
+              ★ Implies important
+            </label>
+            <button type="submit" disabled={!newTagName.trim()} className="primary">
+              Create tag
+            </button>
+          </div>
+        </form>
+
+        {/* Merge Tags Tool */}
+        <form
+          className="inline-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (mergeSource === "" || mergeTarget === "" || mergeSource === mergeTarget) return;
+            send("POST", "/api/tags/merge", {
+              source_tag_id: mergeSource,
+              target_tag_id: mergeTarget,
+            })
+              .then(() => {
+                setTagMessage("Tags merged successfully");
+                setMergeSource("");
+                setMergeTarget("");
+                loadTags();
+              })
+              .catch(() => { setTagMessage("Failed to merge tags"); });
+          }}
+        >
+          <span style={{ fontSize: 13, alignSelf: "center" }}>Merge:</span>
+          <select
+            value={mergeSource}
+            onChange={(e) => { setMergeSource(e.target.value === "" ? "" : Number(e.target.value)); }}
+          >
+            <option value="">Source tag…</option>
+            {tags.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+          <span style={{ fontSize: 13, alignSelf: "center" }}>into:</span>
+          <select
+            value={mergeTarget}
+            onChange={(e) => { setMergeTarget(e.target.value === "" ? "" : Number(e.target.value)); }}
+          >
+            <option value="">Target tag…</option>
+            {tags.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+          <button type="submit" disabled={mergeSource === "" || mergeTarget === "" || mergeSource === mergeTarget}>
+            Merge tags
+          </button>
+        </form>
       </section>
 
       <section aria-labelledby="errors" ref={errorsRef}>

@@ -65,6 +65,7 @@ export interface BrowseParams {
   sort: SortField;
   desc: boolean;
   seed: number;
+  search?: string | undefined;
 }
 
 export interface MediaInfo {
@@ -86,7 +87,12 @@ export interface MediaInfo {
   folder_id: number | null;
   breadcrumb: Crumb[];
   tags: string[];
+  tag_details?: { id: number; name: string; color: string | null; group_id: number | null; group_name: string | null }[];
   important: boolean;
+  important_direct?: boolean;
+  important_via_folder?: boolean;
+  important_via_tag?: boolean;
+  importance_reason?: "direct" | "folder" | "tag" | "none";
   view: "image" | "display" | "video" | "stream" | "none";
 }
 
@@ -121,6 +127,60 @@ export interface Settings {
   focus_info_visible: boolean;
   video_loop: boolean;
   video_muted: boolean;
+  auto_advance_trash: boolean;
+  auto_advance_move: boolean;
+  auto_advance_tag: boolean;
+}
+
+export interface Tag {
+  id: number;
+  name: string;
+  group_id: number | null;
+  group_name?: string | null;
+  color: string | null;
+  pinned_slot: number | null;
+  implies_important: boolean;
+}
+
+export interface TagGroup {
+  id: number;
+  name: string;
+  parent_id: number | null;
+  exclusive: boolean;
+  tags?: Tag[];
+  children?: TagGroup[];
+}
+
+export interface PinnedTag {
+  slot: number;
+  tag: Tag;
+}
+
+export interface SavedView {
+  id: number;
+  name: string;
+  query: string;
+  icon: string | null;
+  sort_order: number;
+  created_at: number;
+}
+
+export interface ActionBatch {
+  batch_id: string;
+  action_type: string;
+  description: string;
+  item_count: number;
+  timestamp: number;
+  undone: boolean;
+}
+
+export interface FolderEntry {
+  id: number;
+  name: string;
+  rel_path: string;
+  parent_id: number | null;
+  local_folder_id: number;
+  host_path: string;
 }
 
 export interface ListColumns {

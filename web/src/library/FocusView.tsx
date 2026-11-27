@@ -5,7 +5,7 @@ import { previewSummary } from "./FolderPopover";
 import { formatBytes, formatDate, formatDuration } from "./format";
 import { BROWSER_IMAGE, fileUrl, thumbUrl } from "./media";
 import type { PagedList } from "./pagedList";
-import type { BrowsePage, FolderPreview, Item, MediaInfo, MediaItem } from "./types";
+import type { BrowsePage, FolderPreview, Item, MediaInfo, MediaItem, Tag, TagGroup } from "./types";
 
 interface Props {
   list: PagedList;
@@ -13,6 +13,11 @@ interface Props {
   showInfo: boolean;
   loop: boolean;
   muted: boolean;
+  tags?: Tag[];
+  tagGroups?: TagGroup[];
+  onToggleTag?: ((mediaId: number, tagId: number) => void) | undefined;
+  onToggleImportant?: ((mediaId: number) => void) | undefined;
+  onTagCreated?: ((tag: Tag) => void) | undefined;
   onVideo: (video: HTMLVideoElement | null) => void;
 }
 
@@ -29,7 +34,19 @@ function prefetch(item: Item | undefined): void {
   }
 }
 
-export function FocusView({ list, index, showInfo, loop, muted, onVideo }: Props) {
+export function FocusView({
+  list,
+  index,
+  showInfo,
+  loop,
+  muted,
+  tags = [],
+  tagGroups = [],
+  onToggleTag,
+  onToggleImportant,
+  onTagCreated,
+  onVideo,
+}: Props) {
   const item = list.item(index);
 
   useEffect(() => {
@@ -44,7 +61,19 @@ export function FocusView({ list, index, showInfo, loop, muted, onVideo }: Props
       {item.kind === "folder" ? (
         <FolderSheet key={item.key} folderId={item.id} name={item.name} />
       ) : (
-        <MediaStage key={item.key} item={item} showInfo={showInfo} loop={loop} muted={muted} onVideo={onVideo} />
+        <MediaStage
+          key={item.key}
+          item={item}
+          showInfo={showInfo}
+          loop={loop}
+          muted={muted}
+          tags={tags}
+          tagGroups={tagGroups}
+          onToggleTag={onToggleTag}
+          onToggleImportant={onToggleImportant}
+          onTagCreated={onTagCreated}
+          onVideo={onVideo}
+        />
       )}
     </div>
   );
@@ -55,17 +84,33 @@ function MediaStage({
   showInfo,
   loop,
   muted,
+  tags,
+  tagGroups,
+  onToggleTag,
+  onToggleImportant,
+  onTagCreated,
   onVideo,
 }: {
   item: MediaItem;
   showInfo: boolean;
   loop: boolean;
   muted: boolean;
+  tags: Tag[];
+  tagGroups: TagGroup[];
+  onToggleTag?: ((mediaId: number, tagId: number) => void) | undefined;
+  onToggleImportant?: ((mediaId: number) => void) | undefined;
+  onTagCreated?: ((tag: Tag) => void) | undefined;
   onVideo: (video: HTMLVideoElement | null) => void;
 }) {
   const [info, setInfo] = useState<MediaInfo | null>(null);
   const [failed, setFailed] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
+
+  const reloadInfo = () => {
+    getJson<MediaInfo>(`/api/media/${String(item.id)}`)
+      .then(setInfo)
+      .catch(() => undefined);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -119,12 +164,44 @@ function MediaStage({
   return (
     <>
       <div className="focus-stage">{stage}</div>
-      {showInfo && info && <InfoPanel info={info} />}
+      {showInfo && info && (
+        <InfoPanel
+          info={info}
+          tags={tags}
+          tagGroups={tagGroups}
+          onToggleTag={(tagId) => {
+            onToggleTag?.(info.id, tagId);
+            setTimeout(reloadInfo, 50);
+          }}
+          onToggleImportant={() => {
+            onToggleImportant?.(info.id);
+            setTimeout(reloadInfo, 50);
+          }}
+          onTagCreated={onTagCreated}
+        />
+      )}
     </>
   );
 }
 
-function InfoPanel({ info }: { info: MediaInfo }) {
+function InfoPanel({
+  info,
+  tags,
+  tagGroups,
+  onToggleTag,
+  onToggleImportant,
+  onTagCreated,
+}: {
+  info: MediaInfo;
+  tags: Tag[];
+  tagGroups: TagGroup[];
+  onToggleTag: (tagId: number) => void;
+  onToggleImportant: () => void;
+  onTagCreated?: ((tag: Tag) => void) | undefined;
+}) {
+  const [tagQuery, setTagQuery] = useState("");
+  const [creating, setCreating] = useState(false);
+
   const rows: [string, string][] = [
     ["Path", info.path],
     ["Type", `${info.type} (${info.ext})`],
@@ -136,9 +213,48 @@ function InfoPanel({ info }: { info: MediaInfo }) {
   rows.push(["Modified", formatDate(info.mtime)]);
   if (info.camera) rows.push(["Camera", info.camera]);
   if (info.error) rows.push(["Problem", info.error]);
+
+  const activeTagIds = new Set(info.tag_details?.map((t) => t.id) ?? []);
+  const matchingTags = tags.filter((t) => t.name.toLowerCase().includes(tagQuery.toLowerCase()));
+  const exactMatch = tags.some((t) => t.name.toLowerCase() === tagQuery.trim().toLowerCase());
+
+  const handleCreate = async () => {
+    const name = tagQuery.trim();
+    if (!name || exactMatch || creating) return;
+    setCreating(true);
+    try {
+      const created = await send<Tag>("POST", "/api/tags", { name });
+      onTagCreated?.(created);
+      onToggleTag(created.id);
+      setTagQuery("");
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  let impReasonText = "";
+  if (info.importance_reason === "direct") impReasonText = "Marked directly";
+  else if (info.importance_reason === "folder") impReasonText = "Important via folder";
+  else if (info.importance_reason === "tag") impReasonText = "Important via tag";
+
   return (
     <aside className="focus-info" aria-label="File info">
-      <h2>{info.name}</h2>
+      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
+        <h2 style={{ margin: 0 }}>{info.name}</h2>
+        <button
+          type="button"
+          aria-pressed={info.important}
+          onClick={onToggleImportant}
+          title={info.important ? "Remove importance" : "Mark as important"}
+          style={{ fontSize: 16, padding: "2px 6px" }}
+        >
+          ★
+        </button>
+      </div>
+      {info.important && impReasonText && (
+        <div style={{ fontSize: 11, color: "var(--hl)", marginBottom: 8 }}>★ {impReasonText}</div>
+      )}
+
       <dl>
         {rows.map(([k, v]) => (
           <div key={k} style={{ display: "contents" }}>
@@ -146,9 +262,127 @@ function InfoPanel({ info }: { info: MediaInfo }) {
             <dd>{v}</dd>
           </div>
         ))}
-        <dt>Tags</dt>
-        <dd>{info.tags.length ? info.tags.join(", ") : "No tags"}</dd>
       </dl>
+
+      <div style={{ marginTop: 16, borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+        <h3 style={{ margin: "0 0 8px", fontSize: 13, textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--muted)" }}>
+          Tags
+        </h3>
+
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+          {info.tag_details && info.tag_details.length > 0 ? (
+            info.tag_details.map((t) => (
+              <span key={t.id} className="tag-badge active" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                {t.color && <span className="dot" style={{ background: t.color }} />}
+                <span>{t.name}</span>
+                <button
+                  type="button"
+                  className="ghost"
+                  style={{ padding: 0, fontSize: 10, color: "var(--muted)" }}
+                  onClick={() => { onToggleTag(t.id); }}
+                  title="Remove tag"
+                >
+                  ✕
+                </button>
+              </span>
+            ))
+          ) : (
+            <span className="muted" style={{ fontSize: 12 }}>No tags</span>
+          )}
+        </div>
+
+        {/* Exclusive Groups Quick-radios */}
+        {tagGroups
+          .filter((g) => g.exclusive)
+          .map((g) => {
+            const grpTags = tags.filter((t) => t.group_id === g.id);
+            if (grpTags.length === 0) return null;
+            return (
+              <div key={g.id} style={{ marginBottom: 8 }}>
+                <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 4 }}>{g.name} (exclusive)</div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                  {grpTags.map((t) => {
+                    const sel = activeTagIds.has(t.id);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className={`tag-badge ${sel ? "active" : ""}`}
+                        onClick={() => { onToggleTag(t.id); }}
+                        style={{ fontSize: 11, padding: "2px 6px" }}
+                      >
+                        {t.color && <span className="dot" style={{ background: t.color }} />}
+                        <span>{t.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+
+        {/* Add tag typeahead */}
+        <div style={{ display: "grid", gap: 4, marginTop: 8 }}>
+          <input
+            type="text"
+            placeholder="Add a tag…"
+            value={tagQuery}
+            onChange={(e) => { setTagQuery(e.target.value); }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                if (exactMatch) {
+                  const match = tags.find((t) => t.name.toLowerCase() === tagQuery.trim().toLowerCase());
+                  if (match) {
+                    onToggleTag(match.id);
+                    setTagQuery("");
+                  }
+                } else if (tagQuery.trim()) {
+                  void handleCreate();
+                }
+              }
+            }}
+            style={{ fontSize: 12 }}
+          />
+          {tagQuery.trim() && (
+            <div style={{ maxHeight: 120, overflowY: "auto", border: "1px solid var(--border)", borderRadius: "var(--radius)" }}>
+              {matchingTags.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  style={{
+                    width: "100%",
+                    textAlign: "left",
+                    background: activeTagIds.has(t.id) ? "var(--hl-fill)" : "transparent",
+                    border: 0,
+                    padding: "4px 6px",
+                    fontSize: 12,
+                  }}
+                  onClick={() => {
+                    onToggleTag(t.id);
+                    setTagQuery("");
+                  }}
+                >
+                  {t.color && <span className="dot" style={{ background: t.color, marginRight: 6 }} />}
+                  {t.name} {activeTagIds.has(t.id) ? "✓" : ""}
+                </button>
+              ))}
+              {!exactMatch && (
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    void handleCreate();
+                  }}
+                  disabled={creating}
+                  style={{ width: "100%", textAlign: "left", fontSize: 11, padding: "4px 6px" }}
+                >
+                  + Create "{tagQuery.trim()}"
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
     </aside>
   );
 }

@@ -217,8 +217,13 @@ start() {
         open_browser "http://127.0.0.1:$PORT/api/enter?t=$TOKEN"
         opened=1
       fi
+    else
+      echo "triptych: the server did not answer on port $PORT; see the output above" >&2
+      stop_container
     fi
-    wait "$RUN_PID" || true
+    local status=0
+    wait "$RUN_PID" || status=$?
+    [ "$status" = 0 ] || echo "triptych: the container exited with status $status" >&2
     if [ -f "$DATA_DIR/.restart-requested" ]; then
       echo "Restarting to apply local folder changes…"
       continue

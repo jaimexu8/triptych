@@ -1,0 +1,113 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Literal
+
+from triptych.contained import SourceRoot
+from triptych.vault import KdfParams
+
+Mode = Literal["normal", "dev"]
+
+
+class OutsideMountError(Exception):
+    pass
+
+
+def normalize_host_path(raw: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned.startswith("/"):
+        raise ValueError("local folders must be absolute paths")
+    parts = PurePosixPath(cleaned).parts
+    if ".." in parts:
+        raise ValueError("local folder paths may not contain ..")
+    return str(PurePosixPath(*parts))
+
+
+def parse_mounts(raw: str) -> tuple[tuple[str, str], ...]:
+    mounts: list[tuple[str, str]] = []
+    for line in raw.split(";"):
+        if not line.strip():
+            continue
+        host, sep, target = line.partition("=")
+        if not sep:
+            raise ValueError("TRIPTYCH_MOUNTS entries look like <host root>=<container path>")
+        mounts.append((normalize_host_path(host), normalize_host_path(target)))
+    return tuple(mounts)
+
+
+@dataclass(frozen=True)
+class Config:
+    data_dir: Path
+    token: str
+    mode: Mode = "normal"
+    host: str = "127.0.0.1"
+    port: int = 8000
+    web_dist: Path | None = None
+    dev_passphrase: str | None = None
+    fixture_library: str | None = None
+    mounts: tuple[tuple[str, str], ...] = ()
+    kdf: KdfParams = field(default_factory=KdfParams)
+    workers: int = 2
+
+    @property
+    def vault_file(self) -> Path:
+        return self.data_dir / "vault.json"
+
+    @property
+    def legacy_sources_file(self) -> Path:
+        return self.data_dir / "sources.list"
+
+    @property
+    def thumbs_dir(self) -> Path:
+        return self.data_dir / "thumbs"
+
+    @property
+    def backups_dir(self) -> Path:
+        return self.data_dir / "backups"
+
+    @property
+    def central_folder_stores(self) -> Path:
+        return self.data_dir / "folder-tags"
+
+    @property
+    def mount_roots(self) -> list[str]:
+        return [host for host, _ in self.mounts]
+
+    def source_root(self, host_path: str) -> SourceRoot:
+        if not self.mounts:
+            return SourceRoot.at(host_path)
+        candidate = PurePosixPath(host_path)
+        best: tuple[int, SourceRoot] | None = None
+        for host, target in self.mounts:
+            root = PurePosixPath(host)
+            if candidate.is_relative_to(root) and (best is None or len(root.parts) > best[0]):
+                best = (len(root.parts), SourceRoot.under(target, str(candidate.relative_to(root))))
+        if best is None:
+            raise OutsideMountError(host_path)
+        return best[1]
+
+    def container_path(self, host_path: str) -> Path:
+        return self.source_root(host_path).path
+
+    @staticmethod
+    def from_env() -> Config:
+        env = os.environ
+        mode: Mode = "dev" if env.get("TRIPTYCH_MODE") == "dev" else "normal"
+        web_dist = env.get("TRIPTYCH_WEB_DIST")
+        token = env.get("TRIPTYCH_TOKEN")
+        if not token:
+            raise SystemExit("TRIPTYCH_TOKEN is required; start Triptych with the launcher")
+        mounts = parse_mounts(env.get("TRIPTYCH_MOUNTS", ""))
+        return Config(
+            data_dir=Path(env.get("TRIPTYCH_DATA", str(Path.home() / "Triptych"))),
+            token=token,
+            mode=mode,
+            host=env.get("TRIPTYCH_HOST", "127.0.0.1"),
+            port=int(env.get("TRIPTYCH_PORT", "8000")),
+            web_dist=Path(web_dist) if web_dist else None,
+            dev_passphrase=env.get("TRIPTYCH_DEV_PASSPHRASE") if mode == "dev" else None,
+            fixture_library=env.get("TRIPTYCH_FIXTURE_LIBRARY") or None,
+            mounts=mounts,
+        )

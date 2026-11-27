@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Iterator
+
+from fastapi import Request
+from fastapi.responses import Response, StreamingResponse
+
+from triptych.contained import OpenedFile
+
+NO_STORE = {"Cache-Control": "no-store"}
+_RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_READ = 256 * 1024
+
+
+class _UnsatisfiableRangeError(Exception):
+    pass
+
+
+def _byte_range(request: Request, size: int) -> tuple[int, int] | None:
+    header = request.headers.get("range")
+    match = _RANGE.match(header.strip()) if header else None
+    if match is None or (not match.group(1) and not match.group(2)):
+        return None
+    if match.group(1):
+        start = int(match.group(1))
+        end = int(match.group(2)) if match.group(2) else size - 1
+    else:
+        start = max(0, size - int(match.group(2)))
+        end = size - 1
+    end = min(end, size - 1)
+    if start > end or start >= size:
+        raise _UnsatisfiableRangeError
+    return start, end
+
+
+def bytes_response(request: Request, data: bytes, media_type: str) -> Response:
+    size = len(data)
+    base = {**NO_STORE, "Accept-Ranges": "bytes"}
+    try:
+        span = _byte_range(request, size)
+    except _UnsatisfiableRangeError:
+        return Response(status_code=416, headers={**base, "Content-Range": f"bytes */{size}"})
+    if span is None:
+        return Response(data, media_type=media_type, headers=base)
+    start, end = span
+    return Response(
+        data[start : end + 1],
+        status_code=206,
+        media_type=media_type,
+        headers={**base, "Content-Range": f"bytes {start}-{end}/{size}"},
+    )
+
+
+def _stream_fd(opened: OpenedFile, start: int, end: int) -> Iterator[bytes]:
+    try:
+        offset = start
+        while offset <= end:
+            chunk = opened.pread(min(_READ, end - offset + 1), offset)
+            if not chunk:
+                break
+            offset += len(chunk)
+            yield chunk
+    finally:
+        os.close(opened.fd)
+
+
+def fd_response(request: Request, opened: OpenedFile, media_type: str) -> Response:
+    size = opened.size
+    base = {**NO_STORE, "Accept-Ranges": "bytes"}
+    try:
+        span = _byte_range(request, size)
+    except _UnsatisfiableRangeError:
+        os.close(opened.fd)
+        return Response(status_code=416, headers={**base, "Content-Range": f"bytes */{size}"})
+    if span is None:
+        start, end, status = 0, size - 1, 200
+        headers = {**base, "Content-Length": str(size)}
+    else:
+        start, end = span
+        status = 206
+        headers = {**base, "Content-Length": str(end - start + 1), "Content-Range": f"bytes {start}-{end}/{size}"}
+    return StreamingResponse(_stream_fd(opened, start, end), status_code=status, media_type=media_type, headers=headers)

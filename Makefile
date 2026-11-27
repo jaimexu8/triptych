@@ -1,0 +1,38 @@
+.PHONY: setup check full lint typecheck test web-build image
+
+STAMPS := .stamps
+
+$(STAMPS)/py: pyproject.toml uv.lock
+	uv sync --frozen
+	@mkdir -p $(STAMPS) && touch $@
+
+$(STAMPS)/web: web/package.json web/package-lock.json
+	cd web && npm ci --no-audit --no-fund
+	@mkdir -p $(STAMPS) && touch $@
+
+setup: $(STAMPS)/py $(STAMPS)/web
+
+lint: setup
+	uv run ruff format --check server tests
+	uv run ruff check server tests
+	cd web && npm run --silent lint
+
+typecheck: setup
+	uv run pyright
+	cd web && npm run --silent typecheck
+
+test: setup
+	uv run pytest -q
+	cd web && npm run --silent test
+
+check: lint typecheck test
+
+web-build: setup
+	cd web && npx vite build
+
+image:
+	docker build --target app -t triptych:check .
+
+full: check web-build
+	uv run pytest -q -m slow
+	$(MAKE) image

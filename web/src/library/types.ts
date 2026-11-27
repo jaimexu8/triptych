@@ -1,0 +1,166 @@
+export type View = "sources" | "folder" | "all" | "recent";
+export type SortField =
+  | "name"
+  | "type"
+  | "modified"
+  | "size"
+  | "duration"
+  | "resolution"
+  | "aspect"
+  | "tags"
+  | "random"
+  | "taken"
+  | "importance";
+
+export interface FolderItem {
+  kind: "folder";
+  key: string;
+  id: number;
+  name: string;
+  unavailable: boolean;
+}
+
+export interface MediaItem {
+  kind: "media";
+  key: string;
+  id: number;
+  name: string;
+  type: "image" | "video" | "zip" | "other";
+  ext: string;
+  width: number | null;
+  height: number | null;
+  duration_ms: number | null;
+  size_bytes: number;
+  mtime: number;
+  taken_at: number | null;
+  status: "pending" | "ok" | "error" | "missing";
+  error: string | null;
+  folder_id: number | null;
+  tag_count: number;
+  important: boolean;
+  location: "local" | "cloud" | "cached" | "pinned";
+  has_thumb: boolean;
+}
+
+export type Item = FolderItem | MediaItem;
+
+export interface Crumb {
+  id: number;
+  name: string;
+}
+
+export interface BrowsePage {
+  total: number;
+  folders: number;
+  media: number;
+  offset: number;
+  items: Item[];
+  breadcrumb: Crumb[];
+}
+
+export interface BrowseParams {
+  view: View;
+  folder_id: number | null;
+  flat: boolean;
+  sort: SortField;
+  desc: boolean;
+  seed: number;
+}
+
+export interface MediaInfo {
+  id: number;
+  name: string;
+  path: string;
+  rel_path: string;
+  type: MediaItem["type"];
+  ext: string;
+  width: number | null;
+  height: number | null;
+  duration_ms: number | null;
+  size_bytes: number;
+  mtime: number;
+  taken_at: number | null;
+  camera: string | null;
+  status: MediaItem["status"];
+  error: string | null;
+  folder_id: number | null;
+  breadcrumb: Crumb[];
+  tags: string[];
+  important: boolean;
+  view: "image" | "display" | "video" | "stream" | "none";
+}
+
+export interface FolderPreview {
+  samples: MediaItem[];
+  more: number;
+  counts: Record<"image" | "video" | "zip" | "other", number>;
+  folders: number;
+  bytes: number;
+  total: number;
+}
+
+export interface ReelInfo {
+  status: "source" | "pending" | "ready";
+  duration_ms: number;
+  clips?: { source_ms: number; clip_ms: number }[];
+}
+
+export interface Settings {
+  auto_lock_minutes: number;
+  hover_previews: boolean;
+  reel_clip_ms: number;
+  reel_max_clips: number;
+  premake_reels: boolean;
+  sidebar_visible: boolean;
+  hotbar_visible: boolean;
+  view_mode: "grid" | "list";
+  thumb_size: number;
+  sort_field: SortField;
+  sort_desc: boolean;
+  list_columns: ListColumns;
+  focus_info_visible: boolean;
+  video_loop: boolean;
+  video_muted: boolean;
+}
+
+export interface ListColumns {
+  order?: string[];
+  widths?: Record<string, number>;
+  hidden?: string[];
+}
+
+export interface Status {
+  generation: number;
+  pending: number;
+  errors: number;
+  indexed: number;
+  scanning: number;
+  background_jobs: number;
+}
+
+export interface Source {
+  id: number;
+  path: string;
+  read_only: boolean;
+  tags_location: "folder" | "central";
+  state: "new" | "scanning" | "ready" | "unavailable";
+  last_scan_at: number | null;
+  files: number;
+  pending: number;
+  errors: number;
+  root_folder_id: number | null;
+}
+
+export const SORT_LABELS: Record<SortField, string> = {
+  name: "Name",
+  type: "Type",
+  modified: "Date modified",
+  size: "File size",
+  duration: "Duration",
+  resolution: "Resolution",
+  aspect: "Aspect ratio",
+  tags: "Tag count",
+  random: "Random",
+  taken: "Date taken",
+  importance: "Importance",
+};

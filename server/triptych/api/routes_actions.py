@@ -115,16 +115,7 @@ def batch_rename_preview(body: BatchRenameBody, services: ServicesDep) -> dict[s
     preview = actions.preview_batch_rename(services.catalog.conn(), body.media_ids, body.pattern)
     return {
         "preview": preview,
-        "previews": [
-            {
-                "media_id": p.media_id,
-                "old_name": p.old_name,
-                "new_name": p.new_name,
-                "valid": p.valid,
-                "error": p.error,
-            }
-            for p in preview
-        ],
+        "previews": preview,
     }
 
 
@@ -133,7 +124,7 @@ def batch_rename_preview(body: BatchRenameBody, services: ServicesDep) -> dict[s
 def batch_rename(body: BatchRenameBody, services: ServicesDep) -> dict[str, Any]:
     try:
         results = actions.batch_rename(services, body.media_ids, body.pattern)
-        batch_id = results[0].batch_id if results else ""
+        batch_id = results[0].get("batch_id", "") if results else ""
         return {"results": results, "batch_id": batch_id, "renamed_count": len(results)}
     except (ValueError, FileExistsError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -155,8 +146,9 @@ def move(body: MoveBody, services: ServicesDep) -> dict[str, Any]:
                 media_ids.append(it.id)
     try:
         res = actions.move_items(services, media_ids, folder_ids, dest)
-        batch_id = res[0].batch_id if res else ""
-        return {"results": res, "batch_id": batch_id, "moved_count": len(res)}
+        batch_id = res.get("batch_id", "")
+        results = res.get("results", [])
+        return {"results": results, "batch_id": batch_id, "moved_count": len(results)}
     except (ValueError, FileExistsError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -174,8 +166,9 @@ def trash(body: TrashBody, services: ServicesDep) -> dict[str, Any]:
                 media_ids.append(it.id)
     try:
         res = actions.trash_items(services, media_ids, folder_ids)
-        batch_id = res[0].batch_id if res else ""
-        return {"results": res, "batch_id": batch_id, "trashed_count": len(res)}
+        batch_id = res.get("batch_id", "")
+        results = res.get("results", [])
+        return {"results": results, "batch_id": batch_id, "trashed_count": len(results)}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -42,7 +42,8 @@ def log_action(
     at: int | None = None,
 ) -> None:
     now = at or int(time.time() * 1000)
-    with transaction(conn):
+    cm = contextlib.nullcontext() if conn.in_transaction else transaction(conn)
+    with cm:
         conn.execute(
             """
             INSERT INTO action_log (batch_id, action, media_id, folder_id, before_state, after_state, at, undone)
@@ -180,6 +181,15 @@ def rename_item(
                 "UPDATE media SET name = ?, name_key = ?, rel_path = ? WHERE id = ?",
                 (clean_name, natural_key(clean_name), new_rel, media_id),
             )
+            log_action(
+                conn,
+                bid,
+                "rename",
+                media_id,
+                None,
+                before={"media_id": media_id, "name": old_name, "rel_path": old_rel, "local_folder_id": local_folder_id},
+                after={"media_id": media_id, "name": clean_name, "rel_path": new_rel, "local_folder_id": local_folder_id},
+            )
 
         # Update folder store
         store = services.folder_stores.get(local_folder_id)
@@ -192,15 +202,6 @@ def rename_item(
             finally:
                 s_conn.close()
 
-        log_action(
-            conn,
-            bid,
-            "rename",
-            media_id,
-            None,
-            before={"media_id": media_id, "name": old_name, "rel_path": old_rel, "local_folder_id": local_folder_id},
-            after={"media_id": media_id, "name": clean_name, "rel_path": new_rel, "local_folder_id": local_folder_id},
-        )
         return {"batch_id": bid, "media_id": media_id, "name": clean_name, "rel_path": new_rel}
 
     if folder_id is not None:
@@ -221,6 +222,15 @@ def rename_item(
             conn.execute(
                 "UPDATE folder SET name = ?, name_key = ?, rel_path = ? WHERE id = ?",
                 (clean_name, natural_key(clean_name), new_rel, folder_id),
+            )
+            log_action(
+                conn,
+                bid,
+                "rename",
+                None,
+                folder_id,
+                before={"folder_id": folder_id, "name": old_name, "rel_path": old_rel, "local_folder_id": local_folder_id},
+                after={"folder_id": folder_id, "name": clean_name, "rel_path": new_rel, "local_folder_id": local_folder_id},
             )
             # Update child folders and media rel_paths
             conn.execute(
@@ -346,6 +356,15 @@ def move_items(
                 "UPDATE media SET folder_id = ?, local_folder_id = ?, rel_path = ? WHERE id = ?",
                 (target_folder_id, dst_lf_id, new_rel, mid),
             )
+            log_action(
+                conn,
+                bid,
+                "move",
+                mid,
+                None,
+                before={"media_id": mid, "folder_id": old_folder_id, "local_folder_id": src_lf_id, "rel_path": old_rel},
+                after={"media_id": mid, "folder_id": target_folder_id, "local_folder_id": dst_lf_id, "rel_path": new_rel},
+            )
 
         # Update folder stores
         if src_lf_id == dst_lf_id:
@@ -358,16 +377,6 @@ def move_items(
                         s_conn.execute("UPDATE file_flag SET rel_path = ? WHERE rel_path = ?", (new_rel, old_rel))
                 finally:
                     s_conn.close()
-
-        log_action(
-            conn,
-            bid,
-            "move",
-            mid,
-            None,
-            before={"media_id": mid, "folder_id": old_folder_id, "local_folder_id": src_lf_id, "rel_path": old_rel},
-            after={"media_id": mid, "folder_id": target_folder_id, "local_folder_id": dst_lf_id, "rel_path": new_rel},
-        )
 
     # Move folders
     for fid in folder_ids:
@@ -438,16 +447,15 @@ def trash_items(
 
         with transaction(conn):
             conn.execute("UPDATE media SET status = 'missing' WHERE id = ?", (mid,))
-
-        log_action(
-            conn,
-            bid,
-            "trash",
-            mid,
-            None,
-            before={"media_id": mid, "rel_path": rel, "local_folder_id": lf_id, "trash_name": trash_name},
-            after={"media_id": mid, "status": "missing"},
-        )
+            log_action(
+                conn,
+                bid,
+                "trash",
+                mid,
+                None,
+                before={"media_id": mid, "rel_path": rel, "local_folder_id": lf_id, "trash_name": trash_name},
+                after={"media_id": mid, "status": "missing"},
+            )
 
     for fid in folder_ids:
         f = conn.execute("SELECT * FROM folder WHERE id = ?", (fid,)).fetchone()

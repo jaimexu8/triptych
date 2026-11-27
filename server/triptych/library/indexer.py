@@ -410,6 +410,12 @@ class Indexer:
             return
         with transaction(ctx.conn) as conn:
             folder_id = self._ensure_folder(ctx, _parent(dest))
+            existing_dest = conn.execute(
+                "SELECT id FROM media WHERE local_folder_id = ? AND rel_path = ?", (ctx.lf_id, dest)
+            ).fetchone()
+            if existing_dest is not None:
+                conn.execute("DELETE FROM media WHERE local_folder_id = ? AND rel_path = ?", (ctx.lf_id, src))
+                return
             existing = conn.execute(
                 "SELECT id FROM media WHERE local_folder_id = ? AND rel_path = ?", (ctx.lf_id, src)
             ).fetchone()

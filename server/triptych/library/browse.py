@@ -214,40 +214,45 @@ def keys(conn: Connection, q: BrowseQuery, offset: int, limit: int) -> list[str]
     return [str(item["key"]) for item in page(conn, q, offset, limit)]
 
 
+def _stage_ids(conn: Connection, table: str, ids: set[int]) -> None:
+    conn.execute(f"CREATE TEMP TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY)")
+    conn.execute(f"DELETE FROM temp.{table}")
+    conn.executemany(f"INSERT INTO temp.{table} (id) VALUES (?)", ((i,) for i in ids))
+
+
 def summarize(conn: Connection, q: BrowseQuery, sel: Selection) -> tuple[int, int]:
     nf, nm = counts(conn, q)
     mw = _media_where(conn, q)
     fw = _folder_where(q)
-    folder_ids = sorted(sel.folders)
-    media_ids = sorted(sel.media)
-
-    def in_view_media(ids: list[int]) -> tuple[int, int]:
-        if mw is None or not ids:
-            return 0, 0
-        marks = ",".join("?" * len(ids))
-        row = conn.execute(
-            f"SELECT count(*), COALESCE(sum(m.size_bytes), 0) FROM media m WHERE {mw[0]} AND m.id IN ({marks})",
-            (*mw[1], *ids),
-        ).fetchone()
-        return int(row[0]), int(row[1])
-
-    def in_view_folders(ids: list[int]) -> int:
-        if fw is None or not ids:
-            return 0
-        marks = ",".join("?" * len(ids))
-        sql = f"SELECT count(*) FROM folder f WHERE {fw[0]} AND f.id IN ({marks})"
-        return int(conn.execute(sql, (*fw[1], *ids)).fetchone()[0])
-
+    conn.execute("BEGIN")
+    try:
+        _stage_ids(conn, "selected_media", sel.media)
+        _stage_ids(conn, "selected_folder", sel.folders)
+        media_count, media_bytes = 0, 0
+        if mw is not None and sel.media:
+            row = conn.execute(
+                f"SELECT count(*), COALESCE(sum(m.size_bytes), 0) FROM media m "
+                f"JOIN temp.selected_media s ON s.id = m.id WHERE {mw[0]}",
+                mw[1],
+            ).fetchone()
+            media_count, media_bytes = int(row[0]), int(row[1])
+        folder_count = 0
+        if fw is not None and sel.folders:
+            folder_count = int(
+                conn.execute(
+                    f"SELECT count(*) FROM folder f JOIN temp.selected_folder s ON s.id = f.id WHERE {fw[0]}", fw[1]
+                ).fetchone()[0]
+            )
+        total_bytes = 0
+        if sel.all and mw is not None:
+            total_bytes = int(
+                conn.execute(f"SELECT COALESCE(sum(m.size_bytes), 0) FROM media m WHERE {mw[0]}", mw[1]).fetchone()[0]
+            )
+    finally:
+        conn.execute("COMMIT")
     if not sel.all:
-        count, size = in_view_media(media_ids)
-        return count + in_view_folders(folder_ids), size
-    total_bytes = 0
-    if mw is not None:
-        total_bytes = int(
-            conn.execute(f"SELECT COALESCE(sum(m.size_bytes), 0) FROM media m WHERE {mw[0]}", mw[1]).fetchone()[0]
-        )
-    except_count, except_bytes = in_view_media(media_ids)
-    return nf + nm - except_count - in_view_folders(folder_ids), total_bytes - except_bytes
+        return media_count + folder_count, media_bytes
+    return nf + nm - media_count - folder_count, total_bytes - media_bytes
 
 
 def breadcrumb(conn: Connection, folder_id: int) -> list[dict[str, object]]:

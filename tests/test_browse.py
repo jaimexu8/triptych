@@ -141,6 +141,29 @@ def test_breadcrumb_and_preview(conn: Connection) -> None:
     assert preview["folders"] == 2
 
 
+def test_selection_summary_handles_huge_selections(tmp_path: Path) -> None:
+    key = SecretKey.generate()
+    c = connect(tmp_path / "huge.db", key)
+    migrate(c, key, tmp_path / "b")
+    with transaction(c):
+        c.execute("INSERT INTO local_folder (id, host_path, added_at) VALUES (1, '/big', 0)")
+        c.execute(
+            "INSERT INTO folder (id, source, local_folder_id, rel_path, name, name_key) "
+            "VALUES (1, 'local', 1, '', 'big', 'big')"
+        )
+        c.executemany(
+            "INSERT INTO media (id, source, local_folder_id, folder_id, rel_path, name, name_key, type, ext, "
+            "size_bytes, mtime, status) VALUES (?, 'local', 1, 1, ?, ?, ?, 'image', 'jpg', 2, 0, 'ok')",
+            [(i, f"f{i}.jpg", f"f{i}.jpg", f"f{i}.jpg") for i in range(1, 40_001)],
+        )
+    q = BrowseQuery(view="all")
+    picked = set(range(1, 35_001))
+    assert browse.summarize(c, q, Selection(media=picked)) == (35_000, 70_000)
+    assert browse.summarize(c, q, Selection(all=True, media=picked)) == (5_000, 10_000)
+    assert browse.summarize(c, q, Selection(media={1, 2})) == (2, 4)
+    c.close()
+
+
 @pytest.mark.slow
 def test_sort_queries_stay_fast_at_50k(tmp_path: Path) -> None:
     key = SecretKey.generate()

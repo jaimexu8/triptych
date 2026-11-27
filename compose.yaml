@@ -7,7 +7,7 @@ services:
     user: "${TRIPTYCH_UID:-1000}:${TRIPTYCH_GID:-1000}"
     environment:
       TRIPTYCH_TOKEN: ${TRIPTYCH_TOKEN:?the launcher sets a session token}
-      TRIPTYCH_SOURCE_MOUNTS: ${TRIPTYCH_SOURCE_MOUNTS:-{}}
+      TRIPTYCH_SOURCE_MOUNTS: ${TRIPTYCH_SOURCE_MOUNTS:?the launcher maps local folders}
     volumes:
       - ${TRIPTYCH_DATA_DIR:?the launcher sets the data folder}:/data
     tmpfs:

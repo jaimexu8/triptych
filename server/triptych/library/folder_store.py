@@ -67,8 +67,6 @@ def salt_id(vault: VaultFile) -> str:
 
 
 class FolderStore:
-    """A local folder's own tag database, encrypted under a key wrapped by the passphrase and this folder's salt."""
-
     def __init__(self, location: StoreLocation, key: SecretKey) -> None:
         self.location = location
         self._key = key.derive("folder tags")

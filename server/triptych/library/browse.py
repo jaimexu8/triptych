@@ -10,8 +10,18 @@ SortField = Literal[
     "name", "type", "modified", "size", "duration", "resolution", "aspect", "tags", "random", "taken", "importance"
 ]
 SORT_FIELDS: tuple[SortField, ...] = (
-    "name", "type", "modified", "size", "duration", "resolution", "aspect", "tags", "random", "taken", "importance"
-)  # fmt: skip
+    "name",
+    "type",
+    "modified",
+    "size",
+    "duration",
+    "resolution",
+    "aspect",
+    "tags",
+    "random",
+    "taken",
+    "importance",
+)
 
 MEDIA_COLUMNS = (
     "m.id, m.name, m.type, m.ext, m.width, m.height, m.duration_ms, m.size_bytes, m.mtime, m.taken_at, "

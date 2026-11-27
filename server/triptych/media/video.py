@@ -75,22 +75,52 @@ def reel(path: Path, clips: list[ReelClip]) -> bytes:
     joined = "".join(f"[v{i}]" for i in range(len(clips)))
     graph = ";".join([*chains, f"{joined}concat=n={len(clips)}:v=1:a=0[out]"])
     cmd += [
-        "-filter_complex", graph, "-map", "[out]", "-an",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "32",
-        "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-        "-f", "mp4", "pipe:1",
-    ]  # fmt: skip
+        "-filter_complex",
+        graph,
+        "-map",
+        "[out]",
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "32",
+        "-movflags",
+        "frag_keyframe+empty_moov+default_base_moof",
+        "-f",
+        "mp4",
+        "pipe:1",
+    ]
     return _run(cmd)
 
 
 def transcode_stream(path: Path) -> Iterator[bytes]:
     cmd = [
-        ffmpeg_bin(), "-v", "error", "-nostdin", "-i", str(path),
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "128k",
-        "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-        "-f", "mp4", "pipe:1",
-    ]  # fmt: skip
+        ffmpeg_bin(),
+        "-v",
+        "error",
+        "-nostdin",
+        "-i",
+        str(path),
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "23",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "frag_keyframe+empty_moov+default_base_moof",
+        "-f",
+        "mp4",
+        "pipe:1",
+    ]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     stdout = proc.stdout
     if stdout is None:

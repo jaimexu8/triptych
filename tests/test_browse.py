@@ -157,11 +157,20 @@ def test_sort_queries_stay_fast_at_50k(tmp_path: Path) -> None:
             "width, height, duration_ms, size_bytes, mtime, status) "
             "VALUES ('local', 1, 1, ?, ?, ?, ?, 'jpg', ?, ?, ?, ?, ?, 'ok')",
             [
-                (f"f{i}.jpg", f"f{i}.jpg", natural_key(f"f{i}.jpg"), "video" if i % 7 == 0 else "image",
-                 1000 + i % 3000, 800 + i % 2000, (i * 37) % 600_000 if i % 7 == 0 else None, i * 13 % 9_000_000, i)
+                (
+                    f"f{i}.jpg",
+                    f"f{i}.jpg",
+                    natural_key(f"f{i}.jpg"),
+                    "video" if i % 7 == 0 else "image",
+                    1000 + i % 3000,
+                    800 + i % 2000,
+                    (i * 37) % 600_000 if i % 7 == 0 else None,
+                    i * 13 % 9_000_000,
+                    i,
+                )
                 for i in range(50_000)
             ],
-        )  # fmt: skip
+        )
     for sort in browse.SORT_FIELDS:
         q = BrowseQuery(view="all", sort=sort, seed=3)
         start = time.perf_counter()

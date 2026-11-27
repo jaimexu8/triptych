@@ -62,7 +62,7 @@ These were settled in review and should not be undone without a reason.
 ## Open follow-ups
 
 - Narrow what the container can reach before milestone 2's file operations land. Options: make the default mount roots narrower (for example `~/Pictures`, `~/Movies`, `/Volumes`), or mount read-only until rename, move and trash exist.
-- Docker Desktop file sharing hung twice with a mount root under `/private/tmp`. Reviewers judged it a Docker Desktop problem, not a code bug. The launcher now warns about such roots.
+- Docker Desktop file sharing hung twice during milestone 1 testing, which was first blamed on a mount root under `/private/tmp`. macOS logs show a likelier cause: Docker's "access data from other apps" permission prompt was pending from 01:09 to 01:30 on 2026-11-27, which covers both forced restarts. File access through Docker's share blocks while that prompt is open. It has since been allowed, and no hang has happened after that. The launcher's `/private/tmp` warning and the matching usage text are probably unnecessary and can be removed.
 - Setting up a folder's tag store (`session.py`, `library/folder_store.py`) still uses the source path after the safe check, which leaves a very narrow race. The watcher is path-based by nature, but it hands events back to the descriptor-safe indexer.
 - MKV and AVI play through a live transcode with no seeking. The PRD wants a cached proxy.
 - `make full` doesn't yet include the Playwright end-to-end pass or the export-versus-playback frame check.

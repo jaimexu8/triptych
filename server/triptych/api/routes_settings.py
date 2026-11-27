@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
+from triptych.config import OutsideMountError
+from triptych.library.folder_store import FolderUnavailableError
+from triptych.session import FolderPassphraseError, SourceNotFoundError, SourceOverlapError
 from triptych.settings import InvalidSettingError
-from triptych.sources import normalize, read_sources, write_sources
 from triptych.vault import WrongPassphraseError
 
 router = APIRouter(prefix="/api")
@@ -27,7 +29,7 @@ def put_settings(changes: dict[str, Any], st: StateDep) -> dict[str, Any]:
 
 
 @router.get("/sources")
-def list_sources(services: ServicesDep) -> dict[str, object]:
+def list_sources(services: ServicesDep, st: StateDep) -> dict[str, object]:
     conn = services.catalog.conn()
     rows = conn.execute(
         """
@@ -55,41 +57,49 @@ def list_sources(services: ServicesDep) -> dict[str, object]:
             }
             for r in rows
         ],
+        "mount_root": st.config.mount_root,
     }
 
 
 class SourceBody(BaseModel):
     path: str
+    passphrase: str
 
 
-def _apply_source_change(request: Request, st: StateDep, entries: list[str]) -> dict[str, str]:
-    write_sources(st.config.sources_file, entries)
-    if st.config.in_container:
-        request.app.state.request_exit(True)
-        return {"next": "restart"}
-    st.lock()
-    return {"next": "unlock"}
-
-
-@router.post("/sources", dependencies=[RequireUnlocked])
-def add_source(body: SourceBody, request: Request, st: StateDep) -> dict[str, str]:
+@router.post("/sources", status_code=201, dependencies=[RequireUnlocked])
+def add_source(body: SourceBody, st: StateDep) -> dict[str, int]:
+    root = st.config.mount_root
     try:
-        path = normalize(body.path)
+        source_id = st.add_source(body.path, body.passphrase)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    entries = read_sources(st.config.sources_file)
-    if path in entries:
-        raise HTTPException(status_code=409, detail="already added")
-    return _apply_source_change(request, st, [*entries, path])
+    except OutsideMountError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Triptych can only see folders inside {root}. "
+            "Choose a folder there, or change it with ./triptych mount-root <path>.",
+        ) from exc
+    except SourceNotFoundError as exc:
+        raise HTTPException(status_code=400, detail="That folder doesn't exist.") from exc
+    except SourceOverlapError as exc:
+        raise HTTPException(status_code=409, detail=f"That folder overlaps {exc}, which is already added.") from exc
+    except WrongPassphraseError as exc:
+        raise HTTPException(status_code=403, detail="The passphrase is wrong.") from exc
+    except FolderPassphraseError as exc:
+        raise HTTPException(
+            status_code=403, detail="This folder's tags were encrypted with a different passphrase."
+        ) from exc
+    except (FolderUnavailableError, OSError) as exc:
+        raise HTTPException(status_code=400, detail="That folder can't be opened.") from exc
+    return {"id": source_id}
 
 
-@router.delete("/sources/{source_id}")
-def remove_source(source_id: int, request: Request, st: StateDep, services: ServicesDep) -> dict[str, str]:
-    row = services.catalog.conn().execute("SELECT host_path FROM local_folder WHERE id = ?", (source_id,)).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="no such source")
-    entries = [e for e in read_sources(st.config.sources_file) if e != row["host_path"]]
-    return _apply_source_change(request, st, entries)
+@router.delete("/sources/{source_id}", status_code=204, dependencies=[RequireUnlocked])
+def remove_source(source_id: int, st: StateDep) -> None:
+    try:
+        st.remove_source(source_id)
+    except SourceNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="no such source") from exc
 
 
 class PassphraseChange(BaseModel):
@@ -109,4 +119,4 @@ def change_passphrase(body: PassphraseChange, st: StateDep) -> None:
 
 @router.get("/about", dependencies=[RequireUnlocked])
 def about(st: StateDep) -> dict[str, object]:
-    return {"mode": st.config.mode, "in_container": st.config.in_container, "vault": True}
+    return {"mode": st.config.mode, "mount_root": st.config.mount_root, "vault": True}

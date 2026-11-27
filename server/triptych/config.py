@@ -1,16 +1,27 @@
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from triptych.vault import KdfParams
 
 Mode = Literal["normal", "dev"]
 
-RESTART_EXIT_CODE = 75
+
+class OutsideMountError(Exception):
+    pass
+
+
+def normalize_host_path(raw: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned.startswith("/"):
+        raise ValueError("local folders must be absolute paths")
+    parts = PurePosixPath(cleaned).parts
+    if ".." in parts:
+        raise ValueError("local folder paths may not contain ..")
+    return str(PurePosixPath(*parts))
 
 
 @dataclass(frozen=True)
@@ -22,9 +33,9 @@ class Config:
     port: int = 8000
     web_dist: Path | None = None
     dev_passphrase: str | None = None
-    fixture_library: Path | None = None
-    in_container: bool = False
-    source_mounts: dict[str, str] = field(default_factory=dict[str, str])
+    fixture_library: str | None = None
+    mount_root: str | None = None
+    mount_target: str = "/host"
     kdf: KdfParams = field(default_factory=KdfParams)
     workers: int = 2
 
@@ -33,7 +44,7 @@ class Config:
         return self.data_dir / "vault.json"
 
     @property
-    def sources_file(self) -> Path:
+    def legacy_sources_file(self) -> Path:
         return self.data_dir / "sources.list"
 
     @property
@@ -49,17 +60,23 @@ class Config:
         return self.data_dir / "folder-tags"
 
     def container_path(self, host_path: str) -> Path:
-        return Path(self.source_mounts.get(host_path, host_path))
+        if self.mount_root is None:
+            return Path(host_path)
+        try:
+            rel = PurePosixPath(host_path).relative_to(self.mount_root)
+        except ValueError as exc:
+            raise OutsideMountError(host_path) from exc
+        return Path(self.mount_target, rel)
 
     @staticmethod
     def from_env() -> Config:
         env = os.environ
         mode: Mode = "dev" if env.get("TRIPTYCH_MODE") == "dev" else "normal"
         web_dist = env.get("TRIPTYCH_WEB_DIST")
-        fixture = env.get("TRIPTYCH_FIXTURE_LIBRARY")
         token = env.get("TRIPTYCH_TOKEN")
         if not token:
             raise SystemExit("TRIPTYCH_TOKEN is required; start Triptych with the launcher")
+        mount_root = env.get("TRIPTYCH_MOUNT_ROOT")
         return Config(
             data_dir=Path(env.get("TRIPTYCH_DATA", str(Path.home() / "Triptych"))),
             token=token,
@@ -68,7 +85,7 @@ class Config:
             port=int(env.get("TRIPTYCH_PORT", "8000")),
             web_dist=Path(web_dist) if web_dist else None,
             dev_passphrase=env.get("TRIPTYCH_DEV_PASSPHRASE") if mode == "dev" else None,
-            fixture_library=Path(fixture) if fixture else None,
-            in_container=env.get("TRIPTYCH_IN_CONTAINER") == "1",
-            source_mounts=json.loads(env.get("TRIPTYCH_SOURCE_MOUNTS", "{}")),
+            fixture_library=env.get("TRIPTYCH_FIXTURE_LIBRARY") or None,
+            mount_root=normalize_host_path(mount_root) if mount_root else None,
+            mount_target=env.get("TRIPTYCH_MOUNT_TARGET", "/host"),
         )

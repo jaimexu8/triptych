@@ -125,7 +125,7 @@ def create_app(config: Config, state: AppState | None = None) -> FastAPI:
     @app.post("/api/quit", status_code=204)
     def quit_app(request: Request, st: StateDep) -> None:
         st.lock()
-        request.app.state.request_exit(False)
+        request.app.state.request_exit()
 
     app.include_router(routes_library.router)
     app.include_router(routes_settings.router)
@@ -135,7 +135,7 @@ def create_app(config: Config, state: AppState | None = None) -> FastAPI:
     return app
 
 
-def _ignore_exit(_restart: bool) -> None:
+def _ignore_exit() -> None:
     return None
 
 

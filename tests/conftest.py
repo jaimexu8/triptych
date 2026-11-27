@@ -9,7 +9,6 @@ import pytest
 from triptych.config import Config
 from triptych.devtools import fixtures
 from triptych.session import AppState
-from triptych.sources import write_sources
 from triptych.vault import KdfParams
 
 FAST_KDF = KdfParams(time_cost=1, memory_kib=8, parallelism=1)
@@ -50,11 +49,15 @@ def clock() -> FakeClock:
 
 
 @pytest.fixture
-def state(config: Config, library: Path, clock: FakeClock) -> Generator[AppState]:
-    write_sources(config.sources_file, [str(library)])
+def state(config: Config, clock: FakeClock) -> Generator[AppState]:
     app_state = AppState(config, clock=clock, start_background=False)
     yield app_state
     app_state.lock()
+
+
+def open_library(app_state: AppState, library: Path) -> int:
+    app_state.setup(PASSPHRASE)
+    return app_state.add_source(str(library), PASSPHRASE)
 
 
 def index_all(app_state: AppState) -> None:

@@ -11,6 +11,23 @@ interface Props {
   onQuit: () => void;
 }
 
+interface SourceList {
+  sources: Source[];
+  mount_root: string | null;
+}
+
+async function errorDetail(error: unknown): Promise<string> {
+  if (error instanceof ApiError) {
+    try {
+      const body = (await error.response.json()) as { detail?: unknown };
+      if (typeof body.detail === "string") return body.detail;
+    } catch {
+      return "That didn't work.";
+    }
+  }
+  return "That didn't work.";
+}
+
 interface IndexError {
   id: number;
   path: string;
@@ -79,6 +96,8 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit }: Pro
   const [sources, setSources] = useState<Source[]>([]);
   const [errors, setErrors] = useState<IndexError[]>([]);
   const [newPath, setNewPath] = useState("");
+  const [addPass, setAddPass] = useState("");
+  const [mountRoot, setMountRoot] = useState<string | null>(null);
   const [sourceMessage, setSourceMessage] = useState<string | null>(null);
   const [oldPass, setOldPass] = useState("");
   const [newPass, setNewPass] = useState("");
@@ -87,10 +106,11 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit }: Pro
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getJson<{ sources: Source[] }>("/api/sources"), getJson<{ errors: IndexError[] }>("/api/errors")])
+    Promise.all([getJson<SourceList>("/api/sources"), getJson<{ errors: IndexError[] }>("/api/errors")])
       .then(([s, e]) => {
         if (cancelled) return;
         setSources(s.sources);
+        setMountRoot(s.mount_root);
         setErrors(e.errors);
         if (anchor === "errors") errorsRef.current?.scrollIntoView();
       })
@@ -100,15 +120,16 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit }: Pro
     };
   }, [anchor]);
 
-  const sourceChange = async (request: Promise<{ next: string }>) => {
+  const sourceChange = async (request: Promise<unknown>, done: string) => {
     try {
-      const result = await request;
-      setSourceMessage(
-        result.next === "restart" ? "Restarting Triptych to mount the folder…" : "Enter your passphrase to continue.",
-      );
-      onLock();
+      await request;
+      const list = await getJson<SourceList>("/api/sources");
+      setSources(list.sources);
+      setSourceMessage(done);
+      setNewPath("");
+      setAddPass("");
     } catch (e) {
-      setSourceMessage(e instanceof ApiError && e.status === 409 ? "That folder is already added." : "Enter an absolute folder path.");
+      setSourceMessage(await errorDetail(e));
     }
   };
 
@@ -205,7 +226,7 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit }: Pro
             <button
               className="danger"
               onClick={() => {
-                void sourceChange(send<{ next: string }>("DELETE", `/api/sources/${String(s.id)}`));
+                void sourceChange(send("DELETE", `/api/sources/${String(s.id)}`), `Removed ${s.path}.`);
               }}
             >
               Remove
@@ -222,7 +243,10 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit }: Pro
           className="inline-form"
           onSubmit={(e) => {
             e.preventDefault();
-            void sourceChange(send<{ next: string }>("POST", "/api/sources", { path: newPath }));
+            void sourceChange(
+              send("POST", "/api/sources", { path: newPath.trim(), passphrase: addPass }),
+              `Added ${newPath.trim()}; indexing starts now.`,
+            );
           }}
         >
           <input
@@ -234,13 +258,29 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit }: Pro
               setNewPath(e.target.value);
             }}
           />
-          <button type="submit" disabled={!newPath.trim()}>
+          <input
+            type="password"
+            placeholder="Passphrase"
+            aria-label="Passphrase"
+            autoComplete="current-password"
+            style={{ flex: "0 0 160px" }}
+            value={addPass}
+            onChange={(e) => {
+              setAddPass(e.target.value);
+            }}
+          />
+          <button type="submit" disabled={!newPath.trim() || !addPass}>
             Add folder
           </button>
         </form>
         <p className="muted" style={{ fontSize: 12 }}>
-          Adding or removing a folder restarts Triptych to mount it and asks for your passphrase again. You can also run{" "}
-          <code>./triptych add &lt;path&gt;</code>.
+          {mountRoot ? (
+            <>
+              Triptych can see folders inside <code>{mountRoot}</code>. Change that with{" "}
+              <code>./triptych mount-root &lt;path&gt;</code>.{" "}
+            </>
+          ) : null}
+          Your passphrase encrypts the folder's own tag database in its <code>.triptych</code> folder.
         </p>
         {sourceMessage && <p>{sourceMessage}</p>}
       </section>

@@ -14,8 +14,10 @@ Usage:
   ./triptych stop [dev]      stop the running instance
   ./triptych rebuild [dev]   rebuild the image, then start
   ./triptych reset-dev       delete this worktree's dev data (~/Triptych-dev/$WORKTREE)
-  ./triptych add <path> [--dev]     add a local folder (restarts a running instance)
-  ./triptych remove <path> [--dev]  remove a local folder (restarts a running instance)
+  ./triptych mount-root [<path>] [--dev]
+                             show or set the folder Triptych can see (default: your home folder)
+
+Local folders are added in Settings; the list is stored in the encrypted catalog.
 EOF
 }
 
@@ -70,12 +72,37 @@ fingerprint() {
 }
 
 compose() {
-  local mounts="${SOURCE_MOUNTS:-}"
-  [ -n "$mounts" ] || mounts='{}'
-  TRIPTYCH_IMAGE_TAG="$TAG" TRIPTYCH_DATA_DIR="$DATA_DIR" TRIPTYCH_FIXTURE_DIR="${FIXTURE_DIR:-/nonexistent}" \
+  TRIPTYCH_IMAGE_TAG="$TAG" TRIPTYCH_DATA_DIR="$DATA_DIR" TRIPTYCH_MOUNT_ROOT="$MOUNT_ROOT" \
+    TRIPTYCH_FIXTURE_DIR="${FIXTURE_DIR:-}" TRIPTYCH_FIXTURE_TARGET="${FIXTURE_TARGET:-}" \
     TRIPTYCH_TOKEN="${TOKEN:-unset}" TRIPTYCH_UID="$(id -u)" TRIPTYCH_GID="$(id -g)" \
-    TRIPTYCH_SOURCE_MOUNTS="$mounts" \
     docker compose --project-directory "$ROOT" -p "$PROJECT" "${COMPOSE_FILES[@]}" "$@"
+}
+
+load_mount_root() {
+  MOUNT_ROOT="${TRIPTYCH_MOUNT_ROOT:-}"
+  if [ -z "$MOUNT_ROOT" ] && [ -f "$DATA_DIR/launcher.conf" ]; then
+    MOUNT_ROOT="$(sed -n 's/^mount_root=//p' "$DATA_DIR/launcher.conf" | tail -1)"
+  fi
+  [ -n "$MOUNT_ROOT" ] || MOUNT_ROOT="$HOME"
+  MOUNT_ROOT="${MOUNT_ROOT%/}"
+  [ -n "$MOUNT_ROOT" ] || die "the mount root can't be /"
+  [ -d "$MOUNT_ROOT" ] || die "the mount root $MOUNT_ROOT doesn't exist; fix it with ./triptych mount-root <path>"
+}
+
+set_mount_root() {
+  local path="$1"
+  case "$path" in /*) ;; *) path="$(cd "$path" 2>/dev/null && pwd)" || die "no such folder: $1" ;; esac
+  path="${path%/}"
+  [ -n "$path" ] || die "the mount root can't be /"
+  [ -d "$path" ] || die "no such folder: $path"
+  mkdir -p "$DATA_DIR"
+  printf 'mount_root=%s\n' "$path" >"$DATA_DIR/launcher.conf"
+  echo "Triptych will see folders inside $path from the next start."
+  if command -v docker >/dev/null && docker info >/dev/null 2>&1 && running; then
+    local suffix=""
+    [ "$MODE" = dev ] && suffix=" dev"
+    echo "Restart it to apply: ./triptych stop$suffix && ./triptych$suffix"
+  fi
 }
 
 ensure_image() {
@@ -108,50 +135,6 @@ pick_port() {
   while port_in_use "$PORT"; do PORT=$((PORT + 1)); done
 }
 
-json_escape() {
-  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
-}
-
-read_sources() {
-  SOURCES=()
-  [ -f "$DATA_DIR/sources.list" ] || return 0
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in "" | "#"*) continue ;; esac
-    SOURCES+=("$line")
-  done <"$DATA_DIR/sources.list"
-}
-
-write_sources() {
-  local tmp="$DATA_DIR/sources.list.tmp"
-  : >"$tmp"
-  local s
-  for s in ${SOURCES[@]+"${SOURCES[@]}"}; do printf '%s\n' "$s" >>"$tmp"; done
-  chmod 600 "$tmp"
-  mv "$tmp" "$DATA_DIR/sources.list"
-}
-
-mount_sources() {
-  MOUNTS=()
-  SOURCE_MOUNTS="{"
-  local i=0 sep="" s target
-  read_sources
-  for s in ${SOURCES[@]+"${SOURCES[@]}"}; do
-    if [ "$MODE" = dev ] && [ "$s" = "$FIXTURE_DIR" ]; then
-      target=/fixtures
-    elif [ -d "$s" ]; then
-      target="/sources/$i"
-      MOUNTS+=(-v "$s:$target")
-      i=$((i + 1))
-    else
-      echo "Skipping missing local folder: $s" >&2
-      continue
-    fi
-    SOURCE_MOUNTS="$SOURCE_MOUNTS$sep\"$(json_escape "$s")\": \"$target\""
-    sep=", "
-  done
-  SOURCE_MOUNTS="$SOURCE_MOUNTS}"
-}
-
 open_browser() {
   local url="$1"
   if command -v open >/dev/null && [ "$(uname)" = Darwin ]; then
@@ -166,8 +149,8 @@ open_browser() {
 }
 
 wait_for_server() {
-  local i
-  for i in $(seq 1 240); do
+  local _attempt
+  for _attempt in $(seq 1 240); do
     if ! kill -0 "$RUN_PID" 2>/dev/null; then return 1; fi
     code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/session" || true)"
     if [ "$code" = 403 ] || [ "$code" = 200 ]; then return 0; fi
@@ -193,73 +176,38 @@ start() {
     [ "$MODE" = dev ] && hint=" dev"
     die "the $MODE instance is already running ($CONTAINER); stop it with ./triptych stop$hint"
   fi
+  load_mount_root
   if [ "$MODE" = dev ]; then
     mkdir -p "$FIXTURE_DIR"
-    read_sources
-    if [ ${#SOURCES[@]} -eq 0 ]; then
-      SOURCES=("$FIXTURE_DIR")
-      write_sources
-    fi
+    case "$FIXTURE_DIR/" in
+      "$MOUNT_ROOT"/*) FIXTURE_TARGET="/host/${FIXTURE_DIR#"$MOUNT_ROOT"/}" ;;
+      *)
+        echo "The fixture library $FIXTURE_DIR is outside the mount root $MOUNT_ROOT; dev starts without it." >&2
+        FIXTURE_DIR=""
+        FIXTURE_TARGET=""
+        ;;
+    esac
   fi
   ensure_image "$force"
   pick_port
   TOKEN="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
   trap 'stop_container; exit 130' INT TERM
-  local opened=0
-  while true; do
-    rm -f "$DATA_DIR/.restart-requested"
-    mount_sources
-    compose run --rm -T --name "$CONTAINER" -p "127.0.0.1:$PORT:$TARGET_PORT" ${MOUNTS[@]+"${MOUNTS[@]}"} app </dev/null &
-    RUN_PID=$!
-    if wait_for_server; then
-      echo "Triptych ($MODE) is running at http://127.0.0.1:$PORT"
-      if [ "$opened" = 0 ]; then
-        open_browser "http://127.0.0.1:$PORT/api/enter?t=$TOKEN"
-        opened=1
-      fi
-    else
-      echo "triptych: the server did not answer on port $PORT; see the output above" >&2
-      stop_container
+  echo "Mounting $MOUNT_ROOT; local folders must be inside it."
+  compose run --rm -T --name "$CONTAINER" -p "127.0.0.1:$PORT:$TARGET_PORT" app </dev/null &
+  RUN_PID=$!
+  if wait_for_server; then
+    echo "Triptych ($MODE) is running at http://127.0.0.1:$PORT"
+    if [ -z "${TRIPTYCH_NO_BROWSER:-}" ]; then
+      open_browser "http://127.0.0.1:$PORT/api/enter?t=$TOKEN"
     fi
-    local status=0
-    wait "$RUN_PID" || status=$?
-    [ "$status" = 0 ] || echo "triptych: the container exited with status $status" >&2
-    if [ -f "$DATA_DIR/.restart-requested" ]; then
-      echo "Restarting to apply local folder changes…"
-      continue
-    fi
-    break
-  done
-  trap - INT TERM
-}
-
-edit_sources() {
-  local action="$1" path="$2"
-  [ -n "$path" ] || die "usage: ./triptych $action <path> [--dev]"
-  case "$path" in /*) ;; *) path="$(cd "$path" 2>/dev/null && pwd)" || die "no such folder: $2" ;; esac
-  path="${path%/}"
-  mkdir -p "$DATA_DIR"
-  read_sources
-  local next=() s found=0
-  for s in ${SOURCES[@]+"${SOURCES[@]}"}; do
-    if [ "$s" = "$path" ]; then found=1; [ "$action" = remove ] && continue; fi
-    next+=("$s")
-  done
-  if [ "$action" = add ]; then
-    [ -d "$path" ] || die "no such folder: $path"
-    [ "$found" = 0 ] || die "already added: $path"
-    next+=("$path")
   else
-    [ "$found" = 1 ] || die "not a local folder source: $path"
+    echo "triptych: the server did not answer on port $PORT; see the output above" >&2
+    stop_container
   fi
-  SOURCES=(${next[@]+"${next[@]}"})
-  write_sources
-  if [ "$action" = add ]; then echo "Added $path"; else echo "Removed $path"; fi
-  if command -v docker >/dev/null && running; then
-    touch "$DATA_DIR/.restart-requested"
-    docker stop -t 20 "$CONTAINER" >/dev/null
-    echo "Triptych is restarting; enter your passphrase again."
-  fi
+  local status=0
+  wait "$RUN_PID" || status=$?
+  [ "$status" = 0 ] || echo "triptych: the container exited with status $status" >&2
+  trap - INT TERM
 }
 
 main() {
@@ -280,9 +228,12 @@ main() {
         rmdir "$DEV_HOME"
       fi
       ;;
-    add | remove)
-      if [ "${3:-}" = --dev ]; then configure dev; else configure normal; fi
-      edit_sources "$cmd" "${2:-}"
+    mount-root)
+      local target="${2:-}" mode=normal
+      if [ "$target" = --dev ]; then mode=dev; target=""; fi
+      [ "${3:-}" = --dev ] && mode=dev
+      configure "$mode"
+      if [ -n "$target" ]; then set_mount_root "$target"; else load_mount_root; echo "$MOUNT_ROOT"; fi
       ;;
     -h | --help | help) usage ;;
     *) usage; exit 2 ;;

@@ -2,16 +2,24 @@ from __future__ import annotations
 
 import os
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from conftest import FAST_KDF, PASSPHRASE, FakeClock, index_all
-from triptych.config import Config
+from conftest import FAST_KDF, PASSPHRASE, FakeClock, index_all, open_library
+from triptych.config import Config, OutsideMountError, normalize_host_path
 from triptych.library.folder_store import STORE_DIR
-from triptych.session import AlreadySetUpError, AppState, LockedError, ThrottledError
-from triptych.sources import write_sources
-from triptych.vault import WrongPassphraseError
+from triptych.session import (
+    AlreadySetUpError,
+    AppState,
+    FolderPassphraseError,
+    LockedError,
+    SourceNotFoundError,
+    SourceOverlapError,
+    ThrottledError,
+)
+from triptych.vault import FIXED_MTIME, WrongPassphraseError
 
 
 def test_setup_then_lock_and_unlock(state: AppState) -> None:
@@ -63,7 +71,7 @@ def test_auto_lock_after_idle(state: AppState, clock: FakeClock) -> None:
 
 
 def test_folder_store_is_created_and_travels_with_folder(state: AppState, library: Path, tmp_path: Path) -> None:
-    state.setup(PASSPHRASE)
+    open_library(state, library)
     store_dir = library / STORE_DIR
     assert (store_dir / "tags.db").is_file()
     assert (store_dir / "vault.json").is_file()
@@ -71,59 +79,100 @@ def test_folder_store_is_created_and_travels_with_folder(state: AppState, librar
     assert not (store_dir / "tags.db").read_bytes().startswith(b"SQLite format 3")
     state.lock()
 
-    other = Config(data_dir=tmp_path / "other-computer", token="t", kdf=FAST_KDF)
-    write_sources(other.sources_file, [str(library)])
-    second = AppState(other, start_background=False)
-    second.setup(PASSPHRASE)
+    second = AppState(Config(data_dir=tmp_path / "other-computer", token="t", kdf=FAST_KDF), start_background=False)
+    open_library(second, library)
     lf = second.services().catalog.conn().execute("SELECT state, tags_location FROM local_folder").fetchone()
     assert (lf["state"], lf["tags_location"]) == ("new", "folder")
     second.lock()
 
-    third = Config(data_dir=tmp_path / "third", token="t", kdf=FAST_KDF)
-    write_sources(third.sources_file, [str(library)])
-    stranger = AppState(third, start_background=False)
+    stranger = AppState(Config(data_dir=tmp_path / "third", token="t", kdf=FAST_KDF), start_background=False)
     stranger.setup("a different passphrase")
-    row = stranger.services().catalog.conn().execute("SELECT state FROM local_folder").fetchone()
-    assert row["state"] == "unavailable"
+    with pytest.raises(FolderPassphraseError):
+        stranger.add_source(str(library), "a different passphrase")
+    assert stranger.services().catalog.conn().execute("SELECT count(*) FROM local_folder").fetchone()[0] == 0
     stranger.lock()
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
-def test_read_only_folder_keeps_tags_centrally(config: Config, library: Path, tmp_path: Path) -> None:
+def test_read_only_folder_keeps_tags_centrally(state: AppState, config: Config, library: Path, tmp_path: Path) -> None:
     readonly = tmp_path / "camera-card"
     shutil.copytree(library / "Paris", readonly)
     readonly.chmod(0o555)
     try:
-        write_sources(config.sources_file, [str(readonly)])
-        st = AppState(config, start_background=False)
-        st.setup(PASSPHRASE)
-        lf = st.services().catalog.conn().execute("SELECT read_only, tags_location FROM local_folder").fetchone()
+        open_library(state, readonly)
+        lf = state.services().catalog.conn().execute("SELECT read_only, tags_location FROM local_folder").fetchone()
         assert (lf["read_only"], lf["tags_location"]) == (1, "central")
         assert not (readonly / STORE_DIR).exists()
         central = list(config.central_folder_stores.iterdir())
         assert len(central) == 1
         assert (central[0] / "tags.db").is_file()
-        index_all(st)
-        count = st.services().catalog.conn().execute("SELECT count(*) FROM media WHERE status = 'ok'").fetchone()[0]
+        index_all(state)
+        count = state.services().catalog.conn().execute("SELECT count(*) FROM media WHERE status = 'ok'").fetchone()[0]
         assert count == 4
-        st.lock()
+        state.lock()
+        assert {int(p.stat().st_mtime) for p in central[0].rglob("*")} == {FIXED_MTIME}
     finally:
         readonly.chmod(0o755)
 
 
-def test_removed_source_is_dropped_on_unlock(state: AppState, config: Config, library: Path) -> None:
-    state.setup(PASSPHRASE)
+def test_sources_persist_across_lock_and_can_be_removed(state: AppState, library: Path) -> None:
+    lf_id = open_library(state, library)
     index_all(state)
     state.lock()
-    write_sources(config.sources_file, [])
     state.unlock(PASSPHRASE)
-    conn = state.services().catalog.conn()
+    services = state.services()
+    assert list(services.roots) == [lf_id]
+    state.remove_source(lf_id)
+    conn = services.catalog.conn()
     assert conn.execute("SELECT count(*) FROM local_folder").fetchone()[0] == 0
     assert conn.execute("SELECT count(*) FROM media").fetchone()[0] == 0
+    assert services.roots == {}
+    with pytest.raises(SourceNotFoundError):
+        state.remove_source(lf_id)
+
+
+def test_add_source_validates_path_and_passphrase(state: AppState, library: Path, tmp_path: Path) -> None:
+    open_library(state, library)
+    with pytest.raises(WrongPassphraseError):
+        state.add_source(str(tmp_path), "wrong passphrase")
+    with pytest.raises(ValueError, match="absolute"):
+        state.add_source("relative/path", PASSPHRASE)
+    with pytest.raises(SourceNotFoundError):
+        state.add_source(str(tmp_path / "missing"), PASSPHRASE)
+    with pytest.raises(SourceOverlapError):
+        state.add_source(str(library / "Paris"), PASSPHRASE)
+    with pytest.raises(SourceOverlapError):
+        state.add_source(str(library), PASSPHRASE)
+
+
+def test_folders_outside_the_mount_root_are_refused(tmp_path: Path, library: Path) -> None:
+    mounted = Config(
+        data_dir=tmp_path / "data",
+        token="t",
+        kdf=FAST_KDF,
+        mount_root=str(library.parent),
+        mount_target=str(library.parent),
+    )
+    st = AppState(mounted, start_background=False)
+    st.setup(PASSPHRASE)
+    with pytest.raises(OutsideMountError):
+        st.add_source("/somewhere/else", PASSPHRASE)
+    st.add_source(str(library), PASSPHRASE)
+    st.lock()
+
+
+def test_container_path_maps_under_the_mount() -> None:
+    config = Config(data_dir=Path("/data"), token="t", mount_root="/Users/me", mount_target="/host")
+    assert config.container_path("/Users/me/Pictures/Trips") == Path("/host/Pictures/Trips")
+    assert config.container_path("/Users/me") == Path("/host")
+    with pytest.raises(OutsideMountError):
+        config.container_path("/Users/meg/Pictures")
+    with pytest.raises(ValueError, match=r"\.\."):
+        normalize_host_path("/Users/me/../other")
 
 
 def test_change_passphrase_rewraps_vault_and_folders(state: AppState, library: Path, tmp_path: Path) -> None:
-    state.setup(PASSPHRASE)
+    open_library(state, library)
     with pytest.raises(WrongPassphraseError):
         state.change_passphrase("wrong", "brand new passphrase")
     state.change_passphrase(PASSPHRASE, "brand new passphrase")
@@ -132,10 +181,64 @@ def test_change_passphrase_rewraps_vault_and_folders(state: AppState, library: P
         state.unlock(PASSPHRASE)
     state.unlock("brand new passphrase")
     state.lock()
-    other = Config(data_dir=tmp_path / "elsewhere", token="t", kdf=FAST_KDF)
-    write_sources(other.sources_file, [str(library)])
-    fresh = AppState(other, start_background=False)
+    fresh = AppState(Config(data_dir=tmp_path / "elsewhere", token="t", kdf=FAST_KDF), start_background=False)
     fresh.setup("brand new passphrase")
+    fresh.add_source(str(library), "brand new passphrase")
     row = fresh.services().catalog.conn().execute("SELECT state FROM local_folder").fetchone()
     assert row["state"] != "unavailable"
     fresh.lock()
+
+
+def _all_keys_wiped(st: AppState) -> tuple[list[object], Callable[[], bool]]:
+    services = st.services()
+    holders: list[object] = [services.catalog, services.thumbs, *services.folder_stores.values()]
+    key = services.key
+
+    def check() -> bool:
+        return (
+            key.wiped
+            and services.catalog.key_wiped
+            and services.thumbs.key_wiped
+            and all(store.key_wiped for store in services.folder_stores.values())
+        )
+
+    return holders, check
+
+
+def test_lock_wipes_every_derived_key(state: AppState, library: Path) -> None:
+    open_library(state, library)
+    holders, check = _all_keys_wiped(state)
+    assert len(holders) == 3
+    assert not check()
+    state.lock()
+    assert check()
+
+
+def test_auto_lock_wipes_every_derived_key(state: AppState, library: Path, clock: FakeClock) -> None:
+    open_library(state, library)
+    _, check = _all_keys_wiped(state)
+    clock.advance(5 * 60)
+    assert state.check_idle()
+    assert check()
+
+
+def test_source_root_is_named_after_the_host_folder(tmp_path: Path, library: Path) -> None:
+    host_side = tmp_path / "Pictures"
+    mounted = Config(
+        data_dir=tmp_path / "data", token="t", kdf=FAST_KDF, mount_root=str(host_side), mount_target=str(library)
+    )
+    st = AppState(mounted, start_background=False)
+    st.setup(PASSPHRASE)
+    st.add_source(str(host_side), PASSPHRASE)
+    index_all(st)
+    root = st.services().catalog.conn().execute("SELECT name FROM folder WHERE parent_id IS NULL").fetchone()
+    assert library.name != "Pictures"
+    assert root["name"] == "Pictures"
+    st.lock()
+
+
+def test_change_passphrase_drops_the_old_folder_key(state: AppState, library: Path) -> None:
+    open_library(state, library)
+    state.change_passphrase(PASSPHRASE, "brand new passphrase")
+    rows = state.services().catalog.conn().execute("SELECT count(*) FROM folder_key").fetchone()[0]
+    assert rows == 1

@@ -6,21 +6,20 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from triptych import settings as settings_mod
 from triptych.blobs import BlobStore
-from triptych.catalog.db import Catalog, connect, transaction
+from triptych.catalog.db import Catalog, Connection, connect, transaction
 from triptych.catalog.files import catalog_path
 from triptych.catalog.migrations import migrate
-from triptych.config import Config
+from triptych.config import Config, OutsideMountError, normalize_host_path
 from triptych.jobs import Priority, WorkQueue
 from triptych.library.assets import Assets, ReelSettings
 from triptych.library.folder_store import FolderStore, FolderUnavailableError, locate, open_vault, salt_id
 from triptych.library.indexer import Indexer, ScanFolder, now_ms
 from triptych.library.watcher import Watcher
-from triptych.sources import read_sources
 from triptych.vault import FIXED_MTIME, SecretKey, VaultFile, WrongPassphraseError
 
 log = logging.getLogger(__name__)
@@ -42,6 +41,21 @@ class ThrottledError(Exception):
 
 class AlreadySetUpError(Exception):
     pass
+
+
+class SourceNotFoundError(Exception):
+    pass
+
+
+class SourceOverlapError(Exception):
+    pass
+
+
+class FolderPassphraseError(Exception):
+    pass
+
+
+_DEV_FIXTURE_KEY = "dev_fixture_seeded"
 
 
 @dataclass
@@ -66,6 +80,7 @@ class Services:
         self.indexer.stop()
         self.work.stop()
         self.catalog.close()
+        self.thumbs.close()
         for store in self.folder_stores.values():
             store.close()
         self.key.wipe()
@@ -155,6 +170,7 @@ class AppState:
                 folder_key = SecretKey(cached["key"])
                 rewrapped = folder_vault.rewrap(folder_key, new, self.config.kdf)
                 with transaction(services.catalog.conn()) as conn:
+                    conn.execute("DELETE FROM folder_key WHERE salt = ?", (salt_id(folder_vault),))
                     conn.execute(
                         "INSERT OR REPLACE INTO folder_key (salt, key) VALUES (?, ?)",
                         (salt_id(rewrapped), folder_key.raw()),
@@ -172,7 +188,7 @@ class AppState:
             conn.close()
         catalog = Catalog(path, catalog_key)
         current_settings = settings_mod.load_all(catalog.conn())
-        roots, stores = self._reconcile_sources(catalog, passphrase)
+        roots, stores = self._open_sources(catalog, passphrase)
         work = WorkQueue(config.workers if self._start_background else 0)
         thumbs = BlobStore(config.thumbs_dir, key.derive("thumbs"))
         assets = Assets(
@@ -216,47 +232,133 @@ class AppState:
         for row in rows:
             services.assets.ensure(int(row["id"]), "thumb", Priority.UPKEEP)
 
-    def _reconcile_sources(
-        self, catalog: Catalog, passphrase: str | None
-    ) -> tuple[dict[int, Path], dict[int, FolderStore]]:
-        config = self.config
-        conn = catalog.conn()
-        listed = read_sources(config.sources_file)
+    def _import_legacy_sources(self, conn: Connection) -> None:
+        legacy = self.config.legacy_sources_file
+        if not legacy.is_file():
+            return
+        entries: list[str] = []
+        for line in legacy.read_text("utf-8").splitlines():
+            entry = line.strip()
+            if not entry or entry.startswith("#"):
+                continue
+            try:
+                entries.append(normalize_host_path(entry))
+            except ValueError:
+                continue
         with transaction(conn):
-            known = {r["host_path"]: int(r["id"]) for r in conn.execute("SELECT id, host_path FROM local_folder")}
-            for host_path, lf_id in known.items():
-                if host_path not in listed:
-                    conn.execute("DELETE FROM local_folder WHERE id = ?", (lf_id,))
-            for host_path in listed:
-                if host_path not in known:
-                    conn.execute("INSERT INTO local_folder (host_path, added_at) VALUES (?, ?)", (host_path, now_ms()))
+            for host_path in entries:
+                conn.execute(
+                    "INSERT OR IGNORE INTO local_folder (host_path, added_at) VALUES (?, ?)", (host_path, now_ms())
+                )
+        legacy.unlink()
+
+    def _seed_dev_fixture(self, conn: Connection) -> None:
+        fixture = self.config.fixture_library
+        if self.config.mode != "dev" or fixture is None:
+            return
+        seeded = conn.execute("SELECT 1 FROM setting WHERE key = ?", (_DEV_FIXTURE_KEY,)).fetchone()
+        if seeded is not None:
+            return
+        with transaction(conn):
+            conn.execute(
+                "INSERT OR IGNORE INTO local_folder (host_path, added_at) VALUES (?, ?)",
+                (normalize_host_path(fixture), now_ms()),
+            )
+            conn.execute("INSERT INTO setting (key, value) VALUES (?, 'true')", (_DEV_FIXTURE_KEY,))
+
+    def _open_sources(self, catalog: Catalog, passphrase: str | None) -> tuple[dict[int, Path], dict[int, FolderStore]]:
+        conn = catalog.conn()
+        self._import_legacy_sources(conn)
+        self._seed_dev_fixture(conn)
         cached = {r["salt"]: SecretKey(r["key"]) for r in conn.execute("SELECT salt, key FROM folder_key")}
         roots: dict[int, Path] = {}
         stores: dict[int, FolderStore] = {}
         for row in conn.execute("SELECT id, host_path FROM local_folder ORDER BY id").fetchall():
             lf_id, host_path = int(row["id"]), str(row["host_path"])
-            root = config.container_path(host_path)
             try:
-                location = locate(root, host_path, config.central_folder_stores)
-                vault, folder_key = open_vault(location, passphrase, config.kdf, cached)
-                with transaction(conn):
-                    conn.execute(
-                        "INSERT OR IGNORE INTO folder_key (salt, key) VALUES (?, ?)",
-                        (salt_id(vault), folder_key.raw()),
-                    )
-                    conn.execute(
-                        "UPDATE local_folder SET read_only = ?, tags_location = ?, state = "
-                        "CASE WHEN state = 'unavailable' THEN 'new' ELSE state END WHERE id = ?",
-                        (int(location.central), "central" if location.central else "folder", lf_id),
-                    )
-                stores[lf_id] = FolderStore(location, folder_key)
-                roots[lf_id] = root
-            except (FolderUnavailableError, WrongPassphraseError, OSError) as exc:
+                root, store = self._attach(conn, lf_id, host_path, passphrase, cached)
+            except (FolderUnavailableError, WrongPassphraseError, OutsideMountError, OSError) as exc:
                 log.warning("local folder %s is unavailable: %s", lf_id, type(exc).__name__)
                 conn.execute("UPDATE local_folder SET state = 'unavailable' WHERE id = ?", (lf_id,))
+                continue
+            roots[lf_id] = root
+            stores[lf_id] = store
         for key in cached.values():
             key.wipe()
         return roots, stores
+
+    def _attach(
+        self, conn: Connection, lf_id: int, host_path: str, passphrase: str | None, cached: dict[str, SecretKey]
+    ) -> tuple[Path, FolderStore]:
+        config = self.config
+        root = config.container_path(host_path)
+        location = locate(root, host_path, config.central_folder_stores)
+        vault, folder_key = open_vault(location, passphrase, config.kdf, cached)
+        with transaction(conn):
+            conn.execute(
+                "INSERT OR IGNORE INTO folder_key (salt, key) VALUES (?, ?)", (salt_id(vault), folder_key.raw())
+            )
+            conn.execute(
+                "UPDATE local_folder SET read_only = ?, tags_location = ?, state = "
+                "CASE WHEN state = 'unavailable' THEN 'new' ELSE state END WHERE id = ?",
+                (int(location.central), "central" if location.central else "folder", lf_id),
+            )
+        store = FolderStore(location, folder_key)
+        folder_key.wipe()
+        return root, store
+
+    def add_source(self, raw_path: str, passphrase: str) -> int:
+        with self._lock:
+            services = self.services()
+            host_path = normalize_host_path(raw_path)
+            VaultFile.load(self.config.vault_file).unlock(passphrase).wipe()
+            root = self.config.container_path(host_path)
+            if not root.is_dir():
+                raise SourceNotFoundError(host_path)
+            conn = services.catalog.conn()
+            for row in conn.execute("SELECT host_path FROM local_folder"):
+                existing = PurePosixPath(row["host_path"])
+                candidate = PurePosixPath(host_path)
+                if candidate == existing or candidate.is_relative_to(existing) or existing.is_relative_to(candidate):
+                    raise SourceOverlapError(str(existing))
+            with transaction(conn):
+                cur = conn.execute(
+                    "INSERT INTO local_folder (host_path, added_at) VALUES (?, ?)", (host_path, now_ms())
+                )
+            lf_id = int(cur.lastrowid or 0)
+            try:
+                root, store = self._attach(conn, lf_id, host_path, passphrase, {})
+            except WrongPassphraseError as exc:
+                with transaction(conn):
+                    conn.execute("DELETE FROM local_folder WHERE id = ?", (lf_id,))
+                raise FolderPassphraseError(host_path) from exc
+            except BaseException:
+                with transaction(conn):
+                    conn.execute("DELETE FROM local_folder WHERE id = ?", (lf_id,))
+                raise
+            services.roots[lf_id] = root
+            services.folder_stores[lf_id] = store
+            if services.watcher is not None:
+                services.watcher.watch(lf_id, root)
+            services.indexer.post(ScanFolder(lf_id))
+            self.bump()
+            return lf_id
+
+    def remove_source(self, lf_id: int) -> None:
+        with self._lock:
+            services = self.services()
+            conn = services.catalog.conn()
+            with transaction(conn):
+                cur = conn.execute("DELETE FROM local_folder WHERE id = ?", (lf_id,))
+            if cur.rowcount == 0:
+                raise SourceNotFoundError(str(lf_id))
+            services.roots.pop(lf_id, None)
+            if services.watcher is not None:
+                services.watcher.unwatch(lf_id)
+            store = services.folder_stores.pop(lf_id, None)
+            if store is not None:
+                store.close()
+            self.bump()
 
     def lock(self) -> None:
         with self._lock:
@@ -264,14 +366,20 @@ class AppState:
             if services is None:
                 return
             self._services = None
+            store_dirs = [store.location.directory for store in services.folder_stores.values()]
             services.close()
-            self._settle_disk()
+            self._settle_disk(store_dirs)
             self.bump()
 
-    def _settle_disk(self) -> None:
-        for entry in self.config.data_dir.glob("catalog*.db*"):
+    def _settle_disk(self, store_dirs: list[Path]) -> None:
+        entries = list(self.config.data_dir.glob("catalog*.db*"))
+        entries += list(self.config.backups_dir.glob("*"))
+        for directory in [self.config.central_folder_stores, *store_dirs]:
+            if directory.is_dir():
+                entries += [directory, *directory.rglob("*")]
+        for entry in entries:
             try:
-                os.utime(entry, (FIXED_MTIME, FIXED_MTIME))
+                os.utime(entry, (FIXED_MTIME, FIXED_MTIME), follow_symlinks=False)
             except OSError:
                 continue
 

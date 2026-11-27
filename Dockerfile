@@ -25,7 +25,6 @@ ENV TRIPTYCH_DATA=/data \
     TRIPTYCH_HOST=0.0.0.0 \
     TRIPTYCH_PORT=8000 \
     TRIPTYCH_WEB_DIST=/app/web-dist \
-    TRIPTYCH_IN_CONTAINER=1 \
     HOME=/tmp
 EXPOSE 8000
 ENTRYPOINT ["tini", "--"]

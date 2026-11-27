@@ -21,7 +21,7 @@ from watchdog.events import (
     FileSystemEventHandler,
 )
 from watchdog.observers import Observer
-from watchdog.observers.api import BaseObserver
+from watchdog.observers.api import BaseObserver, ObservedWatch
 
 from triptych.library.indexer import PathEvent
 
@@ -86,11 +86,23 @@ class _Handler(FileSystemEventHandler):
 class Watcher:
     def __init__(self, roots: dict[int, Path], post: Callable[[PathEvent], None]) -> None:
         self._observer: BaseObserver = Observer()
+        self._post = post
+        self._watches: dict[int, ObservedWatch] = {}
         for lf_id, root in roots.items():
-            try:
-                self._observer.schedule(_Handler(lf_id, root.resolve(), post), str(root), recursive=True)
-            except OSError as exc:
-                log.warning("cannot watch a local folder: %s", type(exc).__name__)
+            self.watch(lf_id, root)
+
+    def watch(self, lf_id: int, root: Path) -> None:
+        try:
+            self._watches[lf_id] = self._observer.schedule(
+                _Handler(lf_id, root.resolve(), self._post), str(root), recursive=True
+            )
+        except OSError as exc:
+            log.warning("cannot watch a local folder: %s", type(exc).__name__)
+
+    def unwatch(self, lf_id: int) -> None:
+        watch = self._watches.pop(lf_id, None)
+        if watch is not None:
+            self._observer.unschedule(watch)
 
     def start(self) -> None:
         self._observer.start()

@@ -12,17 +12,11 @@ from triptych.api.app import create_app
 from triptych.config import Config
 
 
-def _restart_flag(config: Config) -> None:
-    (config.data_dir / ".restart-requested").touch()
-
-
 def build_app() -> FastAPI:
     config = Config.from_env()
     app = create_app(config)
 
-    def request_exit(restart: bool) -> None:
-        if restart:
-            _restart_flag(config)
+    def request_exit() -> None:
         os.kill(os.getppid() if os.environ.get("TRIPTYCH_RELOAD") == "1" else os.getpid(), signal.SIGTERM)
 
     app.state.request_exit = request_exit

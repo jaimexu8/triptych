@@ -5,7 +5,7 @@ from pathlib import Path
 
 from watchdog.events import DirMovedEvent, FileCreatedEvent, FileMovedEvent, FileOpenedEvent
 
-from conftest import index_all
+from conftest import index_all, open_library
 from triptych.devtools import fixtures
 from triptych.library.indexer import Indexer, PathEvent
 from triptych.library.watcher import translate
@@ -18,7 +18,7 @@ def _rows(state: AppState) -> dict[str, dict[str, object]]:
 
 
 def test_index_fixture_library(state: AppState, library: Path) -> None:
-    state.setup("correct horse battery")
+    open_library(state, library)
     index_all(state)
     rows = _rows(state)
     expected_images = len(fixtures.image_specs())
@@ -44,7 +44,7 @@ def test_index_fixture_library(state: AppState, library: Path) -> None:
 
 
 def test_index_is_resumable(state: AppState, library: Path) -> None:
-    state.setup("correct horse battery")
+    open_library(state, library)
     services = state.services()
     indexer = services.indexer
     conn = services.catalog.conn()
@@ -61,7 +61,7 @@ def test_index_is_resumable(state: AppState, library: Path) -> None:
 
 
 def test_unchanged_files_are_not_reprocessed(state: AppState, library: Path) -> None:
-    state.setup("correct horse battery")
+    open_library(state, library)
     index_all(state)
     services = state.services()
     conn = services.catalog.conn()
@@ -75,7 +75,7 @@ def test_unchanged_files_are_not_reprocessed(state: AppState, library: Path) -> 
 
 
 def test_moved_file_keeps_identity_across_rescan(state: AppState, library: Path) -> None:
-    state.setup("correct horse battery")
+    open_library(state, library)
     index_all(state)
     before = _rows(state)["Family/Bob/hike.jpg"]["id"]
     (library / "Elsewhere").mkdir()
@@ -90,7 +90,7 @@ def test_moved_file_keeps_identity_across_rescan(state: AppState, library: Path)
 
 
 def test_watch_events_update_catalog(state: AppState, library: Path) -> None:
-    state.setup("correct horse battery")
+    open_library(state, library)
     index_all(state)
     services = state.services()
     indexer: Indexer = services.indexer

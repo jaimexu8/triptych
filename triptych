@@ -25,6 +25,9 @@ Usage:
 Mount roots are parent folders mounted into the container: your home folder, plus /Volumes on
 macOS and /mnt on WSL when they exist. Local folders must sit inside one of them; "add" adds the
 folder's parent as a new root when needed. The folder list itself lives in the encrypted catalog.
+Recommended roots: your home folder, /Users/Shared, external drives under /Volumes (macOS) or
+/mnt/<drive> (WSL). Avoid /tmp and /private/tmp on macOS, where Docker Desktop file sharing has hung.
+Folders must be real paths, not symbolic links. --dev may go anywhere after the command.
 EOF
 }
 
@@ -162,6 +165,7 @@ prepare_mounts() {
   local i=0 root sep=""
   for root in "${ROOTS[@]}"; do
     if [ -d "$root" ]; then
+      warn_tmp_root "$root"
       MOUNT_ARGS+=(-v "$root:/host/$i")
       TRIPTYCH_MOUNTS="$TRIPTYCH_MOUNTS$sep$root=/host/$i"
       sep=";"
@@ -382,10 +386,32 @@ resolve_folder() {
   fi
 }
 
+refuse_symlinked() {
+  local logical physical
+  logical="$(cd "$1" && pwd -L)"
+  physical="$(cd "$1" && pwd -P)"
+  if [ "$logical" != "$physical" ]; then
+    die "$logical is, or sits inside, a symbolic link; add the real folder instead: ./triptych add $physical"
+  fi
+}
+
+warn_tmp_root() {
+  if [ "$(uname)" = Darwin ]; then
+    case "$1/" in
+      /private/tmp/* | /tmp/*)
+        echo "warning: $1 is under /private/tmp; Docker Desktop file sharing has hung with mounts there." >&2
+        echo "         Prefer a folder in your home folder or /Users/Shared." >&2
+        ;;
+    esac
+  fi
+}
+
 cmd_add() {
   local folder parent restarted=0
-  require_docker
+  [ -n "$1" ] || die "usage: ./triptych add <path> [--dev]"
   [ -d "$1" ] || die "no such folder: $1"
+  refuse_symlinked "$1"
+  require_docker
   folder="$(resolve_folder "$1")"
   running || die "Triptych isn't running; start it with ./triptych$(mode_suffix), then run this again"
   ask_passphrase
@@ -394,6 +420,7 @@ cmd_add() {
     parent="$(dirname "$folder")"
     [ "$parent" != / ] || die "$folder sits directly under /; add a mount root for it with ./triptych mount-root add"
     ROOTS+=("$(clean_root "$parent")")
+    warn_tmp_root "$parent"
     write_roots
     echo "Added mount root $parent; restarting Triptych to mount it…"
     request_restart
@@ -436,6 +463,7 @@ cmd_mount_root() {
       [ -d "$path" ] || die "no such folder: $path"
       path="$(clean_root "$(cd "$path" && pwd -P)")"
       for root in "${ROOTS[@]}"; do [ "$root" = "$path" ] && die "already a mount root: $path"; done
+      warn_tmp_root "$path"
       ROOTS+=("$path")
       ;;
     remove)
@@ -459,21 +487,26 @@ cmd_mount_root() {
   fi
 }
 
-has_dev_flag() {
-  local arg
-  for arg in "$@"; do [ "$arg" = --dev ] && return 0; done
-  return 1
-}
-
 main() {
-  local cmd="${1:-start}"
+  local cmd="${1:-start}" dev=0 arg
+  local positional=()
+  [ $# -gt 0 ] && shift
+  for arg in "$@"; do
+    case "$arg" in
+      --dev) dev=1 ;;
+      *) positional+=("$arg") ;;
+    esac
+  done
+  local first="${positional[0]:-}" second="${positional[1]:-}"
+  local mode=normal
+  if [ "$dev" = 1 ] || [ "$first" = dev ]; then mode=dev; fi
   case "$cmd" in
     start | "") configure normal; start 0 ;;
     dev)
-      [ "${2:-}" = --drive ] && die "dev --drive arrives with Google Drive support (milestone 3)"
+      [ "$first" = --drive ] && die "dev --drive arrives with Google Drive support (milestone 3)"
       configure dev; start 0 ;;
-    stop) configure "${2:-normal}"; require_docker; stop_container ;;
-    rebuild) configure "${2:-normal}"; start 1 ;;
+    stop) configure "$mode"; require_docker; stop_container ;;
+    rebuild) configure "$mode"; start 1 ;;
     reset-dev)
       configure dev
       if docker_up; then stop_container; fi
@@ -484,17 +517,12 @@ main() {
       fi
       ;;
     add | remove)
-      if has_dev_flag "$@"; then configure dev; else configure normal; fi
-      local target="${2:-}"
-      [ "$target" = --dev ] && target="${3:-}"
-      if [ "$cmd" = add ]; then cmd_add "$target"; else cmd_remove "$target"; fi
+      if [ "$dev" = 1 ]; then configure dev; else configure normal; fi
+      if [ "$cmd" = add ]; then cmd_add "$first"; else cmd_remove "$first"; fi
       ;;
     mount-root)
-      if has_dev_flag "$@"; then configure dev; else configure normal; fi
-      local action="${2:-list}" path="${3:-}"
-      [ "$action" = --dev ] && action=list
-      [ "$path" = --dev ] && path=""
-      cmd_mount_root "$action" "$path"
+      if [ "$dev" = 1 ]; then configure dev; else configure normal; fi
+      cmd_mount_root "${first:-list}" "$second"
       ;;
     -h | --help | help) usage ;;
     *) usage; exit 2 ;;

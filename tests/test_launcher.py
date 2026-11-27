@@ -108,3 +108,45 @@ def test_add_rejects_missing_folders(home: Path, tmp_path: Path) -> None:
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permissions")
 def test_launcher_is_executable() -> None:
     assert os.access(LAUNCHER, os.X_OK)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("mount-root", "--dev", "add", "{card}"),
+        ("mount-root", "add", "--dev", "{card}"),
+        ("mount-root", "add", "{card}", "--dev"),
+    ],
+)
+def test_dev_flag_position_does_not_matter(home: Path, tmp_path: Path, args: tuple[str, ...]) -> None:
+    card = tmp_path / "card3"
+    card.mkdir()
+    result = run(home, tmp_path, *(a.format(card=card) for a in args))
+    assert result.returncode == 0, result.stderr
+    confs = list((home / "Triptych-dev").glob("*/data/launcher.conf"))
+    assert len(confs) == 1
+    assert f"mount_root={card.resolve()}" in confs[0].read_text()
+    assert not (home / "Triptych").exists()
+
+
+def test_add_refuses_symlinked_folders(home: Path, tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    for path in (tmp_path / "link", tmp_path / "link" / "."):
+        result = run(home, tmp_path, "add", "--dev", str(path))
+        assert result.returncode == 1
+        assert "symbolic link" in result.stderr
+        assert str(real.resolve()) in result.stderr
+
+
+@pytest.mark.skipif(platform.system() != "Darwin", reason="the /private/tmp warning is macOS only")
+def test_mount_root_under_private_tmp_warns(home: Path, tmp_path: Path) -> None:
+    scratch = Path("/private/tmp") / f"triptych-test-{os.getpid()}"
+    scratch.mkdir()
+    try:
+        result = run(home, tmp_path, "mount-root", "add", str(scratch))
+        assert result.returncode == 0
+        assert "Docker Desktop file sharing has hung" in result.stderr
+    finally:
+        scratch.rmdir()

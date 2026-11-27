@@ -33,9 +33,10 @@ class BrowseParams(BaseModel):
     sort: browse.SortField = "name"
     desc: bool = False
     seed: int = 0
+    search: str = ""
 
     def query(self) -> browse.BrowseQuery:
-        return browse.BrowseQuery(self.view, self.folder_id, self.flat, self.sort, self.desc, self.seed)
+        return browse.BrowseQuery(self.view, self.folder_id, self.flat, self.sort, self.desc, self.seed, self.search)
 
 
 BrowseQ = Annotated[BrowseParams, Query()]

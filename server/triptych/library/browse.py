@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
 from triptych.catalog.db import Connection, Row
+from triptych.library.search_compiler import compile_query
 
 View = Literal["sources", "folder", "all", "recent"]
 SortField = Literal[
@@ -55,6 +56,7 @@ class BrowseQuery:
     sort: SortField = "name"
     desc: bool = False
     seed: int = 0
+    search: str = ""
 
 
 @dataclass
@@ -106,24 +108,39 @@ def _folder_row(conn: Connection, folder_id: int) -> Row:
 
 def _media_where(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, ...]] | None:
     visible = "m.status != 'missing'"
-    if q.view == "sources":
-        return None
-    if q.view == "all":
-        return f"{visible} AND m.type IN ('image', 'video')", ()
-    if q.view == "recent":
-        return f"{visible} AND m.last_opened_at IS NOT NULL", ()
-    if q.folder_id is None:
+    base: tuple[str, tuple[object, ...]] | None
+    if q.search and q.view == "sources":
+        base = (f"{visible} AND m.type IN ('image', 'video')", ())
+    elif q.view == "sources":
+        base = None
+    elif q.view == "all":
+        base = (f"{visible} AND m.type IN ('image', 'video')", ())
+    elif q.view == "recent":
+        base = (f"{visible} AND m.last_opened_at IS NOT NULL", ())
+    elif q.folder_id is None:
         raise UnknownFolderError(None)
-    folder = _folder_row(conn, q.folder_id)
-    if not q.flat:
-        return f"{visible} AND m.folder_id = ?", (q.folder_id,)
-    rel = folder["rel_path"]
-    if not rel:
-        return f"{visible} AND m.local_folder_id = ?", (folder["local_folder_id"],)
-    return (
-        f"{visible} AND m.local_folder_id = ? AND m.rel_path >= ? AND m.rel_path < ?",
-        (folder["local_folder_id"], rel + "/", rel + "0"),
-    )
+    else:
+        folder = _folder_row(conn, q.folder_id)
+        if not q.flat:
+            base = (f"{visible} AND m.folder_id = ?", (q.folder_id,))
+        else:
+            rel = folder["rel_path"]
+            if not rel:
+                base = (f"{visible} AND m.local_folder_id = ?", (folder["local_folder_id"],))
+            else:
+                base = (
+                    f"{visible} AND m.local_folder_id = ? AND m.rel_path >= ? AND m.rel_path < ?",
+                    (folder["local_folder_id"], rel + "/", rel + "0"),
+                )
+
+    if base is None:
+        return None
+
+    if q.search:
+        s_where, s_params = compile_query(q.search, conn, q.folder_id)
+        return (f"{base[0]} AND ({s_where})", base[1] + tuple(s_params))
+
+    return base
 
 
 def _folder_where(q: BrowseQuery) -> tuple[str, tuple[object, ...]] | None:

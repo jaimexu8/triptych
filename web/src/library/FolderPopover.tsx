@@ -1,0 +1,55 @@
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { getJson } from "../api";
+import { formatBytes, formatCount } from "./format";
+import { thumbUrl } from "./media";
+import type { FolderPreview } from "./types";
+
+const WIDTH = 300;
+
+export function previewSummary(preview: FolderPreview): string {
+  const parts: string[] = [];
+  const { image, video, zip } = preview.counts;
+  if (image) parts.push(`${formatCount(image)} image${image === 1 ? "" : "s"}`);
+  if (video) parts.push(`${formatCount(video)} video${video === 1 ? "" : "s"}`);
+  if (zip) parts.push(`${formatCount(zip)} zip${zip === 1 ? "" : "s"}`);
+  if (preview.folders) parts.push(`${formatCount(preview.folders)} folder${preview.folders === 1 ? "" : "s"}`);
+  if (parts.length === 0) return "Empty";
+  return `${parts.join(", ")} · ${formatBytes(preview.bytes)}`;
+}
+
+export function FolderPopover({ folderId, anchor }: { folderId: number; anchor: DOMRect }) {
+  const [preview, setPreview] = useState<FolderPreview | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getJson<FolderPreview>(`/api/folders/${String(folderId)}/preview`)
+      .then((p) => {
+        if (!cancelled) setPreview(p);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [folderId]);
+
+  if (!preview) return null;
+  const roomRight = window.innerWidth - anchor.right > WIDTH + 12;
+  const left = roomRight ? anchor.right + 8 : Math.max(8, anchor.left - WIDTH - 8);
+  const top = Math.min(Math.max(8, anchor.top), window.innerHeight - 380);
+  return createPortal(
+    <div className="popover" style={{ left, top }} role="tooltip">
+      <div className="popover-grid">
+        {Array.from({ length: 9 }, (_, i) => {
+          const sample = preview.samples[i];
+          return <div key={i}>{sample?.has_thumb ? <img src={thumbUrl(sample)} alt="" /> : null}</div>;
+        })}
+      </div>
+      <p>
+        {previewSummary(preview)}
+        {preview.more > 0 ? ` · +${formatCount(preview.more)} more` : ""}
+      </p>
+    </div>,
+    document.body,
+  );
+}

@@ -110,6 +110,9 @@ class FolderStore:
     def _connect(self) -> Connection:
         return connect(self.path, self._key)
 
+    def connect(self) -> Connection:
+        return self._connect()
+
     @property
     def trash_dir(self) -> Path:
         return self.location.directory / TRASH_DIR

@@ -24,6 +24,18 @@ def normalize_host_path(raw: str) -> str:
     return str(PurePosixPath(*parts))
 
 
+def parse_mounts(raw: str) -> tuple[tuple[str, str], ...]:
+    mounts: list[tuple[str, str]] = []
+    for line in raw.split(";"):
+        if not line.strip():
+            continue
+        host, sep, target = line.partition("=")
+        if not sep:
+            raise ValueError("TRIPTYCH_MOUNTS entries look like <host root>=<container path>")
+        mounts.append((normalize_host_path(host), normalize_host_path(target)))
+    return tuple(mounts)
+
+
 @dataclass(frozen=True)
 class Config:
     data_dir: Path
@@ -34,8 +46,7 @@ class Config:
     web_dist: Path | None = None
     dev_passphrase: str | None = None
     fixture_library: str | None = None
-    mount_root: str | None = None
-    mount_target: str = "/host"
+    mounts: tuple[tuple[str, str], ...] = ()
     kdf: KdfParams = field(default_factory=KdfParams)
     workers: int = 2
 
@@ -59,14 +70,22 @@ class Config:
     def central_folder_stores(self) -> Path:
         return self.data_dir / "folder-tags"
 
+    @property
+    def mount_roots(self) -> list[str]:
+        return [host for host, _ in self.mounts]
+
     def container_path(self, host_path: str) -> Path:
-        if self.mount_root is None:
+        if not self.mounts:
             return Path(host_path)
-        try:
-            rel = PurePosixPath(host_path).relative_to(self.mount_root)
-        except ValueError as exc:
-            raise OutsideMountError(host_path) from exc
-        return Path(self.mount_target, rel)
+        candidate = PurePosixPath(host_path)
+        best: tuple[int, Path] | None = None
+        for host, target in self.mounts:
+            root = PurePosixPath(host)
+            if candidate.is_relative_to(root) and (best is None or len(root.parts) > best[0]):
+                best = (len(root.parts), Path(target, candidate.relative_to(root)))
+        if best is None:
+            raise OutsideMountError(host_path)
+        return best[1]
 
     @staticmethod
     def from_env() -> Config:
@@ -76,7 +95,7 @@ class Config:
         token = env.get("TRIPTYCH_TOKEN")
         if not token:
             raise SystemExit("TRIPTYCH_TOKEN is required; start Triptych with the launcher")
-        mount_root = env.get("TRIPTYCH_MOUNT_ROOT")
+        mounts = parse_mounts(env.get("TRIPTYCH_MOUNTS", ""))
         return Config(
             data_dir=Path(env.get("TRIPTYCH_DATA", str(Path.home() / "Triptych"))),
             token=token,
@@ -86,6 +105,5 @@ class Config:
             web_dist=Path(web_dist) if web_dist else None,
             dev_passphrase=env.get("TRIPTYCH_DEV_PASSPHRASE") if mode == "dev" else None,
             fixture_library=env.get("TRIPTYCH_FIXTURE_LIBRARY") or None,
-            mount_root=normalize_host_path(mount_root) if mount_root else None,
-            mount_target=env.get("TRIPTYCH_MOUNT_TARGET", "/host"),
+            mounts=mounts,
         )

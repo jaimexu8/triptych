@@ -57,7 +57,7 @@ def list_sources(services: ServicesDep, st: StateDep) -> dict[str, object]:
             }
             for r in rows
         ],
-        "mount_root": st.config.mount_root,
+        "mount_roots": st.config.mount_roots,
     }
 
 
@@ -68,7 +68,7 @@ class SourceBody(BaseModel):
 
 @router.post("/sources", status_code=201, dependencies=[RequireUnlocked])
 def add_source(body: SourceBody, st: StateDep) -> dict[str, int]:
-    root = st.config.mount_root
+    roots = ", ".join(st.config.mount_roots)
     try:
         source_id = st.add_source(body.path, body.passphrase)
     except ValueError as exc:
@@ -76,8 +76,9 @@ def add_source(body: SourceBody, st: StateDep) -> dict[str, int]:
     except OutsideMountError as exc:
         raise HTTPException(
             status_code=400,
-            detail=f"Triptych can only see folders inside {root}. "
-            "Choose a folder there, or change it with ./triptych mount-root <path>.",
+            detail=f"That folder is outside the folders Triptych can see ({roots}). "
+            "Run ./triptych add <path> in a terminal, which adds its parent and restarts Triptych, "
+            "or add a parent with ./triptych mount-root add <path>.",
         ) from exc
     except SourceNotFoundError as exc:
         raise HTTPException(status_code=400, detail="That folder doesn't exist.") from exc
@@ -119,4 +120,4 @@ def change_passphrase(body: PassphraseChange, st: StateDep) -> None:
 
 @router.get("/about", dependencies=[RequireUnlocked])
 def about(st: StateDep) -> dict[str, object]:
-    return {"mode": st.config.mode, "mount_root": st.config.mount_root, "vault": True}
+    return {"mode": st.config.mode, "mount_roots": st.config.mount_roots, "vault": True}

@@ -1,21 +1,22 @@
 from __future__ import annotations
 
 import concurrent.futures
+import os
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from triptych.api.deps import ServicesDep, StateDep
-from triptych.api.http import NO_STORE, bytes_response
+from triptych.api.http import NO_STORE, bytes_response, fd_response
 from triptych.catalog.db import Row, transaction
+from triptych.contained import OpenedFile, UnsafePathError, open_contained_fd
 from triptych.jobs import Priority
 from triptych.library import browse
 from triptych.library.assets import AssetKind, NotGeneratedError
 from triptych.library.indexer import now_ms
-from triptych.library.paths import UnsafePathError, contained_file
 from triptych.media import video
 from triptych.media.formats import BROWSER_IMAGE_EXTS, BROWSER_VIDEO_EXTS, MIME
 from triptych.session import Services
@@ -123,12 +124,13 @@ def _media_row(services: Services, media_id: int) -> Row:
     return row
 
 
-def _local_path(services: Services, row: Row) -> Path:
+def _open_local(services: Services, row: Row) -> tuple[Path, str, OpenedFile]:
     root = services.roots.get(int(row["local_folder_id"])) if row["local_folder_id"] is not None else None
     if root is None:
         raise HTTPException(status_code=404, detail="media is not available")
+    rel = str(row["rel_path"])
     try:
-        return contained_file(root, row["rel_path"])
+        return root, rel, open_contained_fd(root, rel)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="media is not available") from exc
     except (OSError, UnsafePathError) as exc:
@@ -214,10 +216,10 @@ def request_thumbs(body: ThumbRequest, services: ServicesDep) -> None:
 
 
 @router.get("/media/{media_id}/file")
-def media_file(media_id: int, services: ServicesDep) -> Response:
+def media_file(media_id: int, request: Request, services: ServicesDep) -> Response:
     row = _media_row(services, media_id)
-    path = _local_path(services, row)
-    return FileResponse(path, media_type=MIME.get(row["ext"], "application/octet-stream"), headers=NO_STORE)
+    _, _, opened = _open_local(services, row)
+    return fd_response(request, opened, MIME.get(row["ext"], "application/octet-stream"))
 
 
 @router.get("/media/{media_id}/display")
@@ -236,8 +238,10 @@ def media_stream(media_id: int, services: ServicesDep) -> Response:
     row = _media_row(services, media_id)
     if row["type"] != "video":
         raise HTTPException(status_code=400, detail="not a video")
-    path = _local_path(services, row)
-    return StreamingResponse(video.transcode_stream(path), media_type="video/mp4", headers=NO_STORE)
+    root, rel, probe_open = _open_local(services, row)
+    os.close(probe_open.fd)
+    stream = video.transcode_stream(lambda: open_contained_fd(root, rel))
+    return StreamingResponse(stream, media_type="video/mp4", headers=NO_STORE)
 
 
 @router.get("/media/{media_id}/reel-info")

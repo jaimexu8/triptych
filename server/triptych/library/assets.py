@@ -11,8 +11,8 @@ from typing import Literal
 
 from triptych.blobs import BlobStore
 from triptych.catalog.db import Catalog, Row, transaction
+from triptych.contained import OpenedFile, UnsafePathError, open_contained, open_contained_fd
 from triptych.jobs import Priority, WorkQueue
-from triptych.library.paths import UnsafePathError, contained_file
 from triptych.media import imaging, video
 
 log = logging.getLogger(__name__)
@@ -54,7 +54,7 @@ class Assets:
         self._reel_settings = reel_settings
         self._on_change = on_change
 
-    def _source(self, media_id: int) -> tuple[Path, Row] | None:
+    def _source(self, media_id: int) -> tuple[Path, str, Row] | None:
         row = (
             self._catalog.conn()
             .execute(
@@ -69,10 +69,7 @@ class Assets:
         root = self._roots.get(int(row["local_folder_id"]))
         if root is None:
             return None
-        try:
-            return contained_file(root, row["rel_path"]), row
-        except (OSError, UnsafePathError) as exc:
-            raise NotGeneratedError(f"source refused ({type(exc).__name__})") from exc
+        return root, str(row["rel_path"]), row
 
     def _fresh_meta(self, kind: AssetKind) -> dict[str, object]:
         if kind == "reel":
@@ -109,28 +106,36 @@ class Assets:
         source = self._source(media_id)
         if source is None:
             raise NotGeneratedError("media is not available locally")
-        path, row = source
+        root, rel, row = source
+
+        def opener() -> OpenedFile:
+            return open_contained_fd(root, rel)
+
         meta = self._fresh_meta(kind)
         mtime, size = int(row["mtime"]), int(row["size_bytes"])
         duration_ms: int | None = row["duration_ms"]
         try:
             if kind == "thumb":
                 if row["type"] == "image":
-                    data = imaging.thumbnail(path)
+                    with open_contained(root, rel) as opened, opened.reader() as src:
+                        data = imaging.thumbnail(src)
                 elif row["type"] == "video":
-                    data = video.poster(path, duration_ms)
+                    data = video.poster(opener, duration_ms)
                 else:
                     raise NotGeneratedError("no thumbnail for this type")
             elif kind == "display":
-                data = imaging.display_copy(path)
+                with open_contained(root, rel) as opened, opened.reader() as src:
+                    data = imaging.display_copy(src)
             else:
                 settings = self._reel_settings()
                 clips = video.reel_plan(duration_ms or 0, settings.clip_ms, settings.max_clips)
                 if not clips:
                     raise NotGeneratedError("video is too short for a reel")
-                data = video.reel(path, clips)
+                data = video.reel(opener, clips)
                 meta["clips"] = [{"source_ms": c.source_ms, "clip_ms": c.clip_ms} for c in clips]
                 meta["duration_ms"] = duration_ms
+        except (UnsafePathError, OSError) as exc:
+            raise NotGeneratedError(f"source refused ({type(exc).__name__})") from exc
         except (imaging.ImageUnreadableError, video.VideoError) as exc:
             if kind == "thumb":
                 with transaction(self._catalog.conn()) as conn:

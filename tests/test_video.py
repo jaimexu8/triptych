@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from triptych.contained import OpenedFile, open_contained, open_contained_fd
 from triptych.devtools import fixtures
 from triptych.media import video
 from triptych.media.probe import probe_video
@@ -25,11 +26,12 @@ def test_reel_plan_follows_clip_rules() -> None:
     assert all(c.clip_ms == 1500 for c in clips)
 
 
-def test_media_input_never_looks_like_an_option(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    arg = video.media_input(Path("-evil.mp4"))
-    assert arg == f"file:{tmp_path / '-evil.mp4'}"
-    assert not arg.startswith("-")
+def test_ffmpeg_input_is_an_fd_path_not_the_file_name(tmp_path: Path) -> None:
+    (tmp_path / "-evil.mp4").write_bytes(b"x")
+    with open_contained(tmp_path, "-evil.mp4") as opened:
+        arg = video.fd_input(opened)
+    assert arg == f"file:/dev/fd/{opened.fd}"
+    assert "evil" not in arg
 
 
 def test_reel_plan_keeps_clips_inside_video() -> None:
@@ -41,12 +43,17 @@ def test_reel_plan_keeps_clips_inside_video() -> None:
 def test_poster_and_reel_from_real_video(tmp_path: Path) -> None:
     path = tmp_path / "v.mp4"
     fixtures.write_video(path, 24, ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"], 0)
-    info = probe_video(path)
+
+    def opener() -> OpenedFile:
+        return open_contained_fd(tmp_path, "v.mp4")
+
+    with open_contained(tmp_path, "v.mp4") as opened:
+        info = probe_video(opened)
     assert (info.width, info.height) == (480, 270)
     assert info.duration_ms is not None and 23_000 <= info.duration_ms <= 25_000
-    poster = video.poster(path, info.duration_ms)
+    poster = video.poster(opener, info.duration_ms)
     assert poster[:3] == b"\xff\xd8\xff"
     clips = video.reel_plan(info.duration_ms)
-    reel = video.reel(path, clips)
+    reel = video.reel(opener, clips)
     assert reel[4:8] == b"ftyp"
     assert len(reel) < 1_000_000

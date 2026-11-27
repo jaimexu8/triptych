@@ -6,13 +6,13 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 
 from PIL import Image
 
+from triptych.contained import OpenedFile
 from triptych.media import imaging
 from triptych.media.formats import MediaType
-from triptych.media.video import media_input
+from triptych.media.video import fd_input
 
 PROBE_TIMEOUT_S = 30
 _EXIF_IFD = 0x8769
@@ -36,11 +36,12 @@ class Probe:
     camera: str | None = None
 
 
-def content_hash(path: Path) -> str:
+def content_hash(opened: OpenedFile) -> str:
     digest = hashlib.md5(usedforsecurity=False)
-    with path.open("rb") as fh:
-        while block := fh.read(1 << 20):
-            digest.update(block)
+    offset = 0
+    while block := opened.pread(1 << 20, offset):
+        digest.update(block)
+        offset += len(block)
     return digest.hexdigest()
 
 
@@ -61,10 +62,10 @@ def _camera(make: object, model: object) -> str | None:
     return " ".join(parts) or None
 
 
-def probe_image(path: Path) -> Probe:
+def probe_image(opened: OpenedFile) -> Probe:
     imaging.register_openers()
     try:
-        with Image.open(path) as img:
+        with opened.reader() as src, Image.open(src) as img:
             width, height = img.size
             exif = img.getexif()
             orientation = exif.get(_ORIENTATION, 1)
@@ -84,10 +85,11 @@ def ffprobe_bin() -> str:
     return found
 
 
-def probe_video(path: Path) -> Probe:
-    cmd = [ffprobe_bin(), "-v", "error", "-print_format", "json", "-show_format", "-show_streams", media_input(path)]
+def probe_video(opened: OpenedFile) -> Probe:
+    cmd = [ffprobe_bin(), "-v", "error", "-print_format", "json", "-show_format", "-show_streams", fd_input(opened)]
     try:
-        out = subprocess.run(cmd, capture_output=True, timeout=PROBE_TIMEOUT_S, check=True).stdout
+        run = subprocess.run(cmd, capture_output=True, timeout=PROBE_TIMEOUT_S, check=True, pass_fds=(opened.fd,))
+        out = run.stdout
         doc = json.loads(out)
     except (subprocess.SubprocessError, json.JSONDecodeError) as exc:
         raise ProbeError(f"unreadable video ({type(exc).__name__})") from exc
@@ -121,9 +123,9 @@ def probe_video(path: Path) -> Probe:
     )
 
 
-def probe(path: Path, media_type: MediaType) -> Probe:
+def probe(opened: OpenedFile, media_type: MediaType) -> Probe:
     if media_type == "image":
-        return probe_image(path)
+        return probe_image(opened)
     if media_type == "video":
-        return probe_video(path)
+        return probe_video(opened)
     return Probe()

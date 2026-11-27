@@ -11,8 +11,8 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from triptych.catalog.db import Catalog, Connection, DatabaseError, Row, natural_key, transaction
+from triptych.contained import UnsafePathError, open_contained
 from triptych.library.folder_store import STORE_DIR
-from triptych.library.paths import UnsafePathError, contained_file
 from triptych.media.formats import as_media_type, classify, ext_of
 from triptych.media.probe import ProbeError, content_hash, probe
 
@@ -287,10 +287,10 @@ class Indexer:
         if root is None:
             return
         try:
-            path = contained_file(root, row["rel_path"])
-            st = path.stat()
-            info = probe(path, as_media_type(media_type))
-            digest = content_hash(path)
+            with open_contained(root, row["rel_path"]) as opened:
+                size, mtime = opened.size, opened.mtime_ms
+                info = probe(opened, as_media_type(media_type))
+                digest = content_hash(opened)
         except FileNotFoundError:
             conn.execute("UPDATE media SET status = 'missing' WHERE id = ?", (media_id,))
             return
@@ -306,7 +306,6 @@ class Indexer:
                 (f"unreadable file ({type(exc).__name__})", media_id),
             )
             return
-        size, mtime = st.st_size, int(st.st_mtime * 1000)
         with transaction(conn):
             target = media_id
             moved = conn.execute(
@@ -376,7 +375,8 @@ class Indexer:
 
     def _index_file_at(self, ctx: _Ctx, rel: str) -> None:
         try:
-            st = contained_file(ctx.root, rel).stat()
+            with open_contained(ctx.root, rel) as opened:
+                st = os.fstat(opened.fd)
         except (OSError, UnsafePathError):
             return
         with transaction(ctx.conn):

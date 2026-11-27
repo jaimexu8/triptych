@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+
+from triptych.contained import OpenedFile
 
 REEL_HEIGHT = 180
 POSTER_EDGE = 480
@@ -14,6 +17,15 @@ FFMPEG_TIMEOUT_S = 120
 
 class VideoError(Exception):
     pass
+
+
+@contextmanager
+def closing_all(files: list[OpenedFile]) -> Generator[list[OpenedFile]]:
+    try:
+        yield files
+    finally:
+        for opened in files:
+            os.close(opened.fd)
 
 
 @dataclass(frozen=True)
@@ -29,8 +41,11 @@ def ffmpeg_bin() -> str:
     return found
 
 
-def media_input(path: Path) -> str:
-    return "file:" + str(path.absolute())
+Opener = Callable[[], OpenedFile]
+
+
+def fd_input(opened: OpenedFile) -> str:
+    return "file:" + opened.proc_path
 
 
 def reel_plan(duration_ms: int, clip_ms: int = 1500, max_clips: int = 10) -> list[ReelClip]:
@@ -48,9 +63,9 @@ def reel_plan(duration_ms: int, clip_ms: int = 1500, max_clips: int = 10) -> lis
     return clips
 
 
-def _run(cmd: list[str]) -> bytes:
+def _run(cmd: list[str], fds: tuple[int, ...]) -> bytes:
     try:
-        done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT_S, check=False)
+        done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT_S, check=False, pass_fds=fds)
     except subprocess.TimeoutExpired as exc:
         raise VideoError("ffmpeg timed out") from exc
     if done.returncode != 0 or not done.stdout:
@@ -58,23 +73,32 @@ def _run(cmd: list[str]) -> bytes:
     return done.stdout
 
 
-def poster(path: Path, duration_ms: int | None) -> bytes:
+def poster(opener: Opener, duration_ms: int | None) -> bytes:
     seek = min(1.0, (duration_ms or 0) / 10000)
     scale = f"scale={POSTER_EDGE}:{POSTER_EDGE}:force_original_aspect_ratio=decrease"
     base = [ffmpeg_bin(), "-v", "error", "-nostdin"]
     tail = ["-frames:v", "1", "-vf", scale, "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "pipe:1"]
-    try:
-        return _run([*base, "-ss", f"{seek:.3f}", "-i", media_input(path), *tail])
-    except VideoError:
-        return _run([*base, "-i", media_input(path), *tail])
+    with closing_all([opener()]) as (source,):
+        try:
+            return _run([*base, "-ss", f"{seek:.3f}", "-i", fd_input(source), *tail], (source.fd,))
+        except VideoError:
+            return _run([*base, "-i", fd_input(source), *tail], (source.fd,))
 
 
-def reel(path: Path, clips: list[ReelClip]) -> bytes:
+def reel(opener: Opener, clips: list[ReelClip]) -> bytes:
     if not clips:
         raise ValueError("a reel needs at least one clip")
     cmd = [ffmpeg_bin(), "-v", "error", "-nostdin"]
-    for clip in clips:
-        cmd += ["-ss", f"{clip.source_ms / 1000:.3f}", "-t", f"{clip.clip_ms / 1000:.3f}", "-i", media_input(path)]
+    sources: list[OpenedFile] = []
+    with closing_all(sources):
+        for clip in clips:
+            source = opener()
+            sources.append(source)
+            cmd += ["-ss", f"{clip.source_ms / 1000:.3f}", "-t", f"{clip.clip_ms / 1000:.3f}", "-i", fd_input(source)]
+        return _reel_run(cmd, clips, tuple(s.fd for s in sources))
+
+
+def _reel_run(cmd: list[str], clips: list[ReelClip], fds: tuple[int, ...]) -> bytes:
     chains = [f"[{i}:v:0]scale=-2:{REEL_HEIGHT},fps=24,setsar=1,format=yuv420p[v{i}]" for i in range(len(clips))]
     joined = "".join(f"[v{i}]" for i in range(len(clips)))
     graph = ";".join([*chains, f"{joined}concat=n={len(clips)}:v=1:a=0[out]"])
@@ -96,17 +120,18 @@ def reel(path: Path, clips: list[ReelClip]) -> bytes:
         "mp4",
         "pipe:1",
     ]
-    return _run(cmd)
+    return _run(cmd, fds)
 
 
-def transcode_stream(path: Path) -> Iterator[bytes]:
+def transcode_stream(opener: Opener) -> Iterator[bytes]:
+    source = opener()
     cmd = [
         ffmpeg_bin(),
         "-v",
         "error",
         "-nostdin",
         "-i",
-        media_input(path),
+        fd_input(source),
         "-c:v",
         "libx264",
         "-preset",
@@ -125,13 +150,14 @@ def transcode_stream(path: Path) -> Iterator[bytes]:
         "mp4",
         "pipe:1",
     ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    stdout = proc.stdout
-    if stdout is None:
-        raise VideoError("ffmpeg has no output pipe")
-    try:
-        while chunk := stdout.read(1 << 16):
-            yield chunk
-    finally:
-        proc.kill()
-        proc.wait()
+    with closing_all([source]):
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(source.fd,))
+        stdout = proc.stdout
+        if stdout is None:
+            raise VideoError("ffmpeg has no output pipe")
+        try:
+            while chunk := stdout.read(1 << 16):
+                yield chunk
+        finally:
+            proc.kill()
+            proc.wait()

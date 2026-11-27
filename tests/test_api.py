@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 from collections.abc import Generator
 from pathlib import Path
@@ -8,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import FAST_KDF, PASSPHRASE, index_all
+from triptych import contained
 from triptych.api.app import COOKIE, create_app
 from triptych.catalog.db import transaction
 from triptych.config import Config
@@ -138,8 +140,7 @@ def test_folder_outside_mount_root_is_rejected_with_a_clear_error(tmp_path: Path
         data_dir=tmp_path / "mounted-data",
         token="test-token",
         kdf=FAST_KDF,
-        mount_root=str(library),
-        mount_target=str(library),
+        mounts=((str(library), str(library)),),
     )
     st = AppState(config, start_background=False)
     with TestClient(create_app(config, st), base_url="http://127.0.0.1") as c:
@@ -147,7 +148,9 @@ def test_folder_outside_mount_root_is_rejected_with_a_clear_error(tmp_path: Path
         c.post("/api/setup", json={"passphrase": PASSPHRASE})
         response = c.post("/api/sources", json={"path": "/elsewhere/photos", "passphrase": PASSPHRASE})
         assert response.status_code == 400
-        assert f"only see folders inside {library}" in response.json()["detail"]
+        detail = response.json()["detail"]
+        assert str(library) in detail
+        assert "./triptych add" in detail
         inside = c.post("/api/sources", json={"path": str(library / "Paris"), "passphrase": PASSPHRASE})
         assert inside.status_code == 201
     st.lock()
@@ -187,3 +190,32 @@ def test_symlinked_media_is_refused(client: TestClient, state: AppState, library
     remaining = {r[0] for r in services.catalog.conn().execute("SELECT rel_path FROM media")}
     assert "square.png" not in remaining
     assert not any(r.startswith("Paris/") for r in remaining)
+
+
+def test_symlink_swapped_in_during_open_is_never_read(
+    client: TestClient, state: AppState, library: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup_library(client, library)
+    index_all(state)
+    outside = tmp_path / "outside-secret.png"
+    outside.write_bytes(b"OUTSIDE-SECRET-BYTES")
+    square = next(
+        i["id"]
+        for i in client.get("/api/browse", params={"view": "all", "limit": 100}).json()["items"]
+        if i["name"] == "square.png"
+    )
+    real_open = os.open
+    swapped: list[str] = []
+
+    def racing_open(path: str | os.PathLike[str], flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+        if dir_fd is not None and os.fspath(path) == "square.png" and not swapped:
+            (library / "square.png").unlink()
+            (library / "square.png").symlink_to(outside)
+            swapped.append("square.png")
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(contained.os, "open", racing_open)
+    response = client.get(f"/api/media/{square}/file")
+    assert swapped == ["square.png"]
+    assert response.status_code == 403
+    assert b"OUTSIDE-SECRET" not in response.content

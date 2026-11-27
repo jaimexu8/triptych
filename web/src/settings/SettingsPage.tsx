@@ -13,7 +13,7 @@ interface Props {
 
 interface SourceList {
   sources: Source[];
-  mount_root: string | null;
+  mount_roots: string[];
 }
 
 async function errorDetail(error: unknown): Promise<string> {
@@ -97,7 +97,7 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit }: Pro
   const [errors, setErrors] = useState<IndexError[]>([]);
   const [newPath, setNewPath] = useState("");
   const [addPass, setAddPass] = useState("");
-  const [mountRoot, setMountRoot] = useState<string | null>(null);
+  const [mountRoots, setMountRoots] = useState<string[]>([]);
   const [sourceMessage, setSourceMessage] = useState<string | null>(null);
   const [oldPass, setOldPass] = useState("");
   const [newPass, setNewPass] = useState("");
@@ -110,7 +110,7 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit }: Pro
       .then(([s, e]) => {
         if (cancelled) return;
         setSources(s.sources);
-        setMountRoot(s.mount_root);
+        setMountRoots(s.mount_roots);
         setErrors(e.errors);
         if (anchor === "errors") errorsRef.current?.scrollIntoView();
       })
@@ -129,6 +129,7 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit }: Pro
       setNewPath("");
       setAddPass("");
     } catch (e) {
+      setAddPass("");
       setSourceMessage(await errorDetail(e));
     }
   };
@@ -274,10 +275,9 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit }: Pro
           </button>
         </form>
         <p className="muted" style={{ fontSize: 12 }}>
-          {mountRoot ? (
+          {mountRoots.length > 0 ? (
             <>
-              Triptych can see folders inside <code>{mountRoot}</code>. Change that with{" "}
-              <code>./triptych mount-root &lt;path&gt;</code>.{" "}
+              Triptych can see folders inside <code>{mountRoots.join(", ")}</code>.{" "}
             </>
           ) : null}
           Your passphrase encrypts the folder's own tag database in its <code>.triptych</code> folder.

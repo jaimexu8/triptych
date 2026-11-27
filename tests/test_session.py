@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from conftest import FAST_KDF, PASSPHRASE, FakeClock, index_all, open_library
-from triptych.config import Config, OutsideMountError, normalize_host_path
+from triptych.config import Config, OutsideMountError, normalize_host_path, parse_mounts
 from triptych.library.folder_store import STORE_DIR
 from triptych.session import (
     AlreadySetUpError,
@@ -150,8 +150,7 @@ def test_folders_outside_the_mount_root_are_refused(tmp_path: Path, library: Pat
         data_dir=tmp_path / "data",
         token="t",
         kdf=FAST_KDF,
-        mount_root=str(library.parent),
-        mount_target=str(library.parent),
+        mounts=((str(library.parent), str(library.parent)),),
     )
     st = AppState(mounted, start_background=False)
     st.setup(PASSPHRASE)
@@ -162,9 +161,15 @@ def test_folders_outside_the_mount_root_are_refused(tmp_path: Path, library: Pat
 
 
 def test_container_path_maps_under_the_mount() -> None:
-    config = Config(data_dir=Path("/data"), token="t", mount_root="/Users/me", mount_target="/host")
-    assert config.container_path("/Users/me/Pictures/Trips") == Path("/host/Pictures/Trips")
-    assert config.container_path("/Users/me") == Path("/host")
+    config = Config(
+        data_dir=Path("/data"),
+        token="t",
+        mounts=(("/Users/me", "/host/0"), ("/Volumes", "/host/1"), ("/Users/me/Shared", "/host/2")),
+    )
+    assert config.container_path("/Users/me/Pictures/Trips") == Path("/host/0/Pictures/Trips")
+    assert config.container_path("/Volumes/CARD/DCIM") == Path("/host/1/CARD/DCIM")
+    assert config.container_path("/Users/me/Shared/x") == Path("/host/2/x")
+    assert parse_mounts("/Users/me=/host/0;/Volumes=/host/1") == (("/Users/me", "/host/0"), ("/Volumes", "/host/1"))
     with pytest.raises(OutsideMountError):
         config.container_path("/Users/meg/Pictures")
     with pytest.raises(ValueError, match=r"\.\."):
@@ -224,9 +229,7 @@ def test_auto_lock_wipes_every_derived_key(state: AppState, library: Path, clock
 
 def test_source_root_is_named_after_the_host_folder(tmp_path: Path, library: Path) -> None:
     host_side = tmp_path / "Pictures"
-    mounted = Config(
-        data_dir=tmp_path / "data", token="t", kdf=FAST_KDF, mount_root=str(host_side), mount_target=str(library)
-    )
+    mounted = Config(data_dir=tmp_path / "data", token="t", kdf=FAST_KDF, mounts=((str(host_side), str(library)),))
     st = AppState(mounted, start_background=False)
     st.setup(PASSPHRASE)
     st.add_source(str(host_side), PASSPHRASE)

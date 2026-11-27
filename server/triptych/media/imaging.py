@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import functools
 import io
-from pathlib import Path
+from typing import BinaryIO
 
 import pillow_heif
 from PIL import Image, ImageOps
@@ -31,10 +31,10 @@ def _encode_jpeg(img: Image.Image, quality: int) -> bytes:
     return buf.getvalue()
 
 
-def render_jpeg(path: Path, edge: int, quality: int) -> bytes:
+def render_jpeg(src: BinaryIO, edge: int, quality: int) -> bytes:
     register_openers()
     try:
-        with Image.open(path) as img:
+        with Image.open(src) as img:
             if img.format == "JPEG":
                 img.draft("RGB", (edge, edge))
             img.load()
@@ -45,12 +45,12 @@ def render_jpeg(path: Path, edge: int, quality: int) -> bytes:
         raise ImageUnreadableError(type(exc).__name__) from exc
 
 
-def thumbnail(path: Path) -> bytes:
-    return render_jpeg(path, THUMB_EDGE, 82)
+def thumbnail(src: BinaryIO) -> bytes:
+    return render_jpeg(src, THUMB_EDGE, 82)
 
 
-def display_copy(path: Path) -> bytes:
-    return render_jpeg(path, DISPLAY_EDGE, 90)
+def display_copy(src: BinaryIO) -> bytes:
+    return render_jpeg(src, DISPLAY_EDGE, 90)
 
 
 def thumbnail_from_bytes(data: bytes) -> bytes:

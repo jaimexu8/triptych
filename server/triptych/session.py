@@ -15,6 +15,7 @@ from triptych.catalog.db import Catalog, Connection, connect, transaction
 from triptych.catalog.files import catalog_path
 from triptych.catalog.migrations import migrate
 from triptych.config import Config, OutsideMountError, normalize_host_path
+from triptych.contained import SourceRoot, UnsafePathError, open_contained_dir
 from triptych.jobs import Priority, WorkQueue
 from triptych.library.assets import Assets, ReelSettings
 from triptych.library.folder_store import FolderStore, FolderUnavailableError, locate, open_vault, salt_id
@@ -55,6 +56,10 @@ class FolderPassphraseError(Exception):
     pass
 
 
+class SourceSymlinkError(Exception):
+    pass
+
+
 _DEV_FIXTURE_KEY = "dev_fixture_seeded"
 
 
@@ -67,7 +72,7 @@ class Services:
     assets: Assets
     indexer: Indexer
     watcher: Watcher | None
-    roots: dict[int, Path]
+    roots: dict[int, SourceRoot]
     folder_stores: dict[int, FolderStore]
     settings: dict[str, Any] = field(default_factory=dict[str, Any])
 
@@ -209,7 +214,7 @@ class AppState:
                 assets.ensure(media_id, "reel", Priority.UPKEEP)
 
         indexer = Indexer(catalog, roots, self.bump, on_indexed)
-        watcher = Watcher(roots, indexer.post) if self._start_background else None
+        watcher = Watcher({k: r.path for k, r in roots.items()}, indexer.post) if self._start_background else None
         services = Services(key, catalog, thumbs, work, assets, indexer, watcher, roots, stores, current_settings)
         self._services = services
         self._last_activity = self._clock()
@@ -271,18 +276,20 @@ class AppState:
             )
             conn.execute("INSERT INTO setting (key, value) VALUES (?, 'true')", (_DEV_FIXTURE_KEY,))
 
-    def _open_sources(self, catalog: Catalog, passphrase: str | None) -> tuple[dict[int, Path], dict[int, FolderStore]]:
+    def _open_sources(
+        self, catalog: Catalog, passphrase: str | None
+    ) -> tuple[dict[int, SourceRoot], dict[int, FolderStore]]:
         conn = catalog.conn()
         self._import_legacy_sources(conn)
         self._seed_dev_fixture(conn)
         cached = {r["salt"]: SecretKey(r["key"]) for r in conn.execute("SELECT salt, key FROM folder_key")}
-        roots: dict[int, Path] = {}
+        roots: dict[int, SourceRoot] = {}
         stores: dict[int, FolderStore] = {}
         for row in conn.execute("SELECT id, host_path FROM local_folder ORDER BY id").fetchall():
             lf_id, host_path = int(row["id"]), str(row["host_path"])
             try:
                 root, store = self._attach(conn, lf_id, host_path, passphrase, cached)
-            except (FolderUnavailableError, WrongPassphraseError, OutsideMountError, OSError) as exc:
+            except (FolderUnavailableError, WrongPassphraseError, OutsideMountError, UnsafePathError, OSError) as exc:
                 log.warning("local folder %s is unavailable: %s", lf_id, type(exc).__name__)
                 conn.execute("UPDATE local_folder SET state = 'unavailable' WHERE id = ?", (lf_id,))
                 continue
@@ -294,10 +301,11 @@ class AppState:
 
     def _attach(
         self, conn: Connection, lf_id: int, host_path: str, passphrase: str | None, cached: dict[str, SecretKey]
-    ) -> tuple[Path, FolderStore]:
+    ) -> tuple[SourceRoot, FolderStore]:
         config = self.config
-        root = config.container_path(host_path)
-        location = locate(root, host_path, config.central_folder_stores)
+        root = config.source_root(host_path)
+        os.close(open_contained_dir(root))
+        location = locate(root.path, host_path, config.central_folder_stores)
         vault, folder_key = open_vault(location, passphrase, config.kdf, cached)
         with transaction(conn):
             conn.execute(
@@ -317,9 +325,15 @@ class AppState:
             services = self.services()
             host_path = normalize_host_path(raw_path)
             self._check_passphrase(passphrase).wipe()
-            root = self.config.container_path(host_path)
-            if not root.is_dir():
-                raise SourceNotFoundError(host_path)
+            root = self.config.source_root(host_path)
+            try:
+                os.close(open_contained_dir(root))
+            except FileNotFoundError as exc:
+                raise SourceNotFoundError(host_path) from exc
+            except UnsafePathError as exc:
+                if not root.path.is_dir():
+                    raise SourceNotFoundError(host_path) from exc
+                raise SourceSymlinkError(host_path) from exc
             conn = services.catalog.conn()
             for row in conn.execute("SELECT host_path FROM local_folder"):
                 existing = PurePosixPath(row["host_path"])
@@ -344,7 +358,7 @@ class AppState:
             services.roots[lf_id] = root
             services.folder_stores[lf_id] = store
             if services.watcher is not None:
-                services.watcher.watch(lf_id, root)
+                services.watcher.watch(lf_id, root.path)
             services.indexer.post(ScanFolder(lf_id))
             self.bump()
             return lf_id

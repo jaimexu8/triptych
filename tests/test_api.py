@@ -244,3 +244,54 @@ def test_sources_can_be_removed_by_path(client: TestClient, state: AppState, lib
     assert client.post("/api/sources/remove", json={"path": "/not/a/source"}).status_code == 404
     assert client.post("/api/sources/remove", json={"path": str(library) + "/"}).status_code == 204
     assert client.get("/api/sources").json()["sources"] == []
+
+
+def test_source_root_swapped_for_a_symlink_is_refused(
+    client: TestClient, state: AppState, library: Path, tmp_path: Path
+) -> None:
+    setup_library(client, library)
+    index_all(state)
+    square = next(
+        i["id"]
+        for i in client.get("/api/browse", params={"view": "all", "limit": 100}).json()["items"]
+        if i["name"] == "square.png"
+    )
+    twin = tmp_path / "twin"
+    twin.mkdir()
+    (twin / "square.png").write_bytes(b"TWIN-SECRET-BYTES")
+    (twin / "planted.jpg").write_bytes((library / "Family" / "Alice" / "garden.jpg").read_bytes())
+    library.rename(tmp_path / "library-real")
+    library.symlink_to(twin, target_is_directory=True)
+
+    response = client.get(f"/api/media/{square}/file")
+    assert response.status_code == 403
+    assert b"TWIN-SECRET" not in response.content
+
+    services = state.services()
+    with transaction(services.catalog.conn()) as conn:
+        conn.execute("DELETE FROM asset WHERE media_id = ?", (square,))
+    future = services.assets.ensure(square, "thumb", Priority.INTERACTIVE)
+    services.work.drain()
+    assert isinstance(future.exception(), NotGeneratedError)
+
+    lf_id = next(iter(services.roots))
+    services.indexer.scan(services.catalog.conn(), lf_id)
+    index_all(state)
+    conn = services.catalog.conn()
+    assert conn.execute("SELECT state FROM local_folder WHERE id = ?", (lf_id,)).fetchone()[0] == "unavailable"
+    assert conn.execute("SELECT count(*) FROM media WHERE name = 'planted.jpg'").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM media WHERE status = 'missing'").fetchone()[0] == 0
+
+
+def test_symlinked_folders_are_rejected_when_added(client: TestClient, state: AppState, tmp_path: Path) -> None:
+    enter(client)
+    client.post("/api/setup", json={"passphrase": PASSPHRASE})
+    real = tmp_path / "real-photos"
+    real.mkdir()
+    (tmp_path / "link-photos").symlink_to(real, target_is_directory=True)
+    (tmp_path / "linked-parent").symlink_to(tmp_path, target_is_directory=True)
+    for path in (tmp_path / "link-photos", tmp_path / "linked-parent" / "real-photos"):
+        response = client.post("/api/sources", json={"path": str(path), "passphrase": PASSPHRASE})
+        assert response.status_code == 400
+        assert "symbolic link" in response.json()["detail"]
+    assert client.post("/api/sources", json={"path": str(real), "passphrase": PASSPHRASE}).status_code == 201

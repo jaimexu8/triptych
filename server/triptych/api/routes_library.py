@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import concurrent.futures
 import os
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -12,7 +11,7 @@ from pydantic import BaseModel, Field
 from triptych.api.deps import ServicesDep, StateDep
 from triptych.api.http import NO_STORE, bytes_response, fd_response
 from triptych.catalog.db import Row, transaction
-from triptych.contained import OpenedFile, UnsafePathError, open_contained_fd
+from triptych.contained import OpenedFile, SourceRoot, UnsafePathError, open_contained_fd
 from triptych.jobs import Priority
 from triptych.library import browse
 from triptych.library.assets import AssetKind, NotGeneratedError
@@ -124,7 +123,7 @@ def _media_row(services: Services, media_id: int) -> Row:
     return row
 
 
-def _open_local(services: Services, row: Row) -> tuple[Path, str, OpenedFile]:
+def _open_local(services: Services, row: Row) -> tuple[SourceRoot, str, OpenedFile]:
     root = services.roots.get(int(row["local_folder_id"])) if row["local_folder_id"] is not None else None
     if root is None:
         raise HTTPException(status_code=404, detail="media is not available")

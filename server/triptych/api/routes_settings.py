@@ -8,7 +8,13 @@ from pydantic import BaseModel
 from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
 from triptych.config import OutsideMountError
 from triptych.library.folder_store import FolderUnavailableError
-from triptych.session import FolderPassphraseError, SourceNotFoundError, SourceOverlapError, ThrottledError
+from triptych.session import (
+    FolderPassphraseError,
+    SourceNotFoundError,
+    SourceOverlapError,
+    SourceSymlinkError,
+    ThrottledError,
+)
 from triptych.settings import InvalidSettingError
 from triptych.vault import WrongPassphraseError
 
@@ -87,6 +93,11 @@ def add_source(body: SourceBody, st: StateDep) -> dict[str, int]:
         ) from exc
     except SourceNotFoundError as exc:
         raise HTTPException(status_code=400, detail="That folder doesn't exist.") from exc
+    except SourceSymlinkError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="That folder, or a folder above it, is a symbolic link. Add the real folder it points to instead.",
+        ) from exc
     except SourceOverlapError as exc:
         raise HTTPException(status_code=409, detail=f"That folder overlaps {exc}, which is already added.") from exc
     except ThrottledError as exc:

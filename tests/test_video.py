@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from triptych.contained import OpenedFile, open_contained, open_contained_fd
+from triptych.contained import OpenedFile, SourceRoot, open_contained, open_contained_fd
 from triptych.devtools import fixtures
 from triptych.media import video
 from triptych.media.probe import probe_video
@@ -28,7 +28,7 @@ def test_reel_plan_follows_clip_rules() -> None:
 
 def test_ffmpeg_input_is_an_fd_path_not_the_file_name(tmp_path: Path) -> None:
     (tmp_path / "-evil.mp4").write_bytes(b"x")
-    with open_contained(tmp_path, "-evil.mp4") as opened:
+    with open_contained(SourceRoot.at(tmp_path), "-evil.mp4") as opened:
         arg = video.fd_input(opened)
     assert arg == f"file:/dev/fd/{opened.fd}"
     assert "evil" not in arg
@@ -45,9 +45,9 @@ def test_poster_and_reel_from_real_video(tmp_path: Path) -> None:
     fixtures.write_video(path, 24, ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"], 0)
 
     def opener() -> OpenedFile:
-        return open_contained_fd(tmp_path, "v.mp4")
+        return open_contained_fd(SourceRoot.at(tmp_path), "v.mp4")
 
-    with open_contained(tmp_path, "v.mp4") as opened:
+    with open_contained(SourceRoot.at(tmp_path), "v.mp4") as opened:
         info = probe_video(opened)
     assert (info.width, info.height) == (480, 270)
     assert info.duration_ms is not None and 23_000 <= info.duration_ms <= 25_000

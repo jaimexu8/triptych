@@ -6,12 +6,11 @@ import time
 from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Literal
 
 from triptych.blobs import BlobStore
 from triptych.catalog.db import Catalog, Row, transaction
-from triptych.contained import OpenedFile, UnsafePathError, open_contained, open_contained_fd
+from triptych.contained import OpenedFile, SourceRoot, UnsafePathError, open_contained, open_contained_fd
 from triptych.jobs import Priority, WorkQueue
 from triptych.media import imaging, video
 
@@ -43,7 +42,7 @@ class Assets:
         blobs: BlobStore,
         *,
         work: WorkQueue,
-        roots: dict[int, Path],
+        roots: dict[int, SourceRoot],
         reel_settings: Callable[[], ReelSettings],
         on_change: Callable[[], None],
     ) -> None:
@@ -54,7 +53,7 @@ class Assets:
         self._reel_settings = reel_settings
         self._on_change = on_change
 
-    def _source(self, media_id: int) -> tuple[Path, str, Row] | None:
+    def _source(self, media_id: int) -> tuple[SourceRoot, str, Row] | None:
         row = (
             self._catalog.conn()
             .execute(

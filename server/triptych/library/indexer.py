@@ -7,11 +7,11 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import Literal
 
 from triptych.catalog.db import Catalog, Connection, DatabaseError, Row, natural_key, transaction
-from triptych.contained import UnsafePathError, open_contained
+from triptych.contained import SourceRoot, UnsafePathError, open_contained, open_contained_dir
 from triptych.library.folder_store import STORE_DIR
 from triptych.media.formats import as_media_type, classify, ext_of
 from triptych.media.probe import ProbeError, content_hash, probe
@@ -39,11 +39,31 @@ def _parent(rel: str) -> str:
     return "" if parent == "." else parent
 
 
+def _list_dir(root: SourceRoot, rel_dir: str) -> list[tuple[str, os.stat_result | None]]:
+    fd = open_contained_dir(root, rel_dir)
+    found: list[tuple[str, os.stat_result | None]] = []
+    try:
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                if _skip(entry.name):
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        found.append((entry.name, None))
+                    elif entry.is_file(follow_symlinks=False) and classify(entry.name) is not None:
+                        found.append((entry.name, entry.stat(follow_symlinks=False)))
+                except OSError:
+                    continue
+    finally:
+        os.close(fd)
+    return found
+
+
 @dataclass(frozen=True)
 class _Ctx:
     conn: Connection
     lf_id: int
-    root: Path
+    root: SourceRoot
     root_name: str
     scan_id: int
 
@@ -74,7 +94,7 @@ class Indexer:
     def __init__(
         self,
         catalog: Catalog,
-        roots: dict[int, Path],
+        roots: dict[int, SourceRoot],
         on_change: Callable[[], None],
         on_indexed: Callable[[int, str], None],
     ) -> None:
@@ -156,6 +176,13 @@ class Indexer:
         ctx = self._ctx(conn, lf_id)
         if ctx is None:
             return
+        try:
+            os.close(open_contained_dir(ctx.root))
+        except (OSError, UnsafePathError) as exc:
+            log.warning("local folder %s can't be opened safely: %s", lf_id, type(exc).__name__)
+            conn.execute("UPDATE local_folder SET state = 'unavailable' WHERE id = ?", (lf_id,))
+            self._on_change()
+            return
         conn.execute("UPDATE local_folder SET state = 'scanning' WHERE id = ?", (lf_id,))
         self._walk(ctx, "")
         with transaction(conn):
@@ -178,21 +205,13 @@ class Indexer:
                 rel_dir = stack.pop()
                 folder_id = self._ensure_folder(ctx, rel_dir)
                 try:
-                    entries = list(os.scandir(ctx.root / rel_dir if rel_dir else ctx.root))
-                except OSError:
+                    found = _list_dir(ctx.root, rel_dir)
+                except (OSError, UnsafePathError):
                     continue
-                for entry in entries:
-                    if _skip(entry.name):
-                        continue
-                    rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            stack.append(rel)
-                            continue
-                        if not entry.is_file(follow_symlinks=False) or classify(entry.name) is None:
-                            continue
-                        st = entry.stat(follow_symlinks=False)
-                    except OSError:
+                for name, st in found:
+                    rel = f"{rel_dir}/{name}" if rel_dir else name
+                    if st is None:
+                        stack.append(rel)
                         continue
                     self._upsert_file(ctx, folder_id, rel, st)
                     pending_rows += 1

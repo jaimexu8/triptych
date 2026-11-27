@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
+from triptych.contained import SourceRoot
 from triptych.vault import KdfParams
 
 Mode = Literal["normal", "dev"]
@@ -74,18 +75,21 @@ class Config:
     def mount_roots(self) -> list[str]:
         return [host for host, _ in self.mounts]
 
-    def container_path(self, host_path: str) -> Path:
+    def source_root(self, host_path: str) -> SourceRoot:
         if not self.mounts:
-            return Path(host_path)
+            return SourceRoot.at(host_path)
         candidate = PurePosixPath(host_path)
-        best: tuple[int, Path] | None = None
+        best: tuple[int, SourceRoot] | None = None
         for host, target in self.mounts:
             root = PurePosixPath(host)
             if candidate.is_relative_to(root) and (best is None or len(root.parts) > best[0]):
-                best = (len(root.parts), Path(target, candidate.relative_to(root)))
+                best = (len(root.parts), SourceRoot.under(target, str(candidate.relative_to(root))))
         if best is None:
             raise OutsideMountError(host_path)
         return best[1]
+
+    def container_path(self, host_path: str) -> Path:
+        return self.source_root(host_path).path
 
     @staticmethod
     def from_env() -> Config:

@@ -18,6 +18,35 @@ class UnsafePathError(Exception):
     pass
 
 
+def _parts(rel: str, allow_empty: bool = False) -> tuple[str, ...]:
+    path = PurePosixPath(rel)
+    parts = path.parts
+    if (not parts and not allow_empty) or path.is_absolute() or any(p in ("..", ".") for p in parts):
+        raise UnsafePathError("path escapes its folder")
+    return parts
+
+
+@dataclass(frozen=True)
+class SourceRoot:
+    base: Path
+    parts: tuple[str, ...]
+
+    @staticmethod
+    def under(base: str | Path, rel: str) -> SourceRoot:
+        return SourceRoot(Path(base), _parts(rel, allow_empty=True))
+
+    @staticmethod
+    def at(path: str | Path) -> SourceRoot:
+        absolute = PurePosixPath(path)
+        if not absolute.is_absolute():
+            raise UnsafePathError("source folders must be absolute paths")
+        return SourceRoot.under("/", str(absolute.relative_to("/")))
+
+    @property
+    def path(self) -> Path:
+        return self.base.joinpath(*self.parts)
+
+
 @dataclass
 class OpenedFile:
     fd: int
@@ -37,14 +66,6 @@ class OpenedFile:
         return f"/dev/fd/{self.fd}"
 
 
-def _parts(rel: str) -> tuple[str, ...]:
-    path = PurePosixPath(rel)
-    parts = path.parts
-    if not parts or path.is_absolute() or any(p in ("..", ".") for p in parts):
-        raise UnsafePathError("path escapes its folder")
-    return parts
-
-
 def _open_at(name: str, flags: int, dir_fd: int) -> int:
     try:
         return os.open(name, flags, dir_fd=dir_fd)
@@ -54,15 +75,29 @@ def _open_at(name: str, flags: int, dir_fd: int) -> int:
         raise
 
 
-def open_contained_fd(root: Path, rel: str) -> OpenedFile:
-    parts = _parts(rel)
-    current = os.open(root.resolve(strict=True), _DIR_FLAGS)
+def _walk_dirs(start: int, names: tuple[str, ...]) -> int:
+    current = start
     try:
-        for part in parts[:-1]:
-            child = _open_at(part, _DIR_FLAGS, current)
+        for name in names:
+            child = _open_at(name, _DIR_FLAGS, current)
             os.close(current)
             current = child
-        fd = _open_at(parts[-1], _FILE_FLAGS, current)
+    except BaseException:
+        os.close(current)
+        raise
+    return current
+
+
+def open_contained_dir(root: SourceRoot, rel: str = "") -> int:
+    start = os.open(root.base, os.O_RDONLY | os.O_DIRECTORY)
+    return _walk_dirs(start, root.parts + _parts(rel, allow_empty=True))
+
+
+def open_contained_fd(root: SourceRoot, rel: str) -> OpenedFile:
+    *dirs, name = _parts(rel)
+    current = open_contained_dir(root, "/".join(dirs))
+    try:
+        fd = _open_at(name, _FILE_FLAGS, current)
     finally:
         os.close(current)
     info = os.fstat(fd)
@@ -74,7 +109,7 @@ def open_contained_fd(root: Path, rel: str) -> OpenedFile:
 
 
 @contextmanager
-def open_contained(root: Path, rel: str) -> Generator[OpenedFile]:
+def open_contained(root: SourceRoot, rel: str) -> Generator[OpenedFile]:
     opened = open_contained_fd(root, rel)
     try:
         yield opened

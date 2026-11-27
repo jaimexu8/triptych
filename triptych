@@ -264,6 +264,7 @@ start() {
   if running; then
     die "the $MODE instance is already running ($CONTAINER); stop it with ./triptych stop$(mode_suffix)"
   fi
+  prepare_mounts
   ensure_image "$force"
   pick_port
   TOKEN="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
@@ -323,7 +324,10 @@ wait_for_instance() {
 }
 
 connect_instance() {
-  running || die "Triptych isn't running; start it with ./triptych$(mode_suffix), then run this again"
+  local restarted="${1:-0}"
+  if [ "$restarted" = 0 ]; then
+    running || die "Triptych isn't running; start it with ./triptych$(mode_suffix), then run this again"
+  fi
   wait_for_instance
   API_TOKEN="$(docker exec "$CONTAINER" printenv TRIPTYCH_TOKEN)"
   [ -n "$API_TOKEN" ] || die "could not read the session token from $CONTAINER"
@@ -379,7 +383,7 @@ resolve_folder() {
 }
 
 cmd_add() {
-  local folder parent
+  local folder parent restarted=0
   require_docker
   [ -d "$1" ] || die "no such folder: $1"
   folder="$(resolve_folder "$1")"
@@ -393,8 +397,9 @@ cmd_add() {
     write_roots
     echo "Added mount root $parent; restarting Triptych to mount it…"
     request_restart
+    restarted=1
   fi
-  connect_instance
+  connect_instance "$restarted"
   unlock_if_locked
   api POST /api/sources "{\"path\":$(json_string "$folder"),\"passphrase\":$(json_string "$PASSPHRASE")}"
   PASSPHRASE=""

@@ -304,8 +304,11 @@ class AppState:
     ) -> tuple[SourceRoot, FolderStore]:
         config = self.config
         root = config.source_root(host_path)
-        os.close(open_contained_dir(root))
-        location = locate(root.path, host_path, config.central_folder_stores)
+        dir_fd = open_contained_dir(root)
+        try:
+            location = locate(root.path, host_path, config.central_folder_stores, dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
         vault, folder_key = open_vault(location, passphrase, config.kdf, cached)
         with transaction(conn):
             conn.execute(

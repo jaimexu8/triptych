@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import errno
 import hashlib
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,7 +48,29 @@ def central_dir(central_root: Path, host_path: str) -> Path:
     return central_root / hashlib.sha256(host_path.encode()).hexdigest()[:24]
 
 
-def locate(folder: Path, host_path: str, central_root: Path) -> StoreLocation:
+def locate(folder: Path, host_path: str, central_root: Path, dir_fd: int | None = None) -> StoreLocation:
+    if dir_fd is not None:
+        info = os.fstat(dir_fd)
+        if not stat.S_ISDIR(info.st_mode):
+            raise FolderUnavailableError(host_path)
+        try:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(STORE_DIR, dir_fd=dir_fd)
+            store_fd = os.open(STORE_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+            try:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(TRASH_DIR, dir_fd=store_fd)
+                test_fd = os.open(".write-test", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, dir_fd=store_fd)
+                os.close(test_fd)
+                os.unlink(".write-test", dir_fd=store_fd)
+                return StoreLocation(folder / STORE_DIR, central=False)
+            finally:
+                os.close(store_fd)
+        except OSError as exc:
+            if exc.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
+                raise
+        return StoreLocation(central_dir(central_root, host_path), central=True)
+
     if not folder.is_dir():
         raise FolderUnavailableError(host_path)
     in_folder = folder / STORE_DIR

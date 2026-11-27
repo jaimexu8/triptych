@@ -5,7 +5,18 @@ from pathlib import Path
 
 import pytest
 
-from triptych.contained import SourceRoot, UnsafePathError, open_contained
+from triptych.contained import (
+    SourceRoot,
+    UnsafePathError,
+    mkdir_contained,
+    move_contained,
+    open_contained,
+    rename_contained,
+    restore_trash_contained,
+    rmdir_contained,
+    trash_contained,
+    unlink_contained,
+)
 
 
 def _tree(tmp_path: Path) -> tuple[Path, Path]:
@@ -66,3 +77,47 @@ def test_closes_fd_after_use(tmp_path: Path) -> None:
         fd = opened.fd
     with pytest.raises(OSError):
         os.fstat(fd)
+
+
+def test_mkdir_and_rmdir_contained(tmp_path: Path) -> None:
+    root, _ = _tree(tmp_path)
+    sroot = SourceRoot.at(root)
+    mkdir_contained(sroot, "sub/newdir")
+    assert (root / "sub" / "newdir").is_dir()
+    rmdir_contained(sroot, "sub/newdir")
+    assert not (root / "sub" / "newdir").exists()
+
+
+def test_rename_and_unlink_contained(tmp_path: Path) -> None:
+    root, _ = _tree(tmp_path)
+    sroot = SourceRoot.at(root)
+    rename_contained(sroot, "sub/a.jpg", "sub/b.jpg")
+    assert not (root / "sub" / "a.jpg").exists()
+    assert (root / "sub" / "b.jpg").read_bytes() == b"inside"
+    unlink_contained(sroot, "sub/b.jpg")
+    assert not (root / "sub" / "b.jpg").exists()
+
+
+def test_move_contained_same_and_different_roots(tmp_path: Path) -> None:
+    root1 = tmp_path / "root1"
+    root2 = tmp_path / "root2"
+    root1.mkdir()
+    root2.mkdir()
+    (root1 / "item.txt").write_bytes(b"data1")
+    sroot1 = SourceRoot.at(root1)
+    sroot2 = SourceRoot.at(root2)
+    move_contained(sroot1, "item.txt", sroot2, "moved.txt")
+    assert not (root1 / "item.txt").exists()
+    assert (root2 / "moved.txt").read_bytes() == b"data1"
+
+
+def test_trash_and_restore_contained(tmp_path: Path) -> None:
+    root, _ = _tree(tmp_path)
+    sroot = SourceRoot.at(root)
+    trash_dir = tmp_path / "trash"
+    trash_name = trash_contained(sroot, "sub/a.jpg", trash_dir)
+    assert not (root / "sub" / "a.jpg").exists()
+    assert (trash_dir / trash_name).read_bytes() == b"inside"
+    restore_trash_contained(trash_dir, trash_name, sroot, "sub/a.jpg")
+    assert (root / "sub" / "a.jpg").read_bytes() == b"inside"
+    assert not (trash_dir / trash_name).exists()

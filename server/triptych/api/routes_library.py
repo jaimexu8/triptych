@@ -1,0 +1,312 @@
+from __future__ import annotations
+
+import concurrent.futures
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field
+
+from triptych.api.deps import ServicesDep, StateDep
+from triptych.api.http import NO_STORE, bytes_response
+from triptych.catalog.db import Row, transaction
+from triptych.jobs import Priority
+from triptych.library import browse
+from triptych.library.assets import AssetKind, NotGeneratedError
+from triptych.library.indexer import now_ms
+from triptych.media import video
+from triptych.media.formats import BROWSER_IMAGE_EXTS, BROWSER_VIDEO_EXTS, MIME
+from triptych.session import Services
+
+router = APIRouter(prefix="/api")
+
+PAGE_MAX = 500
+INTERACTIVE_WAIT_S = 60
+
+
+class BrowseParams(BaseModel):
+    view: browse.View = "sources"
+    folder_id: int | None = None
+    flat: bool = False
+    sort: browse.SortField = "name"
+    desc: bool = False
+    seed: int = 0
+
+    def query(self) -> browse.BrowseQuery:
+        return browse.BrowseQuery(self.view, self.folder_id, self.flat, self.sort, self.desc, self.seed)
+
+
+BrowseQ = Annotated[BrowseParams, Query()]
+
+
+def _query(params: BrowseParams) -> browse.BrowseQuery:
+    q = params.query()
+    if q.view == "folder" and q.folder_id is None:
+        raise HTTPException(status_code=400, detail="folder_id is required")
+    return q
+
+
+@router.get("/browse")
+def browse_page(
+    params: BrowseQ,
+    services: ServicesDep,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=0, le=PAGE_MAX)] = 200,
+) -> dict[str, object]:
+    q = _query(params)
+    conn = services.catalog.conn()
+    try:
+        nf, nm = browse.counts(conn, q)
+        items = browse.page(conn, q, offset, limit)
+        crumbs = browse.breadcrumb(conn, q.folder_id) if q.view == "folder" and q.folder_id else []
+    except browse.UnknownFolderError as exc:
+        raise HTTPException(status_code=404, detail="no such folder") from exc
+    return {"total": nf + nm, "folders": nf, "media": nm, "offset": offset, "items": items, "breadcrumb": crumbs}
+
+
+@router.get("/browse/keys")
+def browse_keys(
+    params: BrowseQ,
+    services: ServicesDep,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=0, le=100_000)] = 1000,
+) -> dict[str, object]:
+    q = _query(params)
+    try:
+        return {"offset": offset, "keys": browse.keys(services.catalog.conn(), q, offset, limit)}
+    except browse.UnknownFolderError as exc:
+        raise HTTPException(status_code=404, detail="no such folder") from exc
+
+
+class SelectionBody(BaseModel):
+    view: BrowseParams
+    all: bool = False
+    keys: list[str] = Field(default_factory=list[str])
+
+
+def _parse_keys(keys: list[str]) -> tuple[set[int], set[int]]:
+    folders: set[int] = set()
+    media: set[int] = set()
+    for key in keys:
+        kind, _, raw = key.partition(":")
+        if not raw.isdigit() or kind not in ("f", "m"):
+            raise HTTPException(status_code=400, detail="bad selection key")
+        (folders if kind == "f" else media).add(int(raw))
+    return folders, media
+
+
+@router.post("/selection/summary")
+def selection_summary(body: SelectionBody, services: ServicesDep) -> dict[str, int]:
+    q = _query(body.view)
+    folders, media = _parse_keys(body.keys)
+    try:
+        count, size = browse.summarize(services.catalog.conn(), q, browse.Selection(body.all, folders, media))
+    except browse.UnknownFolderError as exc:
+        raise HTTPException(status_code=404, detail="no such folder") from exc
+    return {"count": count, "bytes": size}
+
+
+def _media_row(services: Services, media_id: int) -> Row:
+    row = (
+        services.catalog.conn()
+        .execute(
+            "SELECT m.*, lf.host_path FROM media m LEFT JOIN local_folder lf ON lf.id = m.local_folder_id "
+            "WHERE m.id = ?",
+            (media_id,),
+        )
+        .fetchone()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="no such media")
+    return row
+
+
+def _local_path(services: Services, row: Row) -> Path:
+    root = services.roots.get(int(row["local_folder_id"])) if row["local_folder_id"] is not None else None
+    if root is None:
+        raise HTTPException(status_code=404, detail="media is not available")
+    path = root / row["rel_path"]
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="media is not available")
+    return path
+
+
+@router.get("/media/{media_id}")
+def media_info(media_id: int, services: ServicesDep) -> dict[str, object]:
+    row = _media_row(services, media_id)
+    ext = row["ext"]
+    if row["type"] == "image":
+        view = "image" if ext in BROWSER_IMAGE_EXTS else "display"
+    elif row["type"] == "video":
+        view = "video" if ext in BROWSER_VIDEO_EXTS else "stream"
+    else:
+        view = "none"
+    crumbs = browse.breadcrumb(services.catalog.conn(), row["folder_id"]) if row["folder_id"] else []
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "path": "/".join([row["host_path"] or "", row["rel_path"]]),
+        "rel_path": row["rel_path"],
+        "type": row["type"],
+        "ext": ext,
+        "width": row["width"],
+        "height": row["height"],
+        "duration_ms": row["duration_ms"],
+        "size_bytes": row["size_bytes"],
+        "mtime": row["mtime"],
+        "taken_at": row["taken_at"],
+        "camera": row["camera"],
+        "status": row["status"],
+        "error": row["error"],
+        "folder_id": row["folder_id"],
+        "breadcrumb": crumbs,
+        "tags": [],
+        "important": bool(row["important_effective"]),
+        "view": view,
+    }
+
+
+@router.post("/media/{media_id}/opened", status_code=204)
+def media_opened(media_id: int, services: ServicesDep, st: StateDep) -> None:
+    with transaction(services.catalog.conn()) as conn:
+        conn.execute("UPDATE media SET last_opened_at = ? WHERE id = ?", (now_ms(), media_id))
+    st.bump()
+
+
+def _asset_or_wait(services: Services, media_id: int, kind: AssetKind, wait: bool) -> bytes | None:
+    found = services.assets.get(media_id, kind)
+    if found is not None:
+        return found.data
+    future = services.assets.ensure(media_id, kind, Priority.INTERACTIVE)
+    if not wait:
+        return None
+    try:
+        future.result(timeout=INTERACTIVE_WAIT_S)
+    except NotGeneratedError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except concurrent.futures.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="still generating") from exc
+    again = services.assets.get(media_id, kind)
+    return again.data if again else None
+
+
+@router.get("/media/{media_id}/thumb")
+def media_thumb(media_id: int, request: Request, services: ServicesDep) -> Response:
+    data = _asset_or_wait(services, media_id, "thumb", wait=False)
+    if data is None:
+        return Response(status_code=404, headers=NO_STORE)
+    return bytes_response(request, data, "image/jpeg")
+
+
+class ThumbRequest(BaseModel):
+    ids: list[int] = Field(max_length=1000)
+
+
+@router.post("/thumbs/request", status_code=204)
+def request_thumbs(body: ThumbRequest, services: ServicesDep) -> None:
+    for media_id in body.ids:
+        if services.assets.get(media_id, "thumb") is None:
+            services.assets.ensure(media_id, "thumb", Priority.INTERACTIVE)
+
+
+@router.get("/media/{media_id}/file")
+def media_file(media_id: int, services: ServicesDep) -> Response:
+    row = _media_row(services, media_id)
+    path = _local_path(services, row)
+    return FileResponse(path, media_type=MIME.get(row["ext"], "application/octet-stream"), headers=NO_STORE)
+
+
+@router.get("/media/{media_id}/display")
+def media_display(media_id: int, request: Request, services: ServicesDep) -> Response:
+    row = _media_row(services, media_id)
+    if row["type"] != "image":
+        raise HTTPException(status_code=400, detail="not an image")
+    data = _asset_or_wait(services, media_id, "display", wait=True)
+    if data is None:
+        raise HTTPException(status_code=404, detail="no display copy")
+    return bytes_response(request, data, "image/jpeg")
+
+
+@router.get("/media/{media_id}/stream")
+def media_stream(media_id: int, services: ServicesDep) -> Response:
+    row = _media_row(services, media_id)
+    if row["type"] != "video":
+        raise HTTPException(status_code=400, detail="not a video")
+    path = _local_path(services, row)
+    return StreamingResponse(video.transcode_stream(path), media_type="video/mp4", headers=NO_STORE)
+
+
+@router.get("/media/{media_id}/reel-info")
+def reel_info(media_id: int, services: ServicesDep) -> dict[str, object]:
+    row = _media_row(services, media_id)
+    if row["type"] != "video":
+        raise HTTPException(status_code=400, detail="not a video")
+    duration = row["duration_ms"] or 0
+    if duration < video.SHORT_VIDEO_MS:
+        return {"status": "source", "duration_ms": duration}
+    found = services.assets.get(media_id, "reel")
+    if found is None:
+        services.assets.ensure(media_id, "reel", Priority.INTERACTIVE)
+        return {"status": "pending", "duration_ms": duration}
+    return {"status": "ready", "duration_ms": duration, "clips": found.meta.get("clips", [])}
+
+
+@router.get("/media/{media_id}/reel")
+def reel_bytes(media_id: int, request: Request, services: ServicesDep) -> Response:
+    found = services.assets.get(media_id, "reel")
+    if found is None:
+        return Response(status_code=404, headers=NO_STORE)
+    return bytes_response(request, found.data, "video/mp4")
+
+
+@router.get("/folders/{folder_id}/preview")
+def folder_preview(folder_id: int, services: ServicesDep) -> browse.FolderPreview:
+    try:
+        return browse.folder_preview(services.catalog.conn(), folder_id)
+    except browse.UnknownFolderError as exc:
+        raise HTTPException(status_code=404, detail="no such folder") from exc
+
+
+@router.get("/folders/{folder_id}")
+def folder_info(folder_id: int, services: ServicesDep) -> dict[str, object]:
+    row = (
+        services.catalog.conn()
+        .execute("SELECT id, name, parent_id, local_folder_id FROM folder WHERE id = ?", (folder_id,))
+        .fetchone()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="no such folder")
+    return {"id": row["id"], "name": row["name"], "parent_id": row["parent_id"]}
+
+
+@router.get("/status")
+def status(services: ServicesDep, st: StateDep) -> dict[str, object]:
+    conn = services.catalog.conn()
+    counts = {r["status"]: int(r["n"]) for r in conn.execute("SELECT status, count(*) AS n FROM media GROUP BY status")}
+    scanning = conn.execute("SELECT count(*) FROM local_folder WHERE state IN ('new', 'scanning')").fetchone()[0]
+    return {
+        "generation": st.generation,
+        "pending": counts.get("pending", 0),
+        "errors": counts.get("error", 0),
+        "indexed": counts.get("ok", 0),
+        "scanning": int(scanning),
+        "background_jobs": services.work.pending(),
+    }
+
+
+@router.get("/errors")
+def index_errors(
+    services: ServicesDep, limit: Annotated[int, Query(ge=1, le=1000)] = 200
+) -> dict[str, list[dict[str, object]]]:
+    rows = (
+        services.catalog.conn()
+        .execute(
+            "SELECT m.id, m.rel_path, m.error, lf.host_path FROM media m "
+            "JOIN local_folder lf ON lf.id = m.local_folder_id "
+            "WHERE m.status = 'error' ORDER BY m.local_folder_id, m.rel_path LIMIT ?",
+            (limit,),
+        )
+        .fetchall()
+    )
+    return {"errors": [{"id": r["id"], "path": f"{r['host_path']}/{r['rel_path']}", "error": r["error"]} for r in rows]}

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import FAST_KDF, PASSPHRASE, index_all
+from conftest import FAST_KDF, PASSPHRASE, FakeClock, index_all
 from triptych import contained
 from triptych.api.app import COOKIE, create_app
 from triptych.catalog.db import transaction
@@ -219,3 +219,28 @@ def test_symlink_swapped_in_during_open_is_never_read(
     assert swapped == ["square.png"]
     assert response.status_code == 403
     assert b"OUTSIDE-SECRET" not in response.content
+
+
+def test_source_passphrase_checks_share_the_unlock_throttle(
+    client: TestClient, state: AppState, library: Path, tmp_path_factory: pytest.TempPathFactory, clock: FakeClock
+) -> None:
+    setup_library(client, library)
+    extra = tmp_path_factory.mktemp("throttled")
+    for _ in range(5):
+        wrong = client.post("/api/sources", json={"path": str(extra), "passphrase": "nope nope"})
+        assert wrong.status_code == 403
+    blocked = client.post("/api/sources", json={"path": str(extra), "passphrase": PASSPHRASE})
+    assert blocked.status_code == 429
+    assert int(blocked.headers["Retry-After-Ms"]) > 0
+    state.lock()
+    assert client.post("/api/unlock", json={"passphrase": PASSPHRASE}).status_code == 429
+    clock.advance(10)
+    assert client.post("/api/unlock", json={"passphrase": PASSPHRASE}).status_code == 204
+    assert client.post("/api/sources", json={"path": str(extra), "passphrase": PASSPHRASE}).status_code == 201
+
+
+def test_sources_can_be_removed_by_path(client: TestClient, state: AppState, library: Path) -> None:
+    setup_library(client, library)
+    assert client.post("/api/sources/remove", json={"path": "/not/a/source"}).status_code == 404
+    assert client.post("/api/sources/remove", json={"path": str(library) + "/"}).status_code == 204
+    assert client.get("/api/sources").json()["sources"] == []

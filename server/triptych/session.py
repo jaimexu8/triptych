@@ -136,26 +136,28 @@ class AppState:
         with self._lock:
             if self._services is not None:
                 return
-            wait = self.retry_after()
-            if wait > 0:
-                raise ThrottledError(wait)
-            vault = VaultFile.load(self.config.vault_file)
-            try:
-                key = vault.unlock(passphrase)
-            except WrongPassphraseError:
-                self._failures += 1
-                if self._failures >= FREE_ATTEMPTS:
-                    self._next_attempt = self._clock() + THROTTLE_STEP_S * (self._failures - FREE_ATTEMPTS + 1)
-                raise
-            self._failures = 0
-            self._next_attempt = 0.0
-            self._open(key, passphrase)
+            self._open(self._check_passphrase(passphrase), passphrase)
+
+    def _check_passphrase(self, passphrase: str) -> SecretKey:
+        wait = self.retry_after()
+        if wait > 0:
+            raise ThrottledError(wait)
+        try:
+            key = VaultFile.load(self.config.vault_file).unlock(passphrase)
+        except WrongPassphraseError:
+            self._failures += 1
+            if self._failures >= FREE_ATTEMPTS:
+                self._next_attempt = self._clock() + THROTTLE_STEP_S * (self._failures - FREE_ATTEMPTS + 1)
+            raise
+        self._failures = 0
+        self._next_attempt = 0.0
+        return key
 
     def change_passphrase(self, old: str, new: str) -> None:
         with self._lock:
             services = self.services()
+            self._check_passphrase(old).wipe()
             vault = VaultFile.load(self.config.vault_file)
-            vault.unlock(old).wipe()
             vault.rewrap(services.key, new, self.config.kdf)
             for lf_id, store in services.folder_stores.items():
                 folder_vault = VaultFile.load(store.location.directory / "vault.json")
@@ -250,7 +252,10 @@ class AppState:
                 conn.execute(
                     "INSERT OR IGNORE INTO local_folder (host_path, added_at) VALUES (?, ?)", (host_path, now_ms())
                 )
-        legacy.unlink()
+        try:
+            legacy.unlink()
+        except OSError as exc:
+            log.warning("could not delete the legacy sources list: %s", type(exc).__name__)
 
     def _seed_dev_fixture(self, conn: Connection) -> None:
         fixture = self.config.fixture_library
@@ -311,7 +316,7 @@ class AppState:
         with self._lock:
             services = self.services()
             host_path = normalize_host_path(raw_path)
-            VaultFile.load(self.config.vault_file).unlock(passphrase).wipe()
+            self._check_passphrase(passphrase).wipe()
             root = self.config.container_path(host_path)
             if not root.is_dir():
                 raise SourceNotFoundError(host_path)
@@ -343,6 +348,18 @@ class AppState:
             services.indexer.post(ScanFolder(lf_id))
             self.bump()
             return lf_id
+
+    def source_id_for(self, raw_path: str) -> int:
+        host_path = normalize_host_path(raw_path)
+        row = (
+            self.services()
+            .catalog.conn()
+            .execute("SELECT id FROM local_folder WHERE host_path = ?", (host_path,))
+            .fetchone()
+        )
+        if row is None:
+            raise SourceNotFoundError(host_path)
+        return int(row["id"])
 
     def remove_source(self, lf_id: int) -> None:
         with self._lock:

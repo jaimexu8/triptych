@@ -202,3 +202,13 @@ def test_sort_queries_stay_fast_at_50k(tmp_path: Path) -> None:
         elapsed = time.perf_counter() - start
         assert elapsed < 0.2, f"{sort} took {elapsed:.3f}s"
     c.close()
+
+
+def test_summarize_rolls_back_on_error(conn: Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(browse, "_stage_ids", broken)
+    with pytest.raises(RuntimeError):
+        browse.summarize(conn, BrowseQuery(view="all"), Selection(media={1}))
+    assert not conn.in_transaction

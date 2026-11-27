@@ -8,11 +8,16 @@ from pydantic import BaseModel
 from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
 from triptych.config import OutsideMountError
 from triptych.library.folder_store import FolderUnavailableError
-from triptych.session import FolderPassphraseError, SourceNotFoundError, SourceOverlapError
+from triptych.session import FolderPassphraseError, SourceNotFoundError, SourceOverlapError, ThrottledError
 from triptych.settings import InvalidSettingError
 from triptych.vault import WrongPassphraseError
 
 router = APIRouter(prefix="/api")
+
+
+def _throttled(exc: ThrottledError) -> HTTPException:
+    retry_ms = str(int(exc.retry_after_s * 1000))
+    return HTTPException(status_code=429, detail="Too many wrong passphrases.", headers={"Retry-After-Ms": retry_ms})
 
 
 @router.get("/settings")
@@ -84,6 +89,8 @@ def add_source(body: SourceBody, st: StateDep) -> dict[str, int]:
         raise HTTPException(status_code=400, detail="That folder doesn't exist.") from exc
     except SourceOverlapError as exc:
         raise HTTPException(status_code=409, detail=f"That folder overlaps {exc}, which is already added.") from exc
+    except ThrottledError as exc:
+        raise _throttled(exc) from exc
     except WrongPassphraseError as exc:
         raise HTTPException(status_code=403, detail="The passphrase is wrong.") from exc
     except FolderPassphraseError as exc:
@@ -93,6 +100,20 @@ def add_source(body: SourceBody, st: StateDep) -> dict[str, int]:
     except (FolderUnavailableError, OSError) as exc:
         raise HTTPException(status_code=400, detail="That folder can't be opened.") from exc
     return {"id": source_id}
+
+
+class SourcePath(BaseModel):
+    path: str
+
+
+@router.post("/sources/remove", status_code=204, dependencies=[RequireUnlocked])
+def remove_source_by_path(body: SourcePath, st: StateDep) -> None:
+    try:
+        st.remove_source(st.source_id_for(body.path))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except SourceNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="That folder isn't a local folder source.") from exc
 
 
 @router.delete("/sources/{source_id}", status_code=204, dependencies=[RequireUnlocked])
@@ -114,6 +135,8 @@ def change_passphrase(body: PassphraseChange, st: StateDep) -> None:
         raise HTTPException(status_code=400, detail="passphrase too short")
     try:
         st.change_passphrase(body.old, body.new)
+    except ThrottledError as exc:
+        raise _throttled(exc) from exc
     except WrongPassphraseError as exc:
         raise HTTPException(status_code=403, detail="current passphrase is wrong") from exc
 

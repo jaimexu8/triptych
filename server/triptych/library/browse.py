@@ -248,8 +248,11 @@ def summarize(conn: Connection, q: BrowseQuery, sel: Selection) -> tuple[int, in
             total_bytes = int(
                 conn.execute(f"SELECT COALESCE(sum(m.size_bytes), 0) FROM media m WHERE {mw[0]}", mw[1]).fetchone()[0]
             )
-    finally:
-        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
     if not sel.all:
         return media_count + folder_count, media_bytes
     return nf + nm - media_count - folder_count, total_bytes - media_bytes

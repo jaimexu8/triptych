@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from conftest import PASSPHRASE, index_all, open_library
 from triptych.config import Config
 from triptych.devtools import fixtures
@@ -61,3 +63,22 @@ def test_legacy_sources_list_is_imported_then_deleted(state: AppState, config: C
     state.lock()
     state.unlock(PASSPHRASE)
     assert len(state.services().roots) == 1
+
+
+def test_unremovable_legacy_sources_list_does_not_block_startup(
+    state: AppState, config: Config, library: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config.data_dir.mkdir(parents=True)
+    config.legacy_sources_file.write_text(f"{library}\n")
+
+    real_unlink = Path.unlink
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        if self.name == "sources.list":
+            raise PermissionError("read-only")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    state.setup(PASSPHRASE)
+    assert len(state.services().roots) == 1
+    assert config.legacy_sources_file.exists()

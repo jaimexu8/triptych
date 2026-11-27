@@ -94,3 +94,8 @@ class Catalog:
                     c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                 c.close()
             self._all.clear()
+        self._key.wipe()
+
+    @property
+    def key_wiped(self) -> bool:
+        return self._key.wiped

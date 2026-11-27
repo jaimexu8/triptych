@@ -92,6 +92,27 @@ def test_decrypt_range_reads_only_needed_chunks(tmp_path: Path) -> None:
     assert blobs.decrypt_range(key, path, len(data) + 5, 10) == b""
 
 
+def test_decrypt_range_detects_truncation(tmp_path: Path) -> None:
+    key = SecretKey.generate()
+    store = BlobStore(tmp_path / "blobs", key)
+    path = store.path_for(store.put(bytes(blobs.CHUNK * 2 + 50)))
+    whole = path.read_bytes()
+    path.write_bytes(whole[: blobs.SALT + blobs.CHUNK + blobs.TAG])
+    with pytest.raises(BlobCorruptError):
+        blobs.decrypt_range(key, path, blobs.CHUNK * 2, 10)
+    with pytest.raises(BlobCorruptError):
+        blobs.decrypt_range(key, path, 0, blobs.CHUNK + 5)
+    path.write_bytes(whole[:10])
+    with pytest.raises(BlobCorruptError):
+        blobs.decrypt_range(key, path, 0, 5)
+
+
+def test_blob_store_wipes_its_key_on_close(tmp_path: Path) -> None:
+    store = BlobStore(tmp_path / "blobs", SecretKey.generate())
+    store.close()
+    assert store.key_wiped
+
+
 def test_blob_store_layout(tmp_path: Path) -> None:
     store = BlobStore(tmp_path / "thumbs", SecretKey.generate())
     blob_id = store.put(b"hello")

@@ -61,8 +61,11 @@ def decrypt_range(store_key: SecretKey, path: Path, start: int, length: int) -> 
     step = CHUNK + TAG
     count = max(1, -(-size // step))
     plain_size = size - count * TAG
+    if size < TAG or plain_size < 0:
+        raise BlobCorruptError("blob too short")
     end = min(start + length, plain_size)
     if start >= end:
+        _verify_final_chunk(store_key, path, count, step)
         return b""
     first, last = start // CHUNK, (end - 1) // CHUNK
     out: list[bytes] = []
@@ -79,6 +82,16 @@ def decrypt_range(store_key: SecretKey, path: Path, start: int, length: int) -> 
     return joined[offset : offset + (end - start)]
 
 
+def _verify_final_chunk(store_key: SecretKey, path: Path, count: int, step: int) -> None:
+    with path.open("rb") as fh:
+        cipher = _blob_cipher(store_key, fh.read(SALT))
+        fh.seek(SALT + (count - 1) * step)
+        try:
+            cipher.decrypt(_nonce(count - 1, True), fh.read(step), None)
+        except Exception as exc:
+            raise BlobCorruptError("blob is truncated") from exc
+
+
 class BlobStore:
     def __init__(self, root: Path, key: SecretKey) -> None:
         self.root = root
@@ -88,6 +101,13 @@ class BlobStore:
         if len(blob_id) != 32 or any(c not in "0123456789abcdef" for c in blob_id):
             raise ValueError("invalid blob id")
         return self.root / blob_id[:2] / blob_id
+
+    def close(self) -> None:
+        self._key.wipe()
+
+    @property
+    def key_wiped(self) -> bool:
+        return self._key.wiped
 
     def put(self, data: bytes) -> str:
         blob_id = secrets.token_hex(16)

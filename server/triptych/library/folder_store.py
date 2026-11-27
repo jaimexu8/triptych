@@ -92,6 +92,10 @@ class FolderStore:
     def close(self) -> None:
         self._key.wipe()
 
+    @property
+    def key_wiped(self) -> bool:
+        return self._key.wiped
+
 
 def open_vault(
     location: StoreLocation, passphrase: str | None, params: KdfParams, cached: dict[str, SecretKey]

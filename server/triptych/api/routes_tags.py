@@ -54,7 +54,8 @@ class PinTagBody(BaseModel):
 
 class BulkTagBody(BaseModel):
     media_ids: list[int]
-    tag_id: int
+    tag_id: int | None = None
+    toggle_tag_ids: list[int] | None = None
     action: Literal["assign", "remove", "toggle"] = "toggle"
 
 
@@ -152,6 +153,11 @@ def delete_tag_group(group_id: int, services: ServicesDep, delete_tags: bool = F
     return {"status": "ok"}
 
 
+@router.get("/tags/pinned")
+def get_pinned(services: ServicesDep) -> dict[str, Any]:
+    return {"pinned": tags.get_pinned_tags(services.catalog.conn())}
+
+
 @router.post("/tags/pinned")
 def set_pinned(body: PinTagBody, services: ServicesDep) -> dict[str, str]:
     tags.set_pinned_slot(services.catalog.conn(), body.tag_id, body.slot)
@@ -160,24 +166,32 @@ def set_pinned(body: PinTagBody, services: ServicesDep) -> dict[str, str]:
 
 @router.get("/media/{media_id}/tags")
 def get_media_tags(media_id: int, services: ServicesDep) -> dict[str, Any]:
-    return {"tags": tags.get_media_tags(services.catalog.conn(), media_id)}
+    m_tags = tags.get_media_tags(services.catalog.conn(), media_id)
+    return {
+        "tags": m_tags,
+        "tag_ids": [t["id"] for t in m_tags],
+    }
 
 
 @router.post("/tags/bulk")
 def bulk_tag(body: BulkTagBody, services: ServicesDep) -> dict[str, Any]:
     conn = services.catalog.conn()
     stores = services.folder_stores
+    tag_id = body.tag_id or (body.toggle_tag_ids[0] if body.toggle_tag_ids else None)
+    if tag_id is None:
+        raise HTTPException(status_code=400, detail="tag_id is required")
     if body.action == "assign":
-        tags.assign_tags(conn, body.media_ids, [body.tag_id], stores)
+        tags.assign_tags(conn, body.media_ids, [tag_id], stores)
         return {"action": "assigned"}
     if body.action == "remove":
-        tags.remove_tags(conn, body.media_ids, [body.tag_id], stores)
+        tags.remove_tags(conn, body.media_ids, [tag_id], stores)
         return {"action": "removed"}
-    added = tags.toggle_tag(conn, body.media_ids, body.tag_id, stores)
+    added = tags.toggle_tag(conn, body.media_ids, tag_id, stores)
     return {"action": "assigned" if added else "removed"}
 
 
 @router.post("/media/important")
+@router.post("/media/important/bulk")
 def set_media_important(body: ImportanceBody, services: ServicesDep) -> dict[str, str]:
     tags.set_media_important(services.catalog.conn(), body.media_ids, body.important, services.folder_stores)
     return {"status": "ok"}

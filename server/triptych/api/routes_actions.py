@@ -13,26 +13,38 @@ from triptych.library import actions
 router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
 
 
+class ItemSpec(BaseModel):
+    id: int
+    kind: str = "media"
+
+
 class RenameBody(BaseModel):
     media_id: int | None = None
     folder_id: int | None = None
+    item_id: int | None = None
+    kind: str | None = None
     new_name: str
 
 
 class BatchRenameBody(BaseModel):
     media_ids: list[int]
     pattern: str
+    start_index: int = 1
+    step: int = 1
 
 
 class MoveBody(BaseModel):
     media_ids: list[int] = Field(default_factory=list[int])
     folder_ids: list[int] = Field(default_factory=list[int])
-    target_folder_id: int
+    items: list[ItemSpec] | None = None
+    target_folder_id: int | None = None
+    dest_folder_id: int | None = None
 
 
 class TrashBody(BaseModel):
     media_ids: list[int] = Field(default_factory=list[int])
     folder_ids: list[int] = Field(default_factory=list[int])
+    items: list[ItemSpec] | None = None
 
 
 class NewFolderBody(BaseModel):
@@ -40,16 +52,23 @@ class NewFolderBody(BaseModel):
     name: str
 
 
+class UndoToBody(BaseModel):
+    batch_id: str
+
+
 class SavedViewBody(BaseModel):
     name: str
     sort: str = "name"
     desc: bool = False
-    filter_rule: str
+    filter_rule: str | None = None
+    query: str | None = None
 
 
 @router.get("/history")
+@router.get("/actions/history")
 def history(services: ServicesDep) -> dict[str, Any]:
-    return {"history": actions.get_history(services.catalog.conn())}
+    batches = actions.get_history(services.catalog.conn())
+    return {"history": batches, "batches": batches}
 
 
 @router.post("/actions/undo")
@@ -63,54 +82,118 @@ def redo(services: ServicesDep) -> dict[str, Any]:
 
 
 @router.post("/actions/undo-to/{batch_id}")
-def undo_to(batch_id: str, services: ServicesDep) -> dict[str, Any]:
+def undo_to_path(batch_id: str, services: ServicesDep) -> dict[str, Any]:
     undone = actions.undo_to(services, batch_id)
     return {"results": undone}
 
 
+@router.post("/actions/undo-to")
+def undo_to_body(body: UndoToBody, services: ServicesDep) -> dict[str, Any]:
+    undone = actions.undo_to(services, body.batch_id)
+    return {"results": undone}
+
+
 @router.post("/files/rename")
+@router.post("/actions/rename")
 def rename(body: RenameBody, services: ServicesDep) -> dict[str, Any]:
+    media_id = body.media_id
+    folder_id = body.folder_id
+    if body.item_id is not None:
+        if body.kind == "folder":
+            folder_id = body.item_id
+        else:
+            media_id = body.item_id
     try:
-        return actions.rename_item(services, body.media_id, body.folder_id, body.new_name)
+        return actions.rename_item(services, media_id, folder_id, body.new_name)
     except (ValueError, FileExistsError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/files/batch-rename/preview")
+@router.post("/actions/batch-rename/preview")
 def batch_rename_preview(body: BatchRenameBody, services: ServicesDep) -> dict[str, Any]:
     preview = actions.preview_batch_rename(services.catalog.conn(), body.media_ids, body.pattern)
-    return {"preview": preview}
+    return {
+        "preview": preview,
+        "previews": [
+            {
+                "media_id": p.media_id,
+                "old_name": p.old_name,
+                "new_name": p.new_name,
+                "valid": p.valid,
+                "error": p.error,
+            }
+            for p in preview
+        ],
+    }
 
 
 @router.post("/files/batch-rename")
+@router.post("/actions/batch-rename")
 def batch_rename(body: BatchRenameBody, services: ServicesDep) -> dict[str, Any]:
     try:
         results = actions.batch_rename(services, body.media_ids, body.pattern)
-        return {"results": results}
+        batch_id = results[0].batch_id if results else ""
+        return {"results": results, "batch_id": batch_id, "renamed_count": len(results)}
     except (ValueError, FileExistsError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/files/move")
+@router.post("/actions/move")
 def move(body: MoveBody, services: ServicesDep) -> dict[str, Any]:
+    dest = body.target_folder_id if body.target_folder_id is not None else body.dest_folder_id
+    if dest is None:
+        raise HTTPException(status_code=400, detail="destination folder id is required")
+    media_ids = list(body.media_ids)
+    folder_ids = list(body.folder_ids)
+    if body.items:
+        for it in body.items:
+            if it.kind == "folder":
+                folder_ids.append(it.id)
+            else:
+                media_ids.append(it.id)
     try:
-        return actions.move_items(services, body.media_ids, body.folder_ids, body.target_folder_id)
+        res = actions.move_items(services, media_ids, folder_ids, dest)
+        batch_id = res[0].batch_id if res else ""
+        return {"results": res, "batch_id": batch_id, "moved_count": len(res)}
     except (ValueError, FileExistsError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/files/trash")
+@router.post("/actions/trash")
 def trash(body: TrashBody, services: ServicesDep) -> dict[str, Any]:
+    media_ids = list(body.media_ids)
+    folder_ids = list(body.folder_ids)
+    if body.items:
+        for it in body.items:
+            if it.kind == "folder":
+                folder_ids.append(it.id)
+            else:
+                media_ids.append(it.id)
     try:
-        return actions.trash_items(services, body.media_ids, body.folder_ids)
+        res = actions.trash_items(services, media_ids, folder_ids)
+        batch_id = res[0].batch_id if res else ""
+        return {"results": res, "batch_id": batch_id, "trashed_count": len(res)}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/folders/new")
+@router.post("/folders/create")
+@router.post("/actions/folders/create")
 def new_folder(body: NewFolderBody, services: ServicesDep) -> dict[str, Any]:
     try:
-        return actions.create_folder(services, body.parent_folder_id, body.name)
+        res = actions.create_folder(services, body.parent_folder_id, body.name)
+        folder_name = res.get("name", body.name)
+        return {
+            "result": res,
+            "folder_id": res["folder_id"],
+            "folder_name": folder_name,
+            "name": folder_name,
+            "batch_id": res["batch_id"],
+        }
     except (ValueError, FileExistsError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -122,18 +205,23 @@ def list_saved_views(services: ServicesDep) -> dict[str, Any]:
         .execute("SELECT id, name, sort, desc, filter_rule, created_at FROM saved_view ORDER BY name")
         .fetchall()
     )
+    views_list = [
+        {
+            "id": r["id"],
+            "name": r["name"],
+            "sort": r["sort"],
+            "desc": bool(r["desc"]),
+            "filter_rule": r["filter_rule"],
+            "query": r["filter_rule"],
+            "icon": None,
+            "sort_order": 0,
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
     return {
-        "saved_views": [
-            {
-                "id": r["id"],
-                "name": r["name"],
-                "sort": r["sort"],
-                "desc": bool(r["desc"]),
-                "filter_rule": r["filter_rule"],
-                "created_at": r["created_at"],
-            }
-            for r in rows
-        ]
+        "saved_views": views_list,
+        "views": views_list,
     }
 
 
@@ -141,13 +229,14 @@ def list_saved_views(services: ServicesDep) -> dict[str, Any]:
 def create_saved_view(body: SavedViewBody, services: ServicesDep) -> dict[str, int]:
     conn = services.catalog.conn()
     now = int(time.time() * 1000)
+    rule = body.filter_rule if body.filter_rule is not None else (body.query or "")
     with transaction(conn):
         cur = conn.execute(
             """
             INSERT INTO saved_view (name, sort, desc, filter_rule, created_at)
             VALUES (?, ?, ?, ?, ?)
             """,
-            (body.name.strip(), body.sort, int(body.desc), body.filter_rule, now),
+            (body.name.strip(), body.sort, int(body.desc), rule, now),
         )
         rowid = cur.lastrowid
         if rowid is None:

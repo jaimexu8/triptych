@@ -140,7 +140,7 @@ def create_folder(
         before=None,
         after={"folder_id": folder_id, "local_folder_id": local_folder_id, "rel_path": rel_path, "name": clean_name},
     )
-    return {"batch_id": bid, "folder_id": folder_id, "rel_path": rel_path}
+    return {"batch_id": bid, "folder_id": folder_id, "rel_path": rel_path, "name": clean_name}
 
 
 def rename_item(

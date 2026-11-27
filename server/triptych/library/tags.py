@@ -277,6 +277,34 @@ def set_pinned_slot(conn: Connection, tag_id: int, slot: int | None) -> None:
             conn.execute("UPDATE tag SET pinned_slot = NULL WHERE id = ?", (tag_id,))
 
 
+def get_pinned_tags(conn: Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT t.id, t.name, t.group_id, t.color, t.pinned_slot, t.implies_important,
+               g.name AS group_name, g.exclusive AS group_exclusive
+        FROM tag t
+        LEFT JOIN tag_group g ON g.id = t.group_id
+        WHERE t.pinned_slot IS NOT NULL
+        ORDER BY t.pinned_slot ASC
+        """
+    ).fetchall()
+    return [
+        {
+            "slot": r["pinned_slot"],
+            "tag": {
+                "id": r["id"],
+                "name": r["name"],
+                "group_id": r["group_id"],
+                "group_name": r["group_name"],
+                "color": r["color"],
+                "pinned_slot": r["pinned_slot"],
+                "implies_important": bool(r["implies_important"]),
+            },
+        }
+        for r in rows
+    ]
+
+
 def get_media_tags(conn: Connection, media_id: int) -> list[dict[str, Any]]:
     rows = conn.execute(
         """

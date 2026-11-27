@@ -29,6 +29,10 @@ def ffmpeg_bin() -> str:
     return found
 
 
+def media_input(path: Path) -> str:
+    return "file:" + str(path.absolute())
+
+
 def reel_plan(duration_ms: int, clip_ms: int = 1500, max_clips: int = 10) -> list[ReelClip]:
     if duration_ms < SHORT_VIDEO_MS:
         return []
@@ -60,9 +64,9 @@ def poster(path: Path, duration_ms: int | None) -> bytes:
     base = [ffmpeg_bin(), "-v", "error", "-nostdin"]
     tail = ["-frames:v", "1", "-vf", scale, "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "pipe:1"]
     try:
-        return _run([*base, "-ss", f"{seek:.3f}", "-i", str(path), *tail])
+        return _run([*base, "-ss", f"{seek:.3f}", "-i", media_input(path), *tail])
     except VideoError:
-        return _run([*base, "-i", str(path), *tail])
+        return _run([*base, "-i", media_input(path), *tail])
 
 
 def reel(path: Path, clips: list[ReelClip]) -> bytes:
@@ -70,7 +74,7 @@ def reel(path: Path, clips: list[ReelClip]) -> bytes:
         raise ValueError("a reel needs at least one clip")
     cmd = [ffmpeg_bin(), "-v", "error", "-nostdin"]
     for clip in clips:
-        cmd += ["-ss", f"{clip.source_ms / 1000:.3f}", "-t", f"{clip.clip_ms / 1000:.3f}", "-i", str(path)]
+        cmd += ["-ss", f"{clip.source_ms / 1000:.3f}", "-t", f"{clip.clip_ms / 1000:.3f}", "-i", media_input(path)]
     chains = [f"[{i}:v:0]scale=-2:{REEL_HEIGHT},fps=24,setsar=1,format=yuv420p[v{i}]" for i in range(len(clips))]
     joined = "".join(f"[v{i}]" for i in range(len(clips)))
     graph = ";".join([*chains, f"{joined}concat=n={len(clips)}:v=1:a=0[out]"])
@@ -102,7 +106,7 @@ def transcode_stream(path: Path) -> Iterator[bytes]:
         "error",
         "-nostdin",
         "-i",
-        str(path),
+        media_input(path),
         "-c:v",
         "libx264",
         "-preset",

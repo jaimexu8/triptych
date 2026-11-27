@@ -25,6 +25,13 @@ def test_reel_plan_follows_clip_rules() -> None:
     assert all(c.clip_ms == 1500 for c in clips)
 
 
+def test_media_input_never_looks_like_an_option(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    arg = video.media_input(Path("-evil.mp4"))
+    assert arg == f"file:{tmp_path / '-evil.mp4'}"
+    assert not arg.startswith("-")
+
+
 def test_reel_plan_keeps_clips_inside_video() -> None:
     for clip in video.reel_plan(10_500, clip_ms=1500):
         assert clip.source_ms + clip.clip_ms <= 10_500

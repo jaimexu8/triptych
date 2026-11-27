@@ -12,6 +12,7 @@ from PIL import Image
 
 from triptych.media import imaging
 from triptych.media.formats import MediaType
+from triptych.media.video import media_input
 
 PROBE_TIMEOUT_S = 30
 _EXIF_IFD = 0x8769
@@ -84,7 +85,7 @@ def ffprobe_bin() -> str:
 
 
 def probe_video(path: Path) -> Probe:
-    cmd = [ffprobe_bin(), "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "--", str(path)]
+    cmd = [ffprobe_bin(), "-v", "error", "-print_format", "json", "-show_format", "-show_streams", media_input(path)]
     try:
         out = subprocess.run(cmd, capture_output=True, timeout=PROBE_TIMEOUT_S, check=True).stdout
         doc = json.loads(out)

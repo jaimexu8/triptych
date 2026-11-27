@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import re
-import time
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -58,6 +57,14 @@ def backup(conn: Connection, key: SecretKey, dest: Path) -> None:
     os.utime(dest, (FIXED_MTIME, FIXED_MTIME))
 
 
+_BACKUP = re.compile(r"^catalog-v\d{4}-(\d{6})\.db$")
+
+
+def next_backup_path(backups_dir: Path, version: int) -> Path:
+    used = [int(m.group(1)) for p in backups_dir.glob("catalog-v*.db") if (m := _BACKUP.match(p.name))]
+    return backups_dir / f"catalog-v{version:04d}-{max(used, default=0) + 1:06d}.db"
+
+
 def _prune(backups_dir: Path) -> None:
     olds = sorted(backups_dir.glob("catalog-v*.db"), key=lambda p: p.name)
     for stale in olds[:-KEEP_BACKUPS]:
@@ -73,7 +80,7 @@ def migrate(conn: Connection, key: SecretKey, backups_dir: Path) -> list[int]:
     if not pending:
         return []
     if current > 0:
-        backup(conn, key, backups_dir / f"catalog-v{current:04d}-{int(time.time())}.db")
+        backup(conn, key, next_backup_path(backups_dir, current))
         _prune(backups_dir)
     applied: list[int] = []
     for m in pending:

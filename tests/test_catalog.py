@@ -55,7 +55,7 @@ def test_upgrade_backs_up_catalog_first(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(migrations, "load_migrations", lambda: [*base, extra])
     assert migrate(conn, key, tmp_path / "backups") == [extra.version]
     backups = list((tmp_path / "backups").glob("catalog-v*.db"))
-    assert len(backups) == 1
+    assert [b.name for b in backups] == [f"catalog-v{len(base):04d}-000001.db"]
     assert not backups[0].read_bytes().startswith(b"SQLite format 3")
     restored = connect(backups[0], key)
     assert schema_version(restored) == len(base)
@@ -63,6 +63,13 @@ def test_upgrade_backs_up_catalog_first(tmp_path: Path, monkeypatch: pytest.Monk
     assert restored.execute("SELECT count(*) FROM sqlite_master WHERE name = 'extra'").fetchone()[0] == 0
     restored.close()
     conn.close()
+
+
+def test_backup_names_use_a_counter_not_a_time(tmp_path: Path) -> None:
+    (tmp_path / "catalog-v0001-000001.db").write_bytes(b"")
+    (tmp_path / "catalog-v0002-000007.db").write_bytes(b"")
+    assert migrations.next_backup_path(tmp_path, 3).name == "catalog-v0003-000008.db"
+    assert migrations.next_backup_path(tmp_path / "empty", 1).name == "catalog-v0001-000001.db"
 
 
 def test_failed_migration_rolls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

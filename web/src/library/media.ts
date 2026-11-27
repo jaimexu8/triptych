@@ -12,7 +12,8 @@ export function fileUrl(id: number): string {
   return `/api/media/${String(id)}/file`;
 }
 
-const requested = new Set<number>();
+const RETRY_AFTER_MS = 10_000;
+const requested = new Map<number, number>();
 let queued: number[] = [];
 let flushTimer: number | null = null;
 
@@ -20,12 +21,16 @@ export function wantsThumb(item: MediaItem): boolean {
   return !item.has_thumb && item.status === "ok" && (item.type === "image" || item.type === "video");
 }
 
-export function requestThumbs(items: readonly MediaItem[]): void {
+export function requestThumbs(items: readonly MediaItem[], now: number = Date.now()): void {
   for (const item of items) {
-    if (wantsThumb(item) && !requested.has(item.id)) {
-      requested.add(item.id);
-      queued.push(item.id);
+    if (!wantsThumb(item)) {
+      requested.delete(item.id);
+      continue;
     }
+    const last = requested.get(item.id);
+    if (last !== undefined && now - last < RETRY_AFTER_MS) continue;
+    requested.set(item.id, now);
+    queued.push(item.id);
   }
   if (queued.length === 0 || flushTimer !== null) return;
   flushTimer = window.setTimeout(() => {

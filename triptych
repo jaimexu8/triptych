@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORKTREE="$(basename "$ROOT" | tr -c 'a-zA-Z0-9_.-\n' '-')"
+NORMAL_PORT=8000
+DEV_FIRST_PORT=8001
+
+usage() {
+  cat <<EOF
+Usage:
+  ./triptych                 start Triptych on your real data (~/Triptych)
+  ./triptych dev             start a dev instance with its own data and the fixture library
+  ./triptych stop [dev]      stop the running instance
+  ./triptych rebuild [dev]   rebuild the image, then start
+  ./triptych reset-dev       delete this worktree's dev data (~/Triptych-dev/$WORKTREE)
+  ./triptych add <path> [--dev]     add a local folder (restarts a running instance)
+  ./triptych remove <path> [--dev]  remove a local folder (restarts a running instance)
+EOF
+}
+
+die() {
+  echo "triptych: $*" >&2
+  exit 1
+}
+
+configure() {
+  MODE="$1"
+  if [ "$MODE" = dev ]; then
+    DEV_HOME="$HOME/Triptych-dev/$WORKTREE"
+    DATA_DIR="$DEV_HOME/data"
+    FIXTURE_DIR="$DEV_HOME/fixture-library"
+    CONTAINER="triptych-dev-$WORKTREE"
+    PROJECT="triptych-dev-$(echo "$WORKTREE" | tr 'A-Z.' 'a-z-')"
+    COMPOSE_FILES=(-f "$ROOT/compose.yaml" -f "$ROOT/compose.dev.yaml")
+    REPO=triptych-dev
+    TARGET_PORT=5173
+  else
+    DATA_DIR="$HOME/Triptych"
+    FIXTURE_DIR=""
+    CONTAINER="triptych-normal"
+    PROJECT="triptych"
+    COMPOSE_FILES=(-f "$ROOT/compose.yaml")
+    REPO=triptych
+    TARGET_PORT=8000
+  fi
+}
+
+require_docker() {
+  command -v docker >/dev/null || die "Docker is required: install Docker Desktop (macOS) or Docker in WSL 2"
+  docker info >/dev/null 2>&1 || die "Docker is not running; start Docker Desktop and try again"
+}
+
+hash_files() {
+  (cd "$ROOT" && for f in "$@"; do
+    if [ -d "$f" ]; then find "$f" -type f ! -path '*/__pycache__/*' ! -path '*/node_modules/*' | LC_ALL=C sort; else echo "$f"; fi
+  done | while IFS= read -r file; do
+    printf '%s\n' "$file"
+    cat "$file"
+  done) | shasum -a 256 | cut -c1-12
+}
+
+fingerprint() {
+  local deps=(Dockerfile compose.yaml compose.dev.yaml pyproject.toml uv.lock .python-version web/package.json web/package-lock.json docker/dev-entry.sh)
+  if [ "$MODE" = dev ]; then
+    hash_files "${deps[@]}"
+  else
+    hash_files "${deps[@]}" server web/src web/index.html web/vite.config.ts web/tsconfig.json
+  fi
+}
+
+compose() {
+  local mounts="${SOURCE_MOUNTS:-}"
+  [ -n "$mounts" ] || mounts='{}'
+  TRIPTYCH_IMAGE_TAG="$TAG" TRIPTYCH_DATA_DIR="$DATA_DIR" TRIPTYCH_FIXTURE_DIR="${FIXTURE_DIR:-/nonexistent}" \
+    TRIPTYCH_TOKEN="${TOKEN:-unset}" TRIPTYCH_UID="$(id -u)" TRIPTYCH_GID="$(id -g)" \
+    TRIPTYCH_SOURCE_MOUNTS="$mounts" \
+    docker compose --project-directory "$ROOT" -p "$PROJECT" "${COMPOSE_FILES[@]}" "$@"
+}
+
+ensure_image() {
+  local force="$1"
+  TAG="$(fingerprint)"
+  if [ "$force" = 1 ] || ! docker image inspect "$REPO:$TAG" >/dev/null 2>&1; then
+    echo "Building the $MODE image ($REPO:$TAG); the first build takes a few minutes…"
+    compose build app
+    docker images "$REPO" --format '{{.Tag}}' | while IFS= read -r old; do
+      if [ "$old" != "$TAG" ]; then docker image rm "$REPO:$old" >/dev/null 2>&1 || true; fi
+    done
+  fi
+}
+
+running() {
+  [ -n "$(docker ps -q --filter "name=^${CONTAINER}$")" ]
+}
+
+port_in_use() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+pick_port() {
+  if [ "$MODE" = normal ]; then
+    port_in_use "$NORMAL_PORT" && die "port $NORMAL_PORT is already in use"
+    PORT=$NORMAL_PORT
+    return
+  fi
+  PORT=$DEV_FIRST_PORT
+  while port_in_use "$PORT"; do PORT=$((PORT + 1)); done
+}
+
+json_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+read_sources() {
+  SOURCES=()
+  [ -f "$DATA_DIR/sources.list" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in "" | "#"*) continue ;; esac
+    SOURCES+=("$line")
+  done <"$DATA_DIR/sources.list"
+}
+
+write_sources() {
+  local tmp="$DATA_DIR/sources.list.tmp"
+  : >"$tmp"
+  local s
+  for s in ${SOURCES[@]+"${SOURCES[@]}"}; do printf '%s\n' "$s" >>"$tmp"; done
+  chmod 600 "$tmp"
+  mv "$tmp" "$DATA_DIR/sources.list"
+}
+
+mount_sources() {
+  MOUNTS=()
+  SOURCE_MOUNTS="{"
+  local i=0 sep="" s target
+  read_sources
+  for s in ${SOURCES[@]+"${SOURCES[@]}"}; do
+    if [ "$MODE" = dev ] && [ "$s" = "$FIXTURE_DIR" ]; then
+      target=/fixtures
+    elif [ -d "$s" ]; then
+      target="/sources/$i"
+      MOUNTS+=(-v "$s:$target")
+      i=$((i + 1))
+    else
+      echo "Skipping missing local folder: $s" >&2
+      continue
+    fi
+    SOURCE_MOUNTS="$SOURCE_MOUNTS$sep\"$(json_escape "$s")\": \"$target\""
+    sep=", "
+  done
+  SOURCE_MOUNTS="$SOURCE_MOUNTS}"
+}
+
+open_browser() {
+  local url="$1"
+  if command -v open >/dev/null && [ "$(uname)" = Darwin ]; then
+    open "$url"
+  elif command -v wslview >/dev/null; then
+    wslview "$url"
+  elif command -v xdg-open >/dev/null; then
+    xdg-open "$url" >/dev/null 2>&1
+  else
+    echo "Open $url in your browser."
+  fi
+}
+
+wait_for_server() {
+  local i
+  for i in $(seq 1 240); do
+    if ! kill -0 "$RUN_PID" 2>/dev/null; then return 1; fi
+    code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/session" || true)"
+    if [ "$code" = 403 ] || [ "$code" = 200 ]; then return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
+
+stop_container() {
+  if running; then
+    echo "Stopping $CONTAINER…"
+    docker stop -t 20 "$CONTAINER" >/dev/null
+  fi
+}
+
+start() {
+  local force="${1:-0}"
+  require_docker
+  mkdir -p "$DATA_DIR"
+  chmod 700 "$DATA_DIR"
+  if running; then
+    local hint=""
+    [ "$MODE" = dev ] && hint=" dev"
+    die "the $MODE instance is already running ($CONTAINER); stop it with ./triptych stop$hint"
+  fi
+  if [ "$MODE" = dev ]; then
+    mkdir -p "$FIXTURE_DIR"
+    read_sources
+    if [ ${#SOURCES[@]} -eq 0 ]; then
+      SOURCES=("$FIXTURE_DIR")
+      write_sources
+    fi
+  fi
+  ensure_image "$force"
+  pick_port
+  TOKEN="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+  trap 'stop_container; exit 130' INT TERM
+  local opened=0
+  while true; do
+    rm -f "$DATA_DIR/.restart-requested"
+    mount_sources
+    compose run --rm -T --name "$CONTAINER" -p "127.0.0.1:$PORT:$TARGET_PORT" ${MOUNTS[@]+"${MOUNTS[@]}"} app </dev/null &
+    RUN_PID=$!
+    if wait_for_server; then
+      echo "Triptych ($MODE) is running at http://127.0.0.1:$PORT"
+      if [ "$opened" = 0 ]; then
+        open_browser "http://127.0.0.1:$PORT/api/enter?t=$TOKEN"
+        opened=1
+      fi
+    fi
+    wait "$RUN_PID" || true
+    if [ -f "$DATA_DIR/.restart-requested" ]; then
+      echo "Restarting to apply local folder changes…"
+      continue
+    fi
+    break
+  done
+  trap - INT TERM
+}
+
+edit_sources() {
+  local action="$1" path="$2"
+  [ -n "$path" ] || die "usage: ./triptych $action <path> [--dev]"
+  case "$path" in /*) ;; *) path="$(cd "$path" 2>/dev/null && pwd)" || die "no such folder: $2" ;; esac
+  path="${path%/}"
+  mkdir -p "$DATA_DIR"
+  read_sources
+  local next=() s found=0
+  for s in ${SOURCES[@]+"${SOURCES[@]}"}; do
+    if [ "$s" = "$path" ]; then found=1; [ "$action" = remove ] && continue; fi
+    next+=("$s")
+  done
+  if [ "$action" = add ]; then
+    [ -d "$path" ] || die "no such folder: $path"
+    [ "$found" = 0 ] || die "already added: $path"
+    next+=("$path")
+  else
+    [ "$found" = 1 ] || die "not a local folder source: $path"
+  fi
+  SOURCES=(${next[@]+"${next[@]}"})
+  write_sources
+  if [ "$action" = add ]; then echo "Added $path"; else echo "Removed $path"; fi
+  if command -v docker >/dev/null && running; then
+    touch "$DATA_DIR/.restart-requested"
+    docker stop -t 20 "$CONTAINER" >/dev/null
+    echo "Triptych is restarting; enter your passphrase again."
+  fi
+}
+
+main() {
+  local cmd="${1:-start}"
+  case "$cmd" in
+    start | "") configure normal; start 0 ;;
+    dev)
+      [ "${2:-}" = --drive ] && die "dev --drive arrives with Google Drive support (milestone 3)"
+      configure dev; start 0 ;;
+    stop) configure "${2:-normal}"; require_docker; stop_container ;;
+    rebuild) configure "${2:-normal}"; start 1 ;;
+    reset-dev)
+      configure dev
+      if command -v docker >/dev/null && docker info >/dev/null 2>&1; then stop_container; fi
+      if [ -d "$DEV_HOME" ]; then
+        echo "Deleting $DEV_HOME"
+        find "$DEV_HOME" -mindepth 1 -delete
+        rmdir "$DEV_HOME"
+      fi
+      ;;
+    add | remove)
+      if [ "${3:-}" = --dev ]; then configure dev; else configure normal; fi
+      edit_sources "$cmd" "${2:-}"
+      ;;
+    -h | --help | help) usage ;;
+    *) usage; exit 2 ;;
+  esac
+}
+
+main "$@"

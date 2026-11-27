@@ -1,0 +1,14 @@
+services:
+  app:
+    build:
+      target: dev
+    image: triptych-dev:${TRIPTYCH_IMAGE_TAG:-latest}
+    environment:
+      TRIPTYCH_DEV_PASSPHRASE: ${TRIPTYCH_DEV_PASSPHRASE:-triptych-dev}
+      TRIPTYCH_FIXTURE_LIBRARY: /fixtures
+    volumes:
+      - ./server:/app/server
+      - ./web/src:/app/web/src
+      - ./web/index.html:/app/web/index.html
+      - ./web/vite.config.ts:/app/web/vite.config.ts
+      - ${TRIPTYCH_FIXTURE_DIR:?the launcher sets the fixture folder}:/fixtures

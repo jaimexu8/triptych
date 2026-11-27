@@ -1,0 +1,15 @@
+services:
+  app:
+    build:
+      context: .
+      target: app
+    image: triptych:${TRIPTYCH_IMAGE_TAG:-latest}
+    user: "${TRIPTYCH_UID:-1000}:${TRIPTYCH_GID:-1000}"
+    environment:
+      TRIPTYCH_TOKEN: ${TRIPTYCH_TOKEN:?the launcher sets a session token}
+      TRIPTYCH_SOURCE_MOUNTS: ${TRIPTYCH_SOURCE_MOUNTS:-{}}
+    volumes:
+      - ${TRIPTYCH_DATA_DIR:?the launcher sets the data folder}:/data
+    tmpfs:
+      - /tmp
+    stop_grace_period: 20s

@@ -12,6 +12,7 @@ from typing import Literal
 from triptych.blobs import BlobStore
 from triptych.catalog.db import Catalog, Row, transaction
 from triptych.jobs import Priority, WorkQueue
+from triptych.library.paths import UnsafePathError, contained_file
 from triptych.media import imaging, video
 
 log = logging.getLogger(__name__)
@@ -68,7 +69,10 @@ class Assets:
         root = self._roots.get(int(row["local_folder_id"]))
         if root is None:
             return None
-        return root / row["rel_path"], row
+        try:
+            return contained_file(root, row["rel_path"]), row
+        except (OSError, UnsafePathError) as exc:
+            raise NotGeneratedError(f"source refused ({type(exc).__name__})") from exc
 
     def _fresh_meta(self, kind: AssetKind) -> dict[str, object]:
         if kind == "reel":

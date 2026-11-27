@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import shutil
 from collections.abc import Generator
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import PASSPHRASE, index_all
+from conftest import FAST_KDF, PASSPHRASE, index_all
 from triptych.api.app import COOKIE, create_app
+from triptych.catalog.db import transaction
 from triptych.config import Config
+from triptych.jobs import Priority
+from triptych.library.assets import NotGeneratedError
 from triptych.session import AppState
 
 
@@ -15,6 +20,13 @@ from triptych.session import AppState
 def client(config: Config, state: AppState) -> Generator[TestClient]:
     with TestClient(create_app(config, state), base_url="http://127.0.0.1") as c:
         yield c
+
+
+def setup_library(client: TestClient, library: Path) -> None:
+    enter(client)
+    assert client.post("/api/setup", json={"passphrase": PASSPHRASE}).status_code == 204
+    added = client.post("/api/sources", json={"path": str(library), "passphrase": PASSPHRASE})
+    assert added.status_code == 201, added.text
 
 
 def enter(client: TestClient) -> None:
@@ -42,9 +54,8 @@ def test_locked_server_answers_only_session_endpoints(client: TestClient, state:
     assert client.get("/api/session").json()["state"] == "unlocked"
 
 
-def test_browse_media_and_thumbs(client: TestClient, state: AppState) -> None:
-    enter(client)
-    client.post("/api/setup", json={"passphrase": PASSPHRASE})
+def test_browse_media_and_thumbs(client: TestClient, state: AppState, library: Path) -> None:
+    setup_library(client, library)
     index_all(state)
     sources = client.get("/api/browse", params={"view": "sources"}).json()
     assert sources["total"] == 1
@@ -76,9 +87,8 @@ def test_browse_media_and_thumbs(client: TestClient, state: AppState) -> None:
     assert preview["more"] > 0
 
 
-def test_opened_media_appear_in_recent(client: TestClient, state: AppState) -> None:
-    enter(client)
-    client.post("/api/setup", json={"passphrase": PASSPHRASE})
+def test_opened_media_appear_in_recent(client: TestClient, state: AppState, library: Path) -> None:
+    setup_library(client, library)
     index_all(state)
     first = client.get("/api/browse", params={"view": "all", "limit": 2}).json()["items"]
     for item in first:
@@ -101,16 +111,79 @@ def test_settings_are_validated_and_persist(client: TestClient, state: AppState)
     assert (saved["auto_lock_minutes"], saved["sort_field"]) == (9, "taken")
 
 
-def test_adding_a_source_outside_docker_locks_for_the_passphrase(
-    client: TestClient, state: AppState, tmp_path_factory: pytest.TempPathFactory
+def test_sources_are_added_and_removed_live(
+    client: TestClient, state: AppState, library: Path, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
-    enter(client)
-    client.post("/api/setup", json={"passphrase": PASSPHRASE})
+    setup_library(client, library)
     extra = tmp_path_factory.mktemp("extra")
-    assert client.post("/api/sources", json={"path": "relative/path"}).status_code == 400
-    response = client.post("/api/sources", json={"path": str(extra)})
-    assert response.json() == {"next": "unlock"}
-    assert state.state == "locked"
+    bad = client.post("/api/sources", json={"path": "relative/path", "passphrase": PASSPHRASE})
+    assert bad.status_code == 400
+    wrong = client.post("/api/sources", json={"path": str(extra), "passphrase": "nope nope"})
+    assert wrong.status_code == 403
+    overlap = client.post("/api/sources", json={"path": str(library / "Paris"), "passphrase": PASSPHRASE})
+    assert overlap.status_code == 409
+    added = client.post("/api/sources", json={"path": str(extra), "passphrase": PASSPHRASE})
+    assert added.status_code == 201
+    assert state.state == "unlocked"
+    state.lock()
     state.unlock(PASSPHRASE)
     sources = client.get("/api/sources").json()["sources"]
-    assert len(sources) == 2
+    assert sorted(s["path"] for s in sources) == sorted([str(library), str(extra)])
+    assert client.delete(f"/api/sources/{added.json()['id']}").status_code == 204
+    assert len(client.get("/api/sources").json()["sources"]) == 1
+
+
+def test_folder_outside_mount_root_is_rejected_with_a_clear_error(tmp_path: Path, library: Path) -> None:
+    config = Config(
+        data_dir=tmp_path / "mounted-data",
+        token="test-token",
+        kdf=FAST_KDF,
+        mount_root=str(library),
+        mount_target=str(library),
+    )
+    st = AppState(config, start_background=False)
+    with TestClient(create_app(config, st), base_url="http://127.0.0.1") as c:
+        enter(c)
+        c.post("/api/setup", json={"passphrase": PASSPHRASE})
+        response = c.post("/api/sources", json={"path": "/elsewhere/photos", "passphrase": PASSPHRASE})
+        assert response.status_code == 400
+        assert f"only see folders inside {library}" in response.json()["detail"]
+        inside = c.post("/api/sources", json={"path": str(library / "Paris"), "passphrase": PASSPHRASE})
+        assert inside.status_code == 201
+    st.lock()
+
+
+def test_symlinked_media_is_refused(client: TestClient, state: AppState, library: Path, tmp_path: Path) -> None:
+    setup_library(client, library)
+    index_all(state)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret.png"
+    secret.write_bytes((library / "square.png").read_bytes())
+    items = client.get("/api/browse", params={"view": "all", "limit": 100}).json()["items"]
+    by_name = {i["name"]: i["id"] for i in items}
+    square, eiffel = by_name["square.png"], by_name["eiffel.png"]
+    assert client.get(f"/api/media/{square}/file").status_code == 200
+
+    (library / "square.png").unlink()
+    (library / "square.png").symlink_to(secret)
+    assert client.get(f"/api/media/{square}/file").status_code == 403
+
+    shutil.copytree(library / "Paris", outside / "Paris")
+    shutil.rmtree(library / "Paris")
+    (library / "Paris").symlink_to(outside / "Paris", target_is_directory=True)
+    assert client.get(f"/api/media/{eiffel}/file").status_code == 403
+
+    services = state.services()
+    with transaction(services.catalog.conn()) as conn:
+        conn.execute("DELETE FROM asset WHERE media_id IN (?, ?)", (square, eiffel))
+    futures = [services.assets.ensure(m, "thumb", Priority.INTERACTIVE) for m in (square, eiffel)]
+    services.work.drain()
+    for future in futures:
+        assert isinstance(future.exception(), NotGeneratedError)
+
+    services.indexer.scan(services.catalog.conn(), next(iter(services.roots)))
+    index_all(state)
+    remaining = {r[0] for r in services.catalog.conn().execute("SELECT rel_path FROM media")}
+    assert "square.png" not in remaining
+    assert not any(r.startswith("Paris/") for r in remaining)

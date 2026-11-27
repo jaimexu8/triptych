@@ -12,6 +12,7 @@ from typing import Literal
 
 from triptych.catalog.db import Catalog, Connection, DatabaseError, Row, natural_key, transaction
 from triptych.library.folder_store import STORE_DIR
+from triptych.library.paths import UnsafePathError, contained_file
 from triptych.media.formats import as_media_type, classify, ext_of
 from triptych.media.probe import ProbeError, content_hash, probe
 
@@ -43,6 +44,7 @@ class _Ctx:
     conn: Connection
     lf_id: int
     root: Path
+    root_name: str
     scan_id: int
 
 
@@ -143,7 +145,9 @@ class Indexer:
         root = self._roots.get(lf_id)
         if root is None:
             return None
-        return _Ctx(conn, lf_id, root, self._scan_ids.get(lf_id, 0))
+        row = conn.execute("SELECT host_path FROM local_folder WHERE id = ?", (lf_id,)).fetchone()
+        host_path = str(row["host_path"]) if row is not None else str(root)
+        return _Ctx(conn, lf_id, root, PurePosixPath(host_path).name or host_path, self._scan_ids.get(lf_id, 0))
 
     def scan(self, conn: Connection, lf_id: int) -> None:
         if lf_id not in self._roots:
@@ -210,13 +214,18 @@ class Indexer:
         ).fetchone()
         if row is not None:
             conn.execute("UPDATE folder SET seen_scan = ? WHERE id = ?", (ctx.scan_id, row[0]))
+            if not rel_dir:
+                conn.execute(
+                    "UPDATE folder SET name = ?, name_key = ? WHERE id = ? AND name != ?",
+                    (ctx.root_name, natural_key(ctx.root_name), row[0], ctx.root_name),
+                )
             return int(row[0])
         if rel_dir:
             parent_id: int | None = self._ensure_folder(ctx, _parent(rel_dir))
             name = PurePosixPath(rel_dir).name
         else:
             parent_id = None
-            name = ctx.root.name or str(ctx.root)
+            name = ctx.root_name
         cur = conn.execute(
             "INSERT INTO folder (source, local_folder_id, parent_id, rel_path, name, name_key, seen_scan) "
             "VALUES ('local', ?, ?, ?, ?, ?, ?)",
@@ -277,13 +286,16 @@ class Indexer:
         root = self._roots.get(lf_id)
         if root is None:
             return
-        path = root / row["rel_path"]
         try:
+            path = contained_file(root, row["rel_path"])
             st = path.stat()
             info = probe(path, as_media_type(media_type))
             digest = content_hash(path)
         except FileNotFoundError:
             conn.execute("UPDATE media SET status = 'missing' WHERE id = ?", (media_id,))
+            return
+        except UnsafePathError as exc:
+            conn.execute("UPDATE media SET status = 'error', error = ? WHERE id = ?", (f"refused: {exc}", media_id))
             return
         except ProbeError as exc:
             conn.execute("UPDATE media SET status = 'error', error = ? WHERE id = ?", (str(exc), media_id))
@@ -364,8 +376,8 @@ class Indexer:
 
     def _index_file_at(self, ctx: _Ctx, rel: str) -> None:
         try:
-            st = (ctx.root / rel).stat()
-        except OSError:
+            st = contained_file(ctx.root, rel).stat()
+        except (OSError, UnsafePathError):
             return
         with transaction(ctx.conn):
             folder_id = self._ensure_folder(ctx, _parent(rel))

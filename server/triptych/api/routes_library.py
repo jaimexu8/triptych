@@ -15,6 +15,7 @@ from triptych.jobs import Priority
 from triptych.library import browse
 from triptych.library.assets import AssetKind, NotGeneratedError
 from triptych.library.indexer import now_ms
+from triptych.library.paths import UnsafePathError, contained_file
 from triptych.media import video
 from triptych.media.formats import BROWSER_IMAGE_EXTS, BROWSER_VIDEO_EXTS, MIME
 from triptych.session import Services
@@ -126,10 +127,12 @@ def _local_path(services: Services, row: Row) -> Path:
     root = services.roots.get(int(row["local_folder_id"])) if row["local_folder_id"] is not None else None
     if root is None:
         raise HTTPException(status_code=404, detail="media is not available")
-    path = root / row["rel_path"]
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="media is not available")
-    return path
+    try:
+        return contained_file(root, row["rel_path"])
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="media is not available") from exc
+    except (OSError, UnsafePathError) as exc:
+        raise HTTPException(status_code=403, detail="media path refused") from exc
 
 
 @router.get("/media/{media_id}")

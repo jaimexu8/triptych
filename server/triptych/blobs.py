@@ -123,6 +123,9 @@ class BlobStore:
     def get(self, blob_id: str) -> bytes:
         return decrypt(self._key, self.path_for(blob_id).read_bytes())
 
+    def read_range(self, blob_id: str, start: int, length: int) -> bytes:
+        return decrypt_range(self._key, self.path_for(blob_id), start, length)
+
     def delete(self, blob_id: str) -> None:
         self.path_for(blob_id).unlink(missing_ok=True)
 

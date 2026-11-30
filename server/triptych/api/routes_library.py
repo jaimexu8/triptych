@@ -254,6 +254,16 @@ def request_thumbs(body: ThumbRequest, services: ServicesDep) -> None:
 
 
 def _drive_response(services: Services, row: Row, request: Request) -> Response:
+    blob_id = row["blob_id"]
+    blobs = services.blobs
+    if blob_id is not None and blobs is not None:
+        size = int(row["size_bytes"])
+
+        def blob_body(start: int, end: int) -> Iterator[bytes]:
+            yield blobs.read_range(str(blob_id), start, end - start + 1)
+
+        return range_response(request, size, MIME.get(row["ext"], "application/octet-stream"), blob_body)
+
     reader = services.drive_reader
     if reader is None:
         raise HTTPException(status_code=404, detail="media is not available")

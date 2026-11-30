@@ -1020,6 +1020,8 @@ def set_importance(
                         target=row["drive_folder_id"],
                         properties={IMPORTANT_KEY: "1" if important else None},
                     )
+    if services.warmer is not None:
+        services.warmer.warm_all()
     return {"batch_id": bid}
 
 
@@ -1150,8 +1152,12 @@ def _run_batch(services: Services, batch_id: str, *, undo: bool) -> dict[str, An
 
     if pending.all_media:
         tags.recompute_importance(conn, None, services.folder_stores)
+        if services.warmer is not None:
+            services.warmer.warm_all()
     elif pending.media:
         tags.recompute_importance(conn, sorted(pending.media), services.folder_stores)
+        if services.warmer is not None:
+            services.warmer.warm_all()
     if pending.media:
         tags.sync_folder_tags(conn, sorted(pending.media), services.folder_stores)
     with transaction(conn):

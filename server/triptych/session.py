@@ -25,6 +25,7 @@ from triptych.jobs import Priority, WorkQueue
 from triptych.library.assets import Assets, ReelSettings
 from triptych.library.folder_store import FolderStore, FolderUnavailableError, locate, open_vault, salt_id
 from triptych.library.indexer import Indexer, ScanFolder, now_ms
+from triptych.library.warmer import Warmer
 from triptych.library.watcher import Watcher
 from triptych.vault import FIXED_MTIME, SecretKey, VaultFile, WrongPassphraseError
 
@@ -86,6 +87,8 @@ class Services:
     drive_sync: DriveSync | None = None
     drive_outbox: Outbox | None = None
     drive_poller: DrivePoller | None = None
+    blobs: BlobStore | None = None
+    warmer: Warmer | None = None
 
     def reel_settings(self) -> ReelSettings:
         return ReelSettings(int(self.settings["reel_clip_ms"]), int(self.settings["reel_max_clips"]))
@@ -99,6 +102,8 @@ class Services:
         self.work.stop()
         self.catalog.close()
         self.thumbs.close()
+        if self.blobs is not None:
+            self.blobs.close()
         for store in self.folder_stores.values():
             store.close()
         self.key.wipe()
@@ -238,7 +243,22 @@ class AppState:
 
         indexer = Indexer(catalog, roots, self.bump, on_indexed)
         watcher = Watcher({k: r.path for k, r in roots.items()}, indexer.post) if self._start_background else None
-        services = Services(key, catalog, thumbs, work, assets, indexer, watcher, roots, stores, current_settings)
+        blobs = BlobStore(config.blobs_dir, key.derive("blobs"))
+        warmer = Warmer(catalog, assets, self.bump)
+        services = Services(
+            key,
+            catalog,
+            thumbs,
+            work,
+            assets,
+            indexer,
+            watcher,
+            roots,
+            stores,
+            current_settings,
+            blobs=blobs,
+            warmer=warmer,
+        )
         if self._drive is not None:
             services.drive = self._drive
             services.drive_reader = reader
@@ -259,6 +279,7 @@ class AppState:
                 watcher.start()
             if services.drive_poller is not None:
                 services.drive_poller.start()
+            warmer.warm_all()
         for lf_id in roots:
             indexer.post(ScanFolder(lf_id))
         self._queue_missing_thumbs(services)

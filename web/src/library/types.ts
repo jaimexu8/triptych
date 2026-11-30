@@ -146,6 +146,7 @@ export interface Settings {
   auto_advance_tag: boolean;
   hotkeys: Record<string, string>;
   recent_move_targets: number[];
+  drive_poll_seconds: number;
 }
 
 export interface Tag {

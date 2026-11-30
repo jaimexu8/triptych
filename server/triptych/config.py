@@ -65,6 +65,10 @@ class Config:
         return self.data_dir / "thumbs"
 
     @property
+    def blobs_dir(self) -> Path:
+        return self.data_dir / "vault"
+
+    @property
     def backups_dir(self) -> Path:
         return self.data_dir / "backups"
 

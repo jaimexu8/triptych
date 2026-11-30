@@ -69,3 +69,27 @@ test("tagging and starring Drive items syncs and updates the view", async ({ pag
   await expect(starButton).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByText(/waiting/)).toHaveCount(0, { timeout: 10_000 });
 });
+
+test("Google Drive settings section displays storage breakdown and updates cache limits", async ({ page }) => {
+  await page.goto(ENTER);
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByRole("heading", { name: "Google Drive" })).toBeVisible();
+  await expect(page.getByText("Storage breakdown")).toBeVisible();
+
+  const cacheSelect = page.getByRole("combobox", { name: "Cache limit" });
+  await expect(cacheSelect).toBeVisible();
+  await cacheSelect.selectOption("1073741824");
+  await expect(cacheSelect).toHaveValue("1073741824");
+
+  const offlineToggle = page.getByRole("checkbox", { name: "Keep Important files offline" });
+  await expect(offlineToggle).toBeVisible();
+  await offlineToggle.check();
+  await expect(offlineToggle).toBeChecked();
+  await offlineToggle.uncheck();
+  await expect(offlineToggle).not.toBeChecked();
+
+  const freeButton = page.getByRole("button", { name: "Free up space" });
+  await expect(freeButton).toBeVisible();
+  await freeButton.click();
+  await expect(page.getByText(/Freed \d+ cached files/)).toBeVisible();
+});

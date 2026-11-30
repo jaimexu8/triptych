@@ -83,6 +83,21 @@ class Assets:
             return {"clip_ms": settings.clip_ms, "max_clips": settings.max_clips}
         return {}
 
+    def has(self, media_id: int, kind: AssetKind) -> bool:
+        row = (
+            self._catalog.conn()
+            .execute(
+                "SELECT a.blob_id, a.meta FROM asset a JOIN media m ON m.id = a.media_id "
+                "WHERE a.media_id = ? AND a.kind = ? AND a.source_mtime = m.mtime AND a.source_size = m.size_bytes",
+                (media_id, kind),
+            )
+            .fetchone()
+        )
+        if row is None:
+            return False
+        meta: dict[str, object] = json.loads(row["meta"]) if row["meta"] else {}
+        return not any(meta.get(k) != v for k, v in self._fresh_meta(kind).items())
+
     def get(self, media_id: int, kind: AssetKind) -> Asset | None:
         row = (
             self._catalog.conn()
@@ -224,6 +239,7 @@ class Assets:
         if old is not None:
             self._blobs.delete(old["blob_id"])
         self._on_change()
+        self.evict()
 
     def sweep_orphans(self) -> int:
         referenced = {r[0] for r in self._catalog.conn().execute("SELECT blob_id FROM asset")}
@@ -232,3 +248,43 @@ class Assets:
             self._blobs.delete(blob_id)
             removed += 1
         return removed
+
+    def evict(self, cap_bytes: int = 2 * (1 << 30)) -> int:
+        conn = self._catalog.conn()
+        total_row = conn.execute(
+            """
+            SELECT COALESCE(sum(a.bytes), 0)
+            FROM asset a
+            JOIN media m ON m.id = a.media_id
+            WHERE m.important_effective = 0
+            """
+        ).fetchone()
+        total = int(total_row[0]) if total_row else 0
+        if total <= cap_bytes:
+            return 0
+        excess = total - cap_bytes
+        evict_rows = conn.execute(
+            """
+            SELECT a.id, a.blob_id, a.bytes
+            FROM asset a
+            JOIN media m ON m.id = a.media_id
+            WHERE m.important_effective = 0
+            ORDER BY a.created_at ASC
+            """
+        ).fetchall()
+        removed = 0
+        freed = 0
+        with transaction(conn):
+            for r in evict_rows:
+                if freed >= excess:
+                    break
+                conn.execute("DELETE FROM asset WHERE id = ?", (r["id"],))
+                self._blobs.delete(r["blob_id"])
+                freed += int(r["bytes"])
+                removed += 1
+        if removed:
+            self._on_change()
+        return removed
+
+    def free_unprotected(self) -> int:
+        return self.evict(cap_bytes=0)

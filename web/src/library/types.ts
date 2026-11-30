@@ -277,3 +277,93 @@ export interface Targets {
   media_ids: number[];
   folder_ids: number[];
 }
+
+export interface ProjectPanelGeometry {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface ProjectPanelMedia {
+  id: number;
+  name: string;
+  type: string;
+  ext: string;
+  duration: number | null;
+  width: number | null;
+  height: number | null;
+  has_thumb: boolean;
+}
+
+export interface ProjectPanel {
+  id: number;
+  panel_index: number;
+  geometry: ProjectPanelGeometry;
+  media_id: number | null;
+  media: ProjectPanelMedia | null;
+  source_deleted: boolean;
+  fit: "cover" | "contain" | null;
+  focal_x: number;
+  focal_y: number;
+  in_point: number | null;
+  out_point: number | null;
+  loop: boolean;
+  unmuted: boolean;
+}
+
+export interface ProjectSlideTrayItem {
+  id: number;
+  media_id: number;
+  name: string;
+  type: string;
+  ext: string;
+  has_thumb: boolean;
+  position: number;
+}
+
+export interface ProjectSlide {
+  id: number;
+  position: number;
+  layout_preset: string;
+  custom_layout: ProjectPanelGeometry[] | null;
+  duration_override: number | null;
+  effective_duration: number;
+  panels: ProjectPanel[];
+  tray: ProjectSlideTrayItem[];
+}
+
+export interface Project {
+  id: number;
+  name: string;
+  width: number;
+  height: number;
+  bg_color: string;
+  gap: number;
+  margin: number;
+  default_fit: "cover" | "contain";
+  default_image_duration: number;
+  crossfade: number;
+  created_at: number;
+  updated_at: number;
+  drive_file_id: string | null;
+  slides: ProjectSlide[];
+}
+
+export interface ProjectSummary {
+  id: number;
+  name: string;
+  width: number;
+  height: number;
+  bg_color: string;
+  gap: number;
+  margin: number;
+  default_fit: "cover" | "contain";
+  default_image_duration: number;
+  crossfade: number;
+  created_at: number;
+  updated_at: number;
+  drive_file_id: string | null;
+  slides_count: number;
+  first_thumb_media_id: number | null;
+}

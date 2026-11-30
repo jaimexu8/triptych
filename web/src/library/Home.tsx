@@ -3,6 +3,8 @@ import { getJson, send } from "../api";
 import { SettingsPage } from "../settings/SettingsPage";
 import { Hotbar, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
 import { DuplicatesPage } from "./DuplicatesPage";
+import { ProjectEditor } from "./ProjectEditor";
+import { ProjectsPage } from "./ProjectsPage";
 import {
   BatchRenameModal,
   CheatSheetModal,
@@ -138,6 +140,7 @@ export function Home({ onLock }: { onLock: () => void }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [cheatOpen, setCheatOpen] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [openProject, setOpenProject] = useState<{ id: number; name: string } | null>(null);
 
   const layout = useRef<GridLayout>({ columns: 1, tileWidth: 1, rowHeight: 1 });
   const rubberBase = useRef<Selection | null>(null);
@@ -184,7 +187,11 @@ export function Home({ onLock }: { onLock: () => void }) {
   }, []);
 
   const browseView: View =
-    nav.view === "settings" || nav.view === "duplicates" ? "sources" : nav.view === "important" ? "all" : nav.view;
+    nav.view === "settings" || nav.view === "duplicates" || nav.view === "projects" || nav.view === "project_editor"
+      ? "sources"
+      : nav.view === "important"
+        ? "all"
+        : nav.view;
   const effectiveSearch = useMemo(() => {
     if (nav.view === "important") {
       return search.trim() ? `${search.trim()} is:important` : "is:important";
@@ -733,9 +740,37 @@ export function Home({ onLock }: { onLock: () => void }) {
     [place],
   );
 
-  const onProject = useCallback(() => {
-    addToast("Projects arrive in milestone 5");
-  }, [addToast]);
+  const onProject = useCallback(async () => {
+    const t = await resolveTargets();
+    if (t.media_ids.length === 0) {
+      navigate({ view: "projects", folderId: null, flat: false });
+      return;
+    }
+    let target = openProject;
+    if (!target) {
+      try {
+        const list = await getJson<{ id: number; name: string }[]>("/api/projects");
+        const first = list[0];
+        if (first) {
+          target = { id: first.id, name: first.name };
+          setOpenProject(target);
+        } else {
+          const created = await send<{ id: number; name: string }>("POST", "/api/projects", { name: "Untitled Project" });
+          target = { id: created.id, name: created.name };
+          setOpenProject(target);
+        }
+      } catch {
+        addToast("Failed to find or create project");
+        return;
+      }
+    }
+    try {
+      await send("POST", `/api/projects/${String(target.id)}/add-media`, { media_ids: t.media_ids });
+      addToast(`Added ${plural(t.media_ids.length, "item")} to ${target.name}`);
+    } catch {
+      addToast("Failed to add media to project");
+    }
+  }, [resolveTargets, openProject, navigate, addToast]);
 
   const singleKey =
     !activeSelection.all && activeSelection.keys.size === 1
@@ -827,7 +862,7 @@ export function Home({ onLock }: { onLock: () => void }) {
           void toggleImportant();
           return true;
         case "project":
-          onProject();
+          void onProject();
           return true;
         case "extract":
           if (canExtract) {
@@ -1076,6 +1111,33 @@ export function Home({ onLock }: { onLock: () => void }) {
         }}
       />
     );
+  } else if (nav.view === "projects") {
+    main = (
+      <ProjectsPage
+        onNavigate={(n) => {
+          navigate(n);
+        }}
+        onOpenProject={(pid, pname) => {
+          setOpenProject({ id: pid, name: pname ?? `Project #${String(pid)}` });
+          navigate({ view: "project_editor", projectId: pid, folderId: null, flat: false });
+        }}
+        onToast={(msg, bid) => {
+          addToast(msg, bid);
+        }}
+      />
+    );
+  } else if (nav.view === "project_editor" && nav.projectId) {
+    main = (
+      <ProjectEditor
+        projectId={nav.projectId}
+        onNavigate={(n) => {
+          navigate(n);
+        }}
+        onToast={(msg, bid) => {
+          addToast(msg, bid);
+        }}
+      />
+    );
   } else if (showFocus) {
     main = (
       <FocusView
@@ -1244,7 +1306,7 @@ export function Home({ onLock }: { onLock: () => void }) {
 
       <main className="main">
         {main}
-        {empty && !showFocus && nav.view !== "settings" && nav.view !== "duplicates" && (
+        {empty && !showFocus && nav.view !== "settings" && nav.view !== "duplicates" && nav.view !== "projects" && nav.view !== "project_editor" && (
           <EmptyState view={nav.view} sources={sources.length} />
         )}
       </main>
@@ -1338,7 +1400,8 @@ export function Home({ onLock }: { onLock: () => void }) {
             canExtract={canExtract}
             onExtract={() => void onExtract()}
             onTrash={() => void trashSelected()}
-            onProject={onProject}
+            openProjectName={openProject?.name}
+            onProject={() => void onProject()}
             onUndo={() => void handleUndo()}
             onRedo={() => void handleRedo()}
           />

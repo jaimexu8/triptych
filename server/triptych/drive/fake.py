@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from triptych.drive.client import ChangesTokenExpiredError, DriveError, DriveOfflineError
+from triptych.drive.client import ChangesTokenExpiredError, DriveError, DriveNotFoundError, DriveOfflineError
 from triptych.drive.model import FOLDER_MIME, Change, ChangesPage, DriveFile, FilesPage
 from triptych.media import imaging
 from triptych.media.formats import MIME, ext_of
@@ -95,6 +95,60 @@ class FakeDrive:
                 raise DriveError(f"no content for {file_id}")
             return self._content[file_id][start : end + 1]
 
+    def _live(self, file_id: str) -> DriveFile:
+        file = self._files.get(file_id)
+        if file is None:
+            raise DriveNotFoundError(file_id)
+        return file
+
+    def get(self, file_id: str) -> DriveFile:
+        with self._lock:
+            self._call("get")
+            return self._live(file_id)
+
+    def rename(self, file_id: str, name: str) -> DriveFile:
+        with self._lock:
+            self._call("rename")
+            return self._record(replace(self._live(file_id), name=name))
+
+    def move(self, file_id: str, new_parent: str, old_parent: str | None) -> DriveFile:
+        with self._lock:
+            self._call("move")
+            self._live(new_parent)
+            return self._record(replace(self._live(file_id), parents=(new_parent,)))
+
+    def set_trashed(self, file_id: str, trashed: bool) -> DriveFile:
+        with self._lock:
+            self._call("set_trashed")
+            return self._record(replace(self._live(file_id), trashed=trashed))
+
+    def create_folder(self, name: str, parent: str) -> DriveFile:
+        with self._lock:
+            self._call("create_folder")
+            self._live(parent)
+            return self._record(DriveFile(f"folder-{next(self._ids)}", name, FOLDER_MIME, (parent,)))
+
+    def copy(self, file_id: str, parent: str, name: str) -> DriveFile:
+        with self._lock:
+            self._call("copy")
+            source = self._live(file_id)
+            self._live(parent)
+            copy = replace(source, id=f"file-{next(self._ids)}", name=name, parents=(parent,), trashed=False)
+            self._content[copy.id] = self._content[file_id]
+            return self._record(copy)
+
+    def set_properties(self, file_id: str, properties: dict[str, str | None]) -> DriveFile:
+        with self._lock:
+            self._call("set_properties")
+            file = self._live(file_id)
+            merged = {**file.app_properties}
+            for key, value in properties.items():
+                if value is None:
+                    merged.pop(key, None)
+                else:
+                    merged[key] = value
+            return self._record(replace(file, app_properties=merged))
+
     def add_folder(self, name: str, parent: str = ROOT_ID) -> DriveFile:
         with self._lock:
             return self._record(DriveFile(f"folder-{next(self._ids)}", name, FOLDER_MIME, (parent,)))
@@ -158,7 +212,7 @@ class FakeDrive:
         with self._lock:
             self._expired_before = len(self._log)
 
-    def get(self, file_id: str) -> DriveFile:
+    def peek(self, file_id: str) -> DriveFile:
         return self._files[file_id]
 
     def list_all(self) -> list[DriveFile]:

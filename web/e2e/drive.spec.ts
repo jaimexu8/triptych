@@ -26,3 +26,26 @@ test("a Drive image opens full size in the viewer", async ({ page }) => {
     .poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
     .toBe(true);
 });
+
+test("renaming and moving a Drive file updates at once and syncs in the background", async ({ page }) => {
+  await page.goto(ENTER);
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "My Drive" }).click();
+  await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
+  await page.getByRole("gridcell", { name: /cafe\.gif/ }).click();
+  await page.keyboard.press("F2");
+  await page.keyboard.type("bistro");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("gridcell", { name: /bistro\.gif/ })).toBeVisible();
+  await expect(page.getByText(/waiting/)).toHaveCount(0, { timeout: 10_000 });
+
+  await page.keyboard.press("m");
+  const picker = page.getByRole("dialog", { name: "Move" });
+  await picker.getByPlaceholder("Search destination folders…").fill("Family");
+  await picker.getByRole("option", { name: /^Family\s*My Drive\/Family$/ }).click();
+  await picker.getByRole("button", { name: "Move here" }).click();
+  await expect(page.getByRole("gridcell", { name: /bistro\.gif/ })).toHaveCount(0);
+  await page.getByLabel("Path").getByRole("button", { name: "My Drive" }).click();
+  await page.getByRole("gridcell", { name: "Family", exact: true }).dblclick();
+  await expect(page.getByRole("gridcell", { name: /bistro\.gif/ })).toBeVisible();
+  await expect(page.getByText(/not applied/)).toHaveCount(0);
+});

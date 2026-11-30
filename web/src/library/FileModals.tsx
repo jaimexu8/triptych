@@ -320,7 +320,9 @@ export function MoveModal({
         }}
       >
         <div style={{ fontWeight: 500 }}>{f.name}</div>
-        <div style={{ fontSize: 11, color: "var(--muted)" }}>{f.rel_path || "/"}</div>
+        <div style={{ fontSize: 11, color: "var(--muted)" }}>
+          {f.source === "drive" ? `My Drive/${f.rel_path}` : f.rel_path || "/"}
+        </div>
       </button>
     );
   };

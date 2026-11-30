@@ -17,8 +17,11 @@ def _status(services: Services) -> dict[str, Any]:
     root = conn.execute(
         "SELECT id FROM folder WHERE source = 'drive' AND drive_folder_id = ?", (state["root_folder_id"],)
     ).fetchone()
+    waiting, failed = services.drive_outbox.counts() if services.drive_outbox is not None else (0, 0)
     return {
         "connected": services.drive is not None,
+        "waiting": waiting,
+        "failed": failed,
         "account": state["account"],
         "root_folder_id": root["id"] if root else None,
         "indexed": state["indexed_at"] is not None,

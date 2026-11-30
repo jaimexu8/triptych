@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+import json
+import logging
+import secrets
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from typing import Any, Literal
+
+from triptych.catalog.db import Catalog, Connection, transaction
+from triptych.drive.client import RETRYABLE, DriveClient, DriveError
+from triptych.drive.model import DriveFile
+
+log = logging.getLogger(__name__)
+
+Op = Literal["rename", "move", "trash", "untrash", "new_folder", "copy", "props"]
+PENDING_PREFIX = "pending:"
+MAX_BACKOFF_S = 64
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def pending_id() -> str:
+    return f"{PENDING_PREFIX}{uuid.uuid4().hex}"
+
+
+def enqueue(conn: Connection, op: Op, **payload: Any) -> None:
+    conn.execute(
+        "INSERT INTO sync_queue (op, payload, created_at) VALUES (?, ?, ?)", (op, json.dumps(payload), _now_ms())
+    )
+
+
+def pending_targets(conn: Connection) -> set[str]:
+    targets: set[str] = set()
+    for row in conn.execute("SELECT payload FROM sync_queue WHERE status = 'pending'"):
+        payload = json.loads(row["payload"])
+        for key in ("target", "created"):
+            value = payload.get(key)
+            if value:
+                targets.add(_resolve(conn, value))
+    return targets
+
+
+def _resolve(conn: Connection, drive_id: str) -> str:
+    if not drive_id.startswith(PENDING_PREFIX):
+        return drive_id
+    row = conn.execute("SELECT drive_id FROM drive_alias WHERE pending_id = ?", (drive_id,)).fetchone()
+    return row["drive_id"] if row else drive_id
+
+
+class Outbox:
+    def __init__(
+        self,
+        catalog: Catalog,
+        client: DriveClient,
+        on_change: Callable[[], None],
+        resync: Callable[[str], None],
+    ) -> None:
+        self._catalog = catalog
+        self._client = client
+        self._on_change = on_change
+        self._resync = resync
+        self._lock = threading.Lock()
+
+    def counts(self) -> tuple[int, int]:
+        rows = self._catalog.conn().execute("SELECT status, count(*) AS n FROM sync_queue GROUP BY status")
+        found = {r["status"]: int(r["n"]) for r in rows}
+        return found.get("pending", 0), found.get("failed", 0)
+
+    def next_attempt_in(self) -> float | None:
+        row = (
+            self._catalog.conn()
+            .execute("SELECT next_attempt_at FROM sync_queue WHERE status = 'pending' ORDER BY id LIMIT 1")
+            .fetchone()
+        )
+        if row is None:
+            return None
+        return max(0.0, (int(row["next_attempt_at"]) - _now_ms()) / 1000)
+
+    def flush(self) -> int:
+        with self._lock:
+            conn = self._catalog.conn()
+            done = 0
+            while True:
+                row = conn.execute("SELECT * FROM sync_queue WHERE status = 'pending' ORDER BY id LIMIT 1").fetchone()
+                if row is None or int(row["next_attempt_at"]) > _now_ms():
+                    break
+                payload: dict[str, Any] = json.loads(row["payload"])
+                try:
+                    result = self._send(conn, row["op"], payload)
+                except RETRYABLE as exc:
+                    attempts = int(row["attempts"]) + 1
+                    delay = min(MAX_BACKOFF_S, 2 ** (attempts - 1)) + secrets.randbelow(1000) / 1000
+                    with transaction(conn):
+                        conn.execute(
+                            "UPDATE sync_queue SET attempts = ?, next_attempt_at = ?, last_error = ? WHERE id = ?",
+                            (attempts, _now_ms() + int(delay * 1000), type(exc).__name__, row["id"]),
+                        )
+                    break
+                except DriveError as exc:
+                    log.info("drive change %s was not applied: %s", row["op"], type(exc).__name__)
+                    with transaction(conn):
+                        conn.execute(
+                            "UPDATE sync_queue SET status = 'failed', last_error = ? WHERE id = ?",
+                            (type(exc).__name__, row["id"]),
+                        )
+                    self._refresh(conn, payload)
+                    continue
+                with transaction(conn):
+                    if result is not None and payload.get("created"):
+                        self._adopt(conn, payload["created"], result.id)
+                    conn.execute("DELETE FROM sync_queue WHERE id = ?", (row["id"],))
+                done += 1
+            if done:
+                self._on_change()
+            return done
+
+    def _send(self, conn: Connection, op: str, payload: dict[str, Any]) -> DriveFile | None:
+        def r(key: str) -> str:
+            return _resolve(conn, str(payload[key]))
+
+        match op:
+            case "rename":
+                return self._client.rename(r("target"), str(payload["name"]))
+            case "move":
+                old = payload.get("old_parent")
+                return self._client.move(r("target"), r("parent"), _resolve(conn, old) if old else None)
+            case "trash" | "untrash":
+                return self._client.set_trashed(r("target"), op == "trash")
+            case "new_folder":
+                return self._client.create_folder(str(payload["name"]), r("parent"))
+            case "copy":
+                return self._client.copy(r("source"), r("parent"), str(payload["name"]))
+            case "props":
+                return self._client.set_properties(r("target"), dict(payload["properties"]))
+            case _:
+                raise DriveError(f"unknown queued change {op}")
+
+    def _adopt(self, conn: Connection, temporary: str, real: str) -> None:
+        conn.execute("INSERT OR REPLACE INTO drive_alias (pending_id, drive_id) VALUES (?, ?)", (temporary, real))
+        conn.execute("UPDATE folder SET drive_folder_id = ? WHERE drive_folder_id = ?", (real, temporary))
+        conn.execute("UPDATE folder SET drive_parent_id = ? WHERE drive_parent_id = ?", (real, temporary))
+        conn.execute("UPDATE media SET drive_file_id = ? WHERE drive_file_id = ?", (real, temporary))
+        conn.execute("UPDATE media SET drive_parent_id = ? WHERE drive_parent_id = ?", (real, temporary))
+
+    def _refresh(self, conn: Connection, payload: dict[str, Any]) -> None:
+        target = payload.get("target")
+        if target:
+            self._resync(_resolve(conn, str(target)))

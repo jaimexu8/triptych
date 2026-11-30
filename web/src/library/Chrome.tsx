@@ -499,7 +499,19 @@ export function StatusBar({ total, selected, selectedBytes, status, drive, onSho
         </button>
       )}
       {work && <span>{work}</span>}
-      {drive?.connected && drive.last_error && <span className="warning">Google Drive offline</span>}
+      {drive?.connected && drive.last_error && (
+        <span className="warning">
+          Google Drive offline{drive.waiting > 0 ? `, ${formatCount(drive.waiting)} waiting` : ""}
+        </span>
+      )}
+      {drive?.connected && !drive.last_error && drive.waiting > 0 && (
+        <span>Syncing, {formatCount(drive.waiting)} waiting</span>
+      )}
+      {drive?.connected && drive.failed > 0 && (
+        <span className="warning" title="Drive's version was kept">
+          {formatCount(drive.failed)} change{drive.failed === 1 ? "" : "s"} not applied on Drive
+        </span>
+      )}
       {drive?.connected && !drive.indexed && !drive.last_error && <span>Reading Google Drive…</span>}
     </footer>
   );

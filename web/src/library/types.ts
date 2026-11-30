@@ -58,6 +58,8 @@ export interface DriveStatus {
   indexed: boolean;
   synced_at: number | null;
   last_error: string | null;
+  waiting: number;
+  failed: number;
 }
 
 export interface BrowsePage {
@@ -195,6 +197,7 @@ export interface FolderEntry {
   name: string;
   rel_path: string;
   parent_id: number | null;
+  source: "local" | "drive";
   local_folder_id: number;
   host_path: string;
 }

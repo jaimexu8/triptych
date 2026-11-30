@@ -18,6 +18,7 @@ from triptych.config import Config, OutsideMountError, normalize_host_path
 from triptych.contained import SourceRoot, UnsafePathError, open_contained_dir
 from triptych.drive.client import DriveClient
 from triptych.drive.fake import FakeDrive
+from triptych.drive.outbox import Outbox
 from triptych.drive.reader import DriveReader
 from triptych.drive.sync import DrivePoller, DriveSync
 from triptych.jobs import Priority, WorkQueue
@@ -83,6 +84,7 @@ class Services:
     drive: DriveClient | None = None
     drive_reader: DriveReader | None = None
     drive_sync: DriveSync | None = None
+    drive_outbox: Outbox | None = None
     drive_poller: DrivePoller | None = None
 
     def reel_settings(self) -> ReelSettings:
@@ -241,9 +243,10 @@ class AppState:
             services.drive = self._drive
             services.drive_reader = reader
             services.drive_sync = DriveSync(catalog, self._drive, self.bump)
+            services.drive_outbox = Outbox(catalog, self._drive, self.bump, services.drive_sync.refresh_one)
             if self._start_background:
                 services.drive_poller = DrivePoller(
-                    services.drive_sync, lambda: float(services.settings["drive_poll_seconds"])
+                    services.drive_sync, services.drive_outbox, lambda: float(services.settings["drive_poll_seconds"])
                 )
         if not self._history_started:
             _clear_history(catalog)

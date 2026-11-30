@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from triptych.drive.model import ChangesPage, FilesPage
+from triptych.drive.model import ChangesPage, DriveFile, FilesPage
 
 
 class DriveError(Exception):
@@ -21,6 +21,13 @@ class ChangesTokenExpiredError(DriveError):
     pass
 
 
+class DriveNotFoundError(DriveError):
+    pass
+
+
+RETRYABLE: tuple[type[DriveError], ...] = (DriveOfflineError, DriveRateLimitedError)
+
+
 class DriveClient(Protocol):
     def account(self) -> str: ...
 
@@ -35,3 +42,17 @@ class DriveClient(Protocol):
     def thumbnail(self, file_id: str) -> bytes | None: ...
 
     def download(self, file_id: str, start: int, end: int) -> bytes: ...
+
+    def get(self, file_id: str) -> DriveFile: ...
+
+    def rename(self, file_id: str, name: str) -> DriveFile: ...
+
+    def move(self, file_id: str, new_parent: str, old_parent: str | None) -> DriveFile: ...
+
+    def set_trashed(self, file_id: str, trashed: bool) -> DriveFile: ...
+
+    def create_folder(self, name: str, parent: str) -> DriveFile: ...
+
+    def copy(self, file_id: str, parent: str, name: str) -> DriveFile: ...
+
+    def set_properties(self, file_id: str, properties: dict[str, str | None]) -> DriveFile: ...

@@ -7,8 +7,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from triptych.catalog.db import Catalog, Connection, natural_key, transaction
-from triptych.drive.client import ChangesTokenExpiredError, DriveClient, DriveError
+from triptych.drive.client import ChangesTokenExpiredError, DriveClient, DriveError, DriveNotFoundError
 from triptych.drive.model import DriveFile
+from triptych.drive.outbox import PENDING_PREFIX, Outbox, pending_targets
 from triptych.media.formats import ext_of
 
 log = logging.getLogger(__name__)
@@ -52,6 +53,23 @@ class DriveSync:
                 conn.execute("UPDATE drive_state SET synced_at = ?, last_error = NULL WHERE id = 1", (_now_ms(),))
             return result
 
+    def refresh_one(self, drive_id: str) -> None:
+        with self._lock:
+            conn = self._catalog.conn()
+            _, root = self._state(conn)
+            try:
+                file = self._client.get(drive_id)
+            except DriveNotFoundError:
+                file = None
+            with transaction(conn):
+                if file is None or file.trashed:
+                    self._remove(conn, drive_id)
+                else:
+                    self._upsert(conn, file, _now_ms())
+                if root is not None:
+                    self._resolve_tree(conn, root)
+        self._on_change()
+
     def _full_index(self, conn: Connection) -> SyncResult:
         token = self._client.start_page_token()
         root = self._client.root_id()
@@ -66,8 +84,12 @@ class DriveSync:
         while True:
             page = self._client.list_files(page_token)
             with transaction(conn):
+                held = pending_targets(conn)
                 for file in page.files:
-                    self._upsert(conn, file, scan)
+                    if file.id in held:
+                        self._touch(conn, file.id, scan)
+                    else:
+                        self._upsert(conn, file, scan)
             changed += len(page.files)
             if page.files:
                 self._on_change()
@@ -75,10 +97,17 @@ class DriveSync:
             if page_token is None:
                 break
         with transaction(conn):
-            conn.execute("DELETE FROM folder WHERE source = 'drive' AND seen_scan != ?", (scan,))
+            for held in pending_targets(conn):
+                self._touch(conn, held, scan)
+            local_only = f"{PENDING_PREFIX}%"
             conn.execute(
-                "UPDATE media SET status = 'missing' WHERE source = 'drive' AND seen_scan != ? AND status != 'missing'",
-                (scan,),
+                "DELETE FROM folder WHERE source = 'drive' AND seen_scan != ? AND drive_folder_id NOT LIKE ?",
+                (scan, local_only),
+            )
+            conn.execute(
+                "UPDATE media SET status = 'missing' WHERE source = 'drive' AND seen_scan != ? "
+                "AND status != 'missing' AND drive_file_id NOT LIKE ?",
+                (scan, local_only),
             )
             self._resolve_tree(conn, root)
             conn.execute("UPDATE drive_state SET changes_token = ?, indexed_at = ? WHERE id = 1", (token, _now_ms()))
@@ -95,7 +124,10 @@ class DriveSync:
         while True:
             page = self._client.changes(page_token)
             with transaction(conn):
+                held = pending_targets(conn)
                 for change in page.changes:
+                    if change.file_id in held:
+                        continue
                     if change.removed or change.file is None or change.file.trashed:
                         self._remove(conn, change.file_id)
                     else:
@@ -174,6 +206,10 @@ class DriveSync:
             ),
         )
 
+    def _touch(self, conn: Connection, drive_id: str, scan: int) -> None:
+        conn.execute("UPDATE folder SET seen_scan = ? WHERE source = 'drive' AND drive_folder_id = ?", (scan, drive_id))
+        conn.execute("UPDATE media SET seen_scan = ? WHERE source = 'drive' AND drive_file_id = ?", (scan, drive_id))
+
     def _remove(self, conn: Connection, file_id: str) -> None:
         conn.execute("DELETE FROM folder WHERE source = 'drive' AND drive_folder_id = ?", (file_id,))
         conn.execute(
@@ -239,8 +275,9 @@ class DriveSync:
 
 
 class DrivePoller:
-    def __init__(self, sync: DriveSync, interval_s: Callable[[], float]) -> None:
+    def __init__(self, sync: DriveSync, outbox: Outbox, interval_s: Callable[[], float]) -> None:
         self._sync = sync
+        self._outbox = outbox
         self._interval_s = interval_s
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -261,10 +298,14 @@ class DrivePoller:
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
+                self._outbox.flush()
                 self._sync.run_once()
+                retry = self._outbox.next_attempt_in()
             except DriveError as exc:
                 log.warning("drive sync failed: %s", type(exc).__name__)
+                retry = None
             except RuntimeError:
                 return
-            self._wake.wait(self._interval_s())
+            interval = self._interval_s()
+            self._wake.wait(interval if retry is None else min(interval, retry))
             self._wake.clear()

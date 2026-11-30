@@ -330,9 +330,11 @@ def list_folders(services: ServicesDep) -> dict[str, object]:
     rows = (
         services.catalog.conn()
         .execute(
-            "SELECT f.id, f.name, f.rel_path, f.parent_id, f.local_folder_id, lf.host_path "
-            "FROM folder f JOIN local_folder lf ON lf.id = f.local_folder_id "
-            "ORDER BY lf.host_path, f.rel_path"
+            "SELECT f.id, f.name, f.rel_path, f.parent_id, f.source, f.local_folder_id, "
+            "COALESCE(lf.host_path, 'My Drive') AS host_path "
+            "FROM folder f LEFT JOIN local_folder lf ON lf.id = f.local_folder_id "
+            "WHERE f.source = 'drive' OR lf.id IS NOT NULL "
+            "ORDER BY f.source DESC, lf.host_path, f.rel_path"
         )
         .fetchall()
     )
@@ -340,9 +342,10 @@ def list_folders(services: ServicesDep) -> dict[str, object]:
         "folders": [
             {
                 "id": r["id"],
-                "name": r["name"] or (r["host_path"].split("/")[-1] if r["host_path"] else "Folder"),
+                "name": r["name"] or r["host_path"].split("/")[-1],
                 "rel_path": r["rel_path"],
                 "parent_id": r["parent_id"],
+                "source": r["source"],
                 "local_folder_id": r["local_folder_id"],
                 "host_path": r["host_path"],
             }

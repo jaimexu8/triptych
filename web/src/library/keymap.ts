@@ -15,6 +15,7 @@ export type ActionId =
   | "search"
   | "cheatSheet"
   | "autoAdvance"
+  | "extract"
   | "toggleSidebar"
   | "toggleHotbar"
   | "back"
@@ -47,6 +48,7 @@ export const ACTIONS: readonly ActionSpec[] = [
   { id: "important", label: "Toggle Important", defaults: ["I"] },
   { id: "project", label: "Add to project", defaults: ["P"] },
   { id: "newFolder", label: "New folder", defaults: ["Shift+N"] },
+  { id: "extract", label: "Extract zip archive", defaults: ["E"] },
   { id: "cut", label: "Cut", defaults: ["Mod+X"] },
   { id: "copy", label: "Copy", defaults: ["Mod+C"] },
   { id: "paste", label: "Paste", defaults: ["Mod+V"] },

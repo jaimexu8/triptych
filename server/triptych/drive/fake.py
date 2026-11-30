@@ -129,6 +129,9 @@ class FakeDrive:
             self._live(parent)
             return self._record(DriveFile(f"folder-{next(self._ids)}", name, FOLDER_MIME, (parent,)))
 
+    def upload(self, name: str, data: bytes, parent: str) -> DriveFile:
+        return self.add_file(name, data, parent)
+
     def copy(self, file_id: str, parent: str, name: str) -> DriveFile:
         with self._lock:
             self._call("copy")

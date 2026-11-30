@@ -574,6 +574,12 @@ a {
   bottom: 6px;
 }
 
+.badge.duplicate {
+  right: 6px;
+  top: 6px;
+  color: var(--accent);
+}
+
 .badge.error {
   left: 6px;
   top: 6px;

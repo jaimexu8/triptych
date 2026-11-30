@@ -14,7 +14,7 @@ import {
   type TagGroup,
 } from "./types";
 
-export type Place = "sources" | "folder" | "all" | "recent" | "important" | "settings";
+export type Place = "sources" | "folder" | "all" | "recent" | "important" | "settings" | "duplicates";
 
 export interface Nav {
   view: Place;
@@ -183,6 +183,14 @@ export function Sidebar({
       >
         ★ Important
       </button>
+      <button
+        aria-current={current("duplicates")}
+        onClick={() => {
+          onNavigate({ view: "duplicates", folderId: null, flat: true });
+        }}
+      >
+        Duplicates
+      </button>
 
       {savedViews.length > 0 && (
         <>
@@ -298,6 +306,7 @@ const TITLES: Record<Place, string> = {
   recent: "Recent",
   important: "Important",
   settings: "Settings",
+  duplicates: "Duplicates",
 };
 
 export function TopBar(props: TopBarProps) {
@@ -547,6 +556,8 @@ interface HotbarProps {
   onToggleAutoAdvance: () => void;
   onRename: () => void;
   onMove: () => void;
+  onExtract?: () => void;
+  canExtract?: boolean;
   onTrash: () => void;
   onProject: () => void;
   onUndo: () => void;
@@ -658,6 +669,16 @@ export function Hotbar(props: HotbarProps) {
       >
         Move<kbd>M</kbd>
       </button>
+
+      {props.canExtract && props.onExtract && (
+        <button
+          onClick={props.onExtract}
+          disabled={!props.hasSelection}
+          title="Extract zip archive (E)"
+        >
+          Extract<kbd>E</kbd>
+        </button>
+      )}
 
       <button
         className="danger"

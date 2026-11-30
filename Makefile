@@ -1,4 +1,4 @@
-.PHONY: setup check full lint typecheck test web-build image
+.PHONY: setup check full lint typecheck test web-build e2e image
 
 STAMPS := .stamps
 
@@ -30,9 +30,12 @@ check: lint typecheck test
 web-build: setup
 	cd web && npx vite build
 
+e2e: setup
+	cd web && npx playwright test
+
 image:
 	docker build --target app -t triptych:check .
 
-full: check web-build
+full: check web-build e2e
 	uv run pytest -q -m slow
 	$(MAKE) image

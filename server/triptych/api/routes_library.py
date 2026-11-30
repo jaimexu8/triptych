@@ -170,7 +170,6 @@ def media_info(media_id: int, services: ServicesDep) -> dict[str, object]:
         )
         .fetchall()
     )
-    imp_reason = row["important_reason"] or "none"
 
     return {
         "id": row["id"],
@@ -203,7 +202,7 @@ def media_info(media_id: int, services: ServicesDep) -> dict[str, object]:
         ],
         "important": bool(row["important_effective"]),
         "important_direct": bool(row["important"]),
-        "importance_reason": imp_reason,
+        "importance_reason": row["important_reason"],
         "view": view,
     }
 

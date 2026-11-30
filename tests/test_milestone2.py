@@ -139,3 +139,78 @@ def test_a_folder_cannot_go_inside_itself(api: TestClient, state: AppState) -> N
     assert api.post("/api/actions/copy", json=body).status_code == 400
     assert api.post("/api/actions/move", json=body).status_code == 400
     assert api.post("/api/actions/copy", json={**body, "target_folder_id": trips}).status_code == 400
+
+
+def test_batch_rename_preview_flags_collisions_and_apply_refuses_them(
+    api: TestClient, state: AppState, library: Path
+) -> None:
+    ids = [media_id(state, f"Trips/2023/beach_{n}.jpg") for n in (1, 2, 3)]
+    body = {"media_ids": ids, "pattern": "shot_{n:02}", "start_index": 10, "step": 5}
+    preview = api.post("/api/actions/batch-rename/preview", json=body).json()["previews"]
+    assert [(p["old_name"], p["new_name"], p["valid"]) for p in preview] == [
+        ("beach_1.jpg", "shot_10.jpg", True),
+        ("beach_2.jpg", "shot_15.jpg", True),
+        ("beach_3.jpg", "shot_20.jpg", True),
+    ]
+
+    clash = api.post("/api/actions/batch-rename/preview", json={"media_ids": ids, "pattern": "same"}).json()["previews"]
+    assert [p["valid"] for p in clash] == [True, False, False]
+    assert clash[1]["error"]
+    taken = api.post("/api/actions/batch-rename/preview", json={"media_ids": ids[:1], "pattern": "beach_4"}).json()[
+        "previews"
+    ]
+    assert taken[0]["valid"] is False
+
+    refused = api.post("/api/actions/batch-rename", json={"media_ids": ids, "pattern": "same"})
+    assert refused.status_code == 400
+    assert (library / "Trips/2023/beach_1.jpg").exists()
+
+    applied = api.post("/api/actions/batch-rename", json=body).json()
+    assert applied["renamed_count"] == 3
+    assert (library / "Trips/2023/shot_20.jpg").exists()
+
+
+def test_errors_carry_the_server_reason(api: TestClient, state: AppState) -> None:
+    res = api.post(
+        "/api/actions/rename", json={"media_id": media_id(state, "Trips/2023/beach_1.jpg"), "new_name": "beach_2"}
+    )
+    assert res.status_code == 400
+    assert "already exists" in res.json()["detail"]
+
+
+def test_tag_groups_are_listed(api: TestClient) -> None:
+    people = api.post("/api/tag-groups", json={"name": "People"}).json()["id"]
+    api.post("/api/tag-groups", json={"name": "Family", "parent_id": people, "exclusive": True})
+    api.post("/api/tags", json={"name": "Alice", "group_id": people})
+    groups = api.get("/api/tag-groups").json()["groups"]
+    assert [(g["name"], g["parent_id"], g["exclusive"], g["tag_count"]) for g in groups] == [
+        ("Family", people, True, 0),
+        ("People", None, False, 1),
+    ]
+
+
+def test_creating_a_tag_returns_the_tag(api: TestClient) -> None:
+    created = api.post("/api/tags", json={"name": "Portfolio", "implies_important": True}).json()
+    assert created["name"] == "Portfolio"
+    assert created["path"] == "Portfolio"
+    assert created["implies_important"] is True
+    assert created["media_count"] == 0
+
+
+def test_tag_and_group_names_are_unique_within_their_group(api: TestClient) -> None:
+    assert api.post("/api/tags", json={"name": "Keep"}).status_code == 201
+    assert api.post("/api/tags", json={"name": "keep "}).status_code == 400
+    people = api.post("/api/tag-groups", json={"name": "People"}).json()["id"]
+    assert api.post("/api/tag-groups", json={"name": "People"}).status_code == 400
+    alice = api.post("/api/tags", json={"name": "Alice", "group_id": people}).json()["id"]
+    assert api.post("/api/tags", json={"name": "Alice"}).status_code == 201
+    assert api.patch(f"/api/tags/{alice}", json={"group_id": 0}).status_code == 400
+    assert api.patch(f"/api/tags/{alice}", json={"name": "Keep"}).status_code == 200
+
+
+def test_a_group_cannot_become_its_own_ancestor(api: TestClient) -> None:
+    a = api.post("/api/tag-groups", json={"name": "A"}).json()["id"]
+    b = api.post("/api/tag-groups", json={"name": "B", "parent_id": a}).json()["id"]
+    assert api.patch(f"/api/tag-groups/{a}", json={"parent_id": b}).status_code == 400
+    assert api.patch(f"/api/tag-groups/{a}", json={"parent_id": a}).status_code == 400
+    assert api.patch(f"/api/tag-groups/{b}", json={"parent_id": 0}).status_code == 200

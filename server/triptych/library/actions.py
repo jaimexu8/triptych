@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import functools
 import json
 import logging
 import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal
+from typing import Any, Concatenate, Literal
 
 from triptych.catalog.db import Connection, natural_key, transaction
 from triptych.contained import (
@@ -52,6 +53,15 @@ class SkipEntryError(Exception):
 class _Pending:
     media: set[int] = field(default_factory=set[int])
     all_media: bool = False
+
+
+def _serialized[**P, R](fn: Callable[Concatenate[Services, P], R]) -> Callable[Concatenate[Services, P], R]:
+    @functools.wraps(fn)
+    def run(services: Services, *args: P.args, **kwargs: P.kwargs) -> R:
+        with services.edits:
+            return fn(services, *args, **kwargs)
+
+    return run
 
 
 def generate_batch_id() -> str:
@@ -255,6 +265,7 @@ def _relocate(services: Services, src: State, dst: State) -> None:
     _relocate_store_rows(services, src, dst, subtree=is_folder)
 
 
+@_serialized
 def create_folder(
     services: Services,
     parent_folder_id: int | None,
@@ -309,6 +320,7 @@ def _make_folder(services: Services, state: State) -> int:
     return int(cur.lastrowid)
 
 
+@_serialized
 def rename_item(
     services: Services,
     media_id: int | None,
@@ -370,34 +382,61 @@ def _format_pattern(pattern: str, index: int, name: str, ext: str, mtime: int) -
     return res
 
 
-def preview_batch_rename(conn: Connection, media_ids: list[int], pattern: str) -> list[dict[str, str]]:
+def preview_batch_rename(
+    services: Services, media_ids: list[int], pattern: str, start: int = 1, step: int = 1
+) -> list[dict[str, Any]]:
     if not media_ids:
         return []
+    conn = services.catalog.conn()
     placeholders = ",".join("?" for _ in media_ids)
     rows = conn.execute(
-        f"SELECT id, name, ext, mtime FROM media WHERE id IN ({placeholders}) ORDER BY id",
+        f"SELECT id, name, ext, mtime, local_folder_id, rel_path FROM media WHERE id IN ({placeholders})",
         tuple(media_ids),
     ).fetchall()
-    preview: list[dict[str, str]] = []
-    for idx, r in enumerate(rows, start=1):
-        full_name = r["name"]
-        ext = r["ext"]
-        base_name = full_name[: -(len(ext) + 1)] if full_name.lower().endswith(f".{ext.lower()}") else full_name
-        new_name = _format_pattern(pattern, idx, base_name, ext, r["mtime"])
-        preview.append({"id": str(r["id"]), "current": full_name, "new": new_name})
+    order = {mid: i for i, mid in reversed(list(enumerate(media_ids)))}
+    rows.sort(key=lambda r: order[int(r["id"])])
+    sources = {(r["local_folder_id"], r["rel_path"]) for r in rows}
+    claimed: set[tuple[int, str]] = set()
+    preview: list[dict[str, Any]] = []
+    for idx, r in enumerate(rows):
+        full_name, ext = r["name"], r["ext"]
+        base = full_name[: -(len(ext) + 1)] if full_name.lower().endswith(f".{ext.lower()}") else full_name
+        new_name = _format_pattern(pattern, start + idx * step, base, ext, r["mtime"])
+        target = (r["local_folder_id"], _child_rel(_parent_rel(r["rel_path"]), new_name))
+        error: str | None = None
+        if "/" in new_name or new_name in (".", ".."):
+            error = "Not a valid name"
+        elif target in claimed:
+            error = "Another file in this batch gets the same name"
+        elif target not in sources and exists_contained(_root(services, r["local_folder_id"]), target[1]):
+            error = "A file with this name already exists"
+        elif target in sources and target != (r["local_folder_id"], r["rel_path"]):
+            error = "Another file in this batch has this name now"
+        claimed.add(target)
+        preview.append(
+            {"media_id": r["id"], "old_name": full_name, "new_name": new_name, "valid": error is None, "error": error}
+        )
     return preview
 
 
+@_serialized
 def batch_rename(
     services: Services,
     media_ids: list[int],
     pattern: str,
-    batch_id: str | None = None,
+    start: int = 1,
+    step: int = 1,
 ) -> list[dict[str, Any]]:
-    bid = batch_id or generate_batch_id()
-    conn = services.catalog.conn()
-    previews = preview_batch_rename(conn, media_ids, pattern)
-    return [rename_item(services, int(item["id"]), None, item["new"], batch_id=bid) for item in previews]
+    previews = preview_batch_rename(services, media_ids, pattern, start, step)
+    invalid = next((p for p in previews if not p["valid"]), None)
+    if invalid is not None:
+        raise ValueError(f"{invalid['old_name']}: {invalid['error']}")
+    bid = generate_batch_id()
+    return [
+        rename_item(services, p["media_id"], None, p["new_name"], batch_id=bid)
+        for p in previews
+        if p["new_name"] != p["old_name"]
+    ]
 
 
 def _check_target(conn: Connection, target: sqlite3.Row, folder_ids: list[int]) -> None:
@@ -456,6 +495,7 @@ def _copy_media_row(conn: Connection, src_id: int, dest: _Dest, rel: str) -> int
     return new_id
 
 
+@_serialized
 def copy_items(
     services: Services,
     media_ids: list[int],
@@ -550,6 +590,7 @@ def _copy_folder_rows(conn: Connection, src: sqlite3.Row, dest: _Dest, dst_rel: 
     return folder_ids[dst_rel]
 
 
+@_serialized
 def move_items(
     services: Services,
     media_ids: list[int],
@@ -673,6 +714,7 @@ def _restore_from_trash(services: Services, state: State) -> None:
     )
 
 
+@_serialized
 def trash_items(
     services: Services,
     media_ids: list[int],
@@ -715,6 +757,7 @@ def _tag_sets(conn: Connection, media_ids: list[int]) -> dict[int, list[int]]:
     return sets
 
 
+@_serialized
 def change_tags(services: Services, media_ids: list[int], tag_id: int, mode: TagMode) -> dict[str, Any]:
     conn = services.catalog.conn()
     stores = services.folder_stores
@@ -753,6 +796,7 @@ def _set_tags(conn: Connection, media_id: int, tag_ids: list[int]) -> None:
     conn.executemany("INSERT INTO media_tag (media_id, tag_id) VALUES (?, ?)", [(media_id, t) for t in tag_ids])
 
 
+@_serialized
 def set_importance(
     services: Services,
     kind: Literal["media", "folder"],
@@ -896,14 +940,17 @@ def _run_batch(services: Services, batch_id: str, *, undo: bool) -> dict[str, An
     }
 
 
+@_serialized
 def undo_batch(services: Services, batch_id: str) -> dict[str, Any]:
     return _run_batch(services, batch_id, undo=True)
 
 
+@_serialized
 def redo_batch(services: Services, batch_id: str) -> dict[str, Any]:
     return _run_batch(services, batch_id, undo=False)
 
 
+@_serialized
 def undo_last(services: Services) -> dict[str, Any]:
     last = (
         services.catalog.conn()
@@ -913,6 +960,7 @@ def undo_last(services: Services) -> dict[str, Any]:
     return undo_batch(services, last["batch_id"] if last else "")
 
 
+@_serialized
 def redo_last(services: Services) -> dict[str, Any]:
     first = (
         services.catalog.conn()
@@ -922,6 +970,7 @@ def redo_last(services: Services) -> dict[str, Any]:
     return redo_batch(services, first["batch_id"] if first else "")
 
 
+@_serialized
 def undo_to(services: Services, target_batch_id: str) -> list[dict[str, Any]]:
     conn = services.catalog.conn()
     target = conn.execute("SELECT min(id) FROM action_log WHERE batch_id = ?", (target_batch_id,)).fetchone()

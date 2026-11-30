@@ -176,7 +176,7 @@ def _folder_rows(conn: Connection, q: BrowseQuery, offset: int, limit: int) -> l
     if fw is None or limit <= 0:
         return []
     sql = (
-        "SELECT f.id, f.name, f.rel_path, f.local_folder_id, lf.state AS source_state FROM folder f "
+        "SELECT f.id, f.name, f.rel_path, f.local_folder_id, f.important, lf.state AS source_state FROM folder f "
         f"LEFT JOIN local_folder lf ON lf.id = f.local_folder_id WHERE {fw[0]} "
         f"ORDER BY {folder_order(q.sort, q.desc)} LIMIT ? OFFSET ?"
     )
@@ -214,6 +214,7 @@ def folder_item(row: Row) -> dict[str, object]:
         "id": row["id"],
         "name": row["name"],
         "unavailable": row["source_state"] == "unavailable",
+        "important": bool(row["important"]),
     }
 
 

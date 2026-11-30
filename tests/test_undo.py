@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from collections.abc import Generator
 from pathlib import Path
 
@@ -349,7 +350,7 @@ def test_tagging_through_the_api_is_undoable(api: TestClient, state: AppState, l
     tag = api.post("/api/tags", json={"name": "Keep"}).json()["id"]
     start = snapshot(srv, library)
 
-    tagged = api.post("/api/tags/bulk", json={"media_ids": mids, "toggle_tag_ids": [tag]}).json()
+    tagged = api.post("/api/tags/bulk", json={"media_ids": mids, "tag_id": tag}).json()
     assert tagged["batch_id"]
     assert snapshot(srv, library) != start
 
@@ -435,4 +436,24 @@ def test_trashed_media_survive_the_indexer_and_keep_tags_on_undo(
     srv.indexer.post(PathEvent(lf_id, "created", "Paris/eiffel.png", False))
     srv.indexer.post(PathEvent(lf_id, "created", "Family", True))
     index_all(state)
+    assert snapshot(srv, library) == start
+
+
+def test_concurrent_undos_each_undo_a_different_step(fixture_env: tuple[AppState, Services, Path]) -> None:
+    _, srv, library = fixture_env
+    start = snapshot(srv, library)
+    for name in ("square.png", "broken.jpg", "wide_panorama.jpg"):
+        actions.rename_item(srv, media_id(srv, name), None, f"renamed_{name}")
+
+    barrier = threading.Barrier(3)
+
+    def undo_one() -> None:
+        barrier.wait()
+        actions.undo_last(srv)
+
+    threads = [threading.Thread(target=undo_one) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
     assert snapshot(srv, library) == start

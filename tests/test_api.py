@@ -106,6 +106,9 @@ def test_settings_are_validated_and_persist(client: TestClient, state: AppState)
     assert client.put("/api/settings", json={"auto_lock_minutes": "soon"}).status_code == 400
     assert client.put("/api/settings", json={"nope": 1}).status_code == 400
     assert client.put("/api/settings", json={"auto_lock_minutes": 0}).status_code == 400
+    assert client.put("/api/settings", json={"hotkeys": {"trash": 5}}).status_code == 400
+    assert client.put("/api/settings", json={"recent_move_targets": [1, "x"]}).status_code == 400
+    assert client.put("/api/settings", json={"hotkeys": {"trash": "X"}}).status_code == 200
     assert client.put("/api/settings", json={"auto_lock_minutes": 9, "sort_field": "taken"}).status_code == 200
     state.lock()
     state.unlock(PASSPHRASE)

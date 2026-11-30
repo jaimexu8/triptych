@@ -75,6 +75,7 @@ class Services:
     roots: dict[int, SourceRoot]
     folder_stores: dict[int, FolderStore]
     settings: dict[str, Any] = field(default_factory=dict[str, Any])
+    edits: threading.RLock = field(default_factory=threading.RLock)
 
     def reel_settings(self) -> ReelSettings:
         return ReelSettings(int(self.settings["reel_clip_ms"]), int(self.settings["reel_max_clips"]))

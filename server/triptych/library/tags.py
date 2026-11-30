@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Any, Literal
 
 from triptych.catalog.db import Connection, transaction
 from triptych.library.folder_store import FolderStore
@@ -81,6 +81,28 @@ def get_tag_list(conn: Connection) -> list[dict[str, Any]]:
     return result
 
 
+def get_group_list(conn: Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT g.id, g.parent_id, g.name, g.color, g.exclusive, g.implies_important,
+               (SELECT count(*) FROM tag t WHERE t.group_id = g.id) AS tag_count
+        FROM tag_group g ORDER BY g.position, g.name
+        """
+    ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "parent_id": r["parent_id"],
+            "name": r["name"],
+            "color": r["color"],
+            "exclusive": bool(r["exclusive"]),
+            "implies_important": bool(r["implies_important"]),
+            "tag_count": r["tag_count"],
+        }
+        for r in rows
+    ]
+
+
 def get_tag_tree(conn: Connection) -> list[dict[str, Any]]:
     groups = conn.execute(
         "SELECT id, parent_id, name, color, exclusive, implies_important, position "
@@ -133,6 +155,28 @@ def get_tag_tree(conn: Connection) -> list[dict[str, Any]]:
     return root_groups
 
 
+def _clean_label(name: str) -> str:
+    clean = name.strip()
+    if not clean or "/" in clean:
+        raise ValueError("names can't be empty or contain /")
+    return clean
+
+
+_LABEL_TABLES = {"tag": ("tag", "group_id"), "group": ("tag_group", "parent_id")}
+
+
+def _check_unique(
+    conn: Connection, kind: Literal["tag", "group"], name: str, parent: int | None, own_id: int | None
+) -> None:
+    table, parent_col = _LABEL_TABLES[kind]
+    clash = conn.execute(
+        f"SELECT 1 FROM {table} WHERE {parent_col} IS ? AND lower(name) = lower(?) AND id IS NOT ?",
+        (parent, name, own_id),
+    ).fetchone()
+    if clash is not None:
+        raise ValueError(f'"{name}" already exists here')
+
+
 def create_group(
     conn: Connection,
     name: str,
@@ -142,10 +186,13 @@ def create_group(
     exclusive: bool = False,
     implies_important: bool = False,
 ) -> int:
+    clean = _clean_label(name)
+    parent_id = parent_id if parent_id and parent_id > 0 else None
     with transaction(conn):
+        _check_unique(conn, "group", clean, parent_id, None)
         cur = conn.execute(
             "INSERT INTO tag_group (name, parent_id, color, exclusive, implies_important) VALUES (?, ?, ?, ?, ?)",
-            (name.strip(), parent_id, color, int(exclusive), int(implies_important)),
+            (clean, parent_id, color, int(exclusive), int(implies_important)),
         )
         rowid = cur.lastrowid
         if rowid is None:
@@ -164,12 +211,18 @@ def update_group(
     implies_important: bool | None = None,
 ) -> None:
     with transaction(conn):
-        if name is not None:
-            conn.execute("UPDATE tag_group SET name = ? WHERE id = ?", (name.strip(), group_id))
-        if parent_id is not None:
-            conn.execute(
-                "UPDATE tag_group SET parent_id = ? WHERE id = ?", (parent_id if parent_id > 0 else None, group_id)
-            )
+        row = conn.execute("SELECT name, parent_id FROM tag_group WHERE id = ?", (group_id,)).fetchone()
+        if row is None:
+            raise ValueError("no such group")
+        new_parent = row["parent_id"] if parent_id is None else (parent_id if parent_id > 0 else None)
+        new_name = row["name"] if name is None else _clean_label(name)
+        ancestor = new_parent
+        while ancestor is not None:
+            if ancestor == group_id:
+                raise ValueError("a group can't go inside itself")
+            ancestor = conn.execute("SELECT parent_id FROM tag_group WHERE id = ?", (ancestor,)).fetchone()[0]
+        _check_unique(conn, "group", new_name, new_parent, group_id)
+        conn.execute("UPDATE tag_group SET name = ?, parent_id = ? WHERE id = ?", (new_name, new_parent, group_id))
         if color is not None:
             conn.execute("UPDATE tag_group SET color = ? WHERE id = ?", (color or None, group_id))
         if exclusive is not None:
@@ -201,12 +254,15 @@ def create_tag(
     pinned_slot: int | None = None,
     implies_important: bool = False,
 ) -> int:
+    clean = _clean_label(name)
+    group_id = group_id if group_id and group_id > 0 else None
     with transaction(conn):
+        _check_unique(conn, "tag", clean, group_id, None)
         if pinned_slot is not None:
             conn.execute("UPDATE tag SET pinned_slot = NULL WHERE pinned_slot = ?", (pinned_slot,))
         cur = conn.execute(
             "INSERT INTO tag (name, group_id, color, pinned_slot, implies_important) VALUES (?, ?, ?, ?, ?)",
-            (name.strip(), group_id if group_id and group_id > 0 else None, color, pinned_slot, int(implies_important)),
+            (clean, group_id, color, pinned_slot, int(implies_important)),
         )
         rowid = cur.lastrowid
         if rowid is None:
@@ -228,12 +284,15 @@ def update_tag(
     implies_important: bool | None = None,
 ) -> None:
     with transaction(conn):
+        row = conn.execute("SELECT name, group_id FROM tag WHERE id = ?", (tag_id,)).fetchone()
+        if row is None:
+            raise ValueError("no such tag")
+        new_group = row["group_id"] if group_id is None else (group_id if group_id > 0 else None)
+        new_name = row["name"] if name is None else _clean_label(name)
+        _check_unique(conn, "tag", new_name, new_group, tag_id)
         if pinned_slot is not None:
             conn.execute("UPDATE tag SET pinned_slot = NULL WHERE pinned_slot = ? AND id != ?", (pinned_slot, tag_id))
-        if name is not None:
-            conn.execute("UPDATE tag SET name = ? WHERE id = ?", (name.strip(), tag_id))
-        if group_id is not None:
-            conn.execute("UPDATE tag SET group_id = ? WHERE id = ?", (group_id if group_id > 0 else None, tag_id))
+        conn.execute("UPDATE tag SET name = ?, group_id = ? WHERE id = ?", (new_name, new_group, tag_id))
         if color is not None:
             conn.execute("UPDATE tag SET color = ? WHERE id = ?", (color or None, tag_id))
         if pinned_slot is not None:
@@ -297,7 +356,7 @@ def get_pinned_tags(conn: Connection) -> list[dict[str, Any]]:
                 "name": r["name"],
                 "group_id": r["group_id"],
                 "group_name": r["group_name"],
-                "color": r["color"],
+                "color": effective_tag_color(conn, int(r["id"])),
                 "pinned_slot": r["pinned_slot"],
                 "implies_important": bool(r["implies_important"]),
             },

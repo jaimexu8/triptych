@@ -54,8 +54,7 @@ class PinTagBody(BaseModel):
 
 class BulkTagBody(BaseModel):
     media_ids: list[int]
-    tag_id: int | None = None
-    toggle_tag_ids: list[int] | None = None
+    tag_id: int
     action: Literal["assign", "remove", "toggle"] = "toggle"
 
 
@@ -80,29 +79,36 @@ def tag_tree(services: ServicesDep) -> dict[str, Any]:
 
 
 @router.post("/tags", status_code=201)
-def create_tag(body: CreateTagBody, services: ServicesDep) -> dict[str, int]:
-    tag_id = tags.create_tag(
-        services.catalog.conn(),
-        body.name,
-        group_id=body.group_id,
-        color=body.color,
-        pinned_slot=body.pinned_slot,
-        implies_important=body.implies_important,
-    )
-    return {"id": tag_id}
+def create_tag(body: CreateTagBody, services: ServicesDep) -> dict[str, Any]:
+    conn = services.catalog.conn()
+    try:
+        tag_id = tags.create_tag(
+            conn,
+            body.name,
+            group_id=body.group_id,
+            color=body.color,
+            pinned_slot=body.pinned_slot,
+            implies_important=body.implies_important,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return next(t for t in tags.get_tag_list(conn) if t["id"] == tag_id)
 
 
 @router.patch("/tags/{tag_id}")
 def update_tag(tag_id: int, body: UpdateTagBody, services: ServicesDep) -> dict[str, str]:
-    tags.update_tag(
-        services.catalog.conn(),
-        tag_id,
-        name=body.name,
-        group_id=body.group_id,
-        color=body.color,
-        pinned_slot=body.pinned_slot,
-        implies_important=body.implies_important,
-    )
+    try:
+        tags.update_tag(
+            services.catalog.conn(),
+            tag_id,
+            name=body.name,
+            group_id=body.group_id,
+            color=body.color,
+            pinned_slot=body.pinned_slot,
+            implies_important=body.implies_important,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"status": "ok"}
 
 
@@ -120,30 +126,41 @@ def merge_tag(tag_id: int, body: MergeTagBody, services: ServicesDep) -> dict[st
     return {"affected": affected}
 
 
+@router.get("/tag-groups")
+def list_tag_groups(services: ServicesDep) -> dict[str, Any]:
+    return {"groups": tags.get_group_list(services.catalog.conn())}
+
+
 @router.post("/tag-groups", status_code=201)
 def create_tag_group(body: CreateTagGroupBody, services: ServicesDep) -> dict[str, int]:
-    gid = tags.create_group(
-        services.catalog.conn(),
-        body.name,
-        parent_id=body.parent_id,
-        color=body.color,
-        exclusive=body.exclusive,
-        implies_important=body.implies_important,
-    )
+    try:
+        gid = tags.create_group(
+            services.catalog.conn(),
+            body.name,
+            parent_id=body.parent_id,
+            color=body.color,
+            exclusive=body.exclusive,
+            implies_important=body.implies_important,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"id": gid}
 
 
 @router.patch("/tag-groups/{group_id}")
 def update_tag_group(group_id: int, body: UpdateTagGroupBody, services: ServicesDep) -> dict[str, str]:
-    tags.update_group(
-        services.catalog.conn(),
-        group_id,
-        name=body.name,
-        parent_id=body.parent_id,
-        color=body.color,
-        exclusive=body.exclusive,
-        implies_important=body.implies_important,
-    )
+    try:
+        tags.update_group(
+            services.catalog.conn(),
+            group_id,
+            name=body.name,
+            parent_id=body.parent_id,
+            color=body.color,
+            exclusive=body.exclusive,
+            implies_important=body.implies_important,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"status": "ok"}
 
 
@@ -185,14 +202,10 @@ def tag_state(body: TagStateBody, services: ServicesDep) -> dict[str, list[int]]
 
 @router.post("/tags/bulk")
 def bulk_tag(body: BulkTagBody, services: ServicesDep) -> dict[str, Any]:
-    tag_id = body.tag_id or (body.toggle_tag_ids[0] if body.toggle_tag_ids else None)
-    if tag_id is None:
-        raise HTTPException(status_code=400, detail="tag_id is required")
-    res = actions.change_tags(services, body.media_ids, tag_id, body.action)
+    res = actions.change_tags(services, body.media_ids, body.tag_id, body.action)
     return {"action": "assigned" if res["assigned"] else "removed", "batch_id": res["batch_id"]}
 
 
-@router.post("/media/important")
 @router.post("/media/important/bulk")
 def set_media_important(body: ImportanceBody, services: ServicesDep) -> dict[str, str | None]:
     return {

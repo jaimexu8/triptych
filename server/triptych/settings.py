@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from triptych.catalog.db import Connection, transaction
 from triptych.library.browse import SORT_FIELDS
@@ -19,6 +19,7 @@ class Spec:
     low: float | None = None
     high: float | None = None
     choices: tuple[str, ...] | None = None
+    item: type | None = None
 
 
 SPECS: dict[str, Spec] = {
@@ -37,10 +38,19 @@ SPECS: dict[str, Spec] = {
     "focus_info_visible": Spec(True, bool),
     "video_loop": Spec(True, bool),
     "video_muted": Spec(False, bool),
+    "auto_advance": Spec(True, bool),
     "auto_advance_trash": Spec(True, bool),
     "auto_advance_move": Spec(True, bool),
     "auto_advance_tag": Spec(False, bool),
+    "hotkeys": Spec({}, dict, item=str),
+    "recent_move_targets": Spec([], list, item=int),
 }
+
+
+def _entries(value: object) -> list[object]:
+    if isinstance(value, dict):
+        return list(cast(dict[object, object], value).values())
+    return list(cast(list[object], value))
 
 
 def validate(key: str, value: Any) -> Any:
@@ -51,6 +61,8 @@ def validate(key: str, value: Any) -> Any:
         raise InvalidSettingError(f"{key} must be {spec.kind.__name__}")
     if (spec.low is not None and value < spec.low) or (spec.high is not None and value > spec.high):
         raise InvalidSettingError(f"{key} is out of range")
+    if spec.item is not None and not all(isinstance(i, spec.item) and not isinstance(i, bool) for i in _entries(value)):
+        raise InvalidSettingError(f"{key} entries must be {spec.item.__name__}")
     if spec.choices is not None and value not in spec.choices:
         raise InvalidSettingError(f"{key} must be one of {', '.join(spec.choices)}")
     return value

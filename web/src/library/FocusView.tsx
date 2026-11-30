@@ -232,10 +232,7 @@ function InfoPanel({
     }
   };
 
-  let impReasonText = "";
-  if (info.importance_reason === "direct") impReasonText = "Marked directly";
-  else if (info.importance_reason === "folder") impReasonText = "Important via folder";
-  else if (info.importance_reason === "tag") impReasonText = "Important via tag";
+  const impReasonText = info.importance_reason ?? "";
 
   return (
     <aside className="focus-info" aria-label="File info">

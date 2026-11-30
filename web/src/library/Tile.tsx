@@ -2,13 +2,14 @@ import { memo, useEffect, useRef, useState } from "react";
 import { getJson } from "../api";
 import { FolderPopover } from "./FolderPopover";
 import { formatDuration } from "./format";
+import { type ItemHandlers, useItemEvents } from "./itemEvents";
 import { BROWSER_VIDEO, fileUrl, thumbUrl } from "./media";
 import type { Item, MediaItem, ReelInfo } from "./types";
 
 export const HOVER_DELAY_MS = 400;
 const REEL_POLL_MS = 700;
 
-interface TileProps {
+interface TileProps extends ItemHandlers {
   item: Item | undefined;
   index: number;
   left: number;
@@ -19,8 +20,6 @@ interface TileProps {
   selected: boolean;
   focused: boolean;
   hoverPreviews: boolean;
-  onClick: (index: number, item: Item, event: React.MouseEvent) => void;
-  onOpen: (index: number) => void;
 }
 
 function TileImpl(props: TileProps) {
@@ -29,6 +28,7 @@ function TileImpl(props: TileProps) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const timer = useRef<number | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const { over, events } = useItemEvents(index, item, props);
 
   useEffect(
     () => () => {
@@ -45,7 +45,7 @@ function TileImpl(props: TileProps) {
       </div>
     );
   }
-  const classes = ["tile", selected ? "selected" : "", focused ? "focused" : ""].join(" ");
+  const classes = ["tile", selected ? "selected" : "", focused ? "focused" : "", over ? "drop-over" : ""].join(" ");
   return (
     <div
       ref={ref}
@@ -55,14 +55,9 @@ function TileImpl(props: TileProps) {
       aria-selected={selected}
       data-index={index}
       onPointerDown={(e) => {
-        if (e.target !== e.currentTarget) e.stopPropagation();
+        e.stopPropagation();
       }}
-      onClick={(e) => {
-        props.onClick(index, item, e);
-      }}
-      onDoubleClick={() => {
-        props.onOpen(index);
-      }}
+      {...events}
       onPointerMove={() => {
         if (!hoverPreviews || hovering || timer.current !== null) return;
         timer.current = window.setTimeout(() => {

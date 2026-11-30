@@ -1,7 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getJson, send } from "../api";
 import { formatDate } from "./format";
-import type { ActionBatch, FolderEntry } from "./types";
+import { ACTIONS, bindingsFor, displayBinding } from "./keymap";
+import type { ActionBatch, FolderEntry, Targets } from "./types";
+
+export const MAC = navigator.userAgent.includes("Mac");
+
+function targetCount(t: Targets): number {
+  return t.media_ids.length + t.folder_ids.length;
+}
+
+function plural(n: number, noun: string): string {
+  return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
+}
 
 export function SingleRenameModal({
   name,
@@ -15,6 +26,13 @@ export function SingleRenameModal({
   const [val, setVal] = useState(name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+
+  useLayoutEffect(() => {
+    const dot = name.lastIndexOf(".");
+    input.current?.focus();
+    input.current?.setSelectionRange(0, dot > 0 ? dot : name.length);
+  }, [name]);
 
   const submit = async (e: React.SyntheticEvent) => {
     e.preventDefault();
@@ -44,8 +62,8 @@ export function SingleRenameModal({
             <label style={{ display: "grid", gap: 6 }}>
               <span>New name</span>
               <input
+                ref={input}
                 type="text"
-                autoFocus
                 value={val}
                 onChange={(e) => { setVal(e.target.value); }}
                 disabled={busy}
@@ -228,14 +246,16 @@ export function BatchRenameModal({
 }
 
 export function MoveModal({
-  items,
+  targets,
+  recent,
   onClose,
-  onMoved,
+  onDone,
   onNewFolder,
 }: {
-  items: { id: number; kind: "media" | "folder" }[];
+  targets: Targets;
+  recent: readonly number[];
   onClose: () => void;
-  onMoved: (desc: string, batchId: string) => void;
+  onDone: (desc: string, batchId: string, folderId: number, copied: boolean) => void;
   onNewFolder: () => void;
 }) {
   const [folders, setFolders] = useState<FolderEntry[]>([]);
@@ -254,22 +274,26 @@ export function MoveModal({
     };
   }, []);
 
-  const filtered = folders.filter(
-    (f) =>
-      f.name.toLowerCase().includes(filter.toLowerCase()) ||
-      f.rel_path.toLowerCase().includes(filter.toLowerCase()),
-  );
+  const needle = filter.toLowerCase();
+  const matches = folders.filter((f) => f.name.toLowerCase().includes(needle) || f.rel_path.toLowerCase().includes(needle));
+  const recentFolders = filter
+    ? []
+    : recent.map((id) => folders.find((f) => f.id === id)).filter((f): f is FolderEntry => f !== undefined);
+  const rest = matches.filter((f) => !recentFolders.includes(f));
 
-  const move = async () => {
+  const place = async (copy: boolean) => {
     if (selectedId === null) return;
     setBusy(true);
     setError(null);
     try {
-      const res = await send<{ batch_id: string; moved_count: number }>("POST", "/api/actions/move", {
-        items,
-        dest_folder_id: selectedId,
-      });
-      onMoved(`Moved ${String(res.moved_count)} items`, res.batch_id);
+      const body = { ...targets, target_folder_id: selectedId };
+      if (copy) {
+        const res = await send<{ batch_id: string; copied_count: number }>("POST", "/api/actions/copy", body);
+        onDone(`Copied ${plural(res.copied_count, "item")}`, res.batch_id, selectedId, true);
+      } else {
+        const res = await send<{ batch_id: string; moved_count: number }>("POST", "/api/actions/move", body);
+        onDone(`Moved ${plural(res.moved_count, "item")}`, res.batch_id, selectedId, false);
+      }
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Move failed");
@@ -277,11 +301,35 @@ export function MoveModal({
     }
   };
 
+  const row = (f: FolderEntry) => {
+    const active = f.id === selectedId;
+    return (
+      <button
+        key={f.id}
+        type="button"
+        role="option"
+        aria-selected={active}
+        onClick={() => { setSelectedId(f.id); }}
+        onDoubleClick={() => { setSelectedId(f.id); void place(false); }}
+        style={{
+          textAlign: "left",
+          background: active ? "var(--hl-fill)" : "transparent",
+          borderColor: active ? "var(--hl)" : "transparent",
+          color: active ? "var(--hl)" : "var(--text)",
+          padding: "6px 8px",
+        }}
+      >
+        <div style={{ fontWeight: 500 }}>{f.name}</div>
+        <div style={{ fontSize: 11, color: "var(--muted)" }}>{f.rel_path || "/"}</div>
+      </button>
+    );
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-dialog" onClick={(e) => { e.stopPropagation(); }}>
+      <div className="modal-dialog" role="dialog" aria-label="Move" onClick={(e) => { e.stopPropagation(); }}>
         <div className="modal-head">
-          <h2>Move ({items.length} items)</h2>
+          <h2>Move {plural(targetCount(targets), "item")}</h2>
           <button type="button" className="ghost" onClick={onClose}>
             ✕
           </button>
@@ -306,28 +354,14 @@ export function MoveModal({
               + New folder
             </button>
           </div>
-          <div style={{ maxHeight: 260, overflowY: "auto", display: "flex", flexDirection: "column", gap: 2 }}>
-            {filtered.map((f) => {
-              const active = f.id === selectedId;
-              return (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => { setSelectedId(f.id); }}
-                  style={{
-                    textAlign: "left",
-                    background: active ? "var(--hl-fill)" : "transparent",
-                    borderColor: active ? "var(--hl)" : "transparent",
-                    color: active ? "var(--hl)" : "var(--text)",
-                    padding: "6px 8px",
-                  }}
-                >
-                  <div style={{ fontWeight: 500 }}>{f.name}</div>
-                  <div style={{ fontSize: 11, color: "var(--muted)" }}>{f.rel_path || "/"}</div>
-                </button>
-              );
-            })}
-            {filtered.length === 0 && <p className="muted" style={{ padding: 12, textAlign: "center" }}>No folders found</p>}
+          <div role="listbox" style={{ maxHeight: 260, overflowY: "auto", display: "flex", flexDirection: "column", gap: 2 }}>
+            {recentFolders.length > 0 && <div className="muted" style={{ fontSize: 11, padding: "4px 8px" }}>Recent</div>}
+            {recentFolders.map(row)}
+            {recentFolders.length > 0 && rest.length > 0 && (
+              <div className="muted" style={{ fontSize: 11, padding: "4px 8px" }}>All folders</div>
+            )}
+            {rest.map(row)}
+            {matches.length === 0 && <p className="muted" style={{ padding: 12, textAlign: "center" }}>No folders found</p>}
           </div>
           {error && <p className="danger" style={{ margin: 0 }}>{error}</p>}
         </div>
@@ -335,14 +369,10 @@ export function MoveModal({
           <button type="button" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button
-            type="button"
-            className="primary"
-            onClick={() => {
-              void move();
-            }}
-            disabled={busy || selectedId === null}
-          >
+          <button type="button" onClick={() => void place(true)} disabled={busy || selectedId === null}>
+            Copy here
+          </button>
+          <button type="button" className="primary" onClick={() => void place(false)} disabled={busy || selectedId === null}>
             Move here
           </button>
         </div>
@@ -370,15 +400,11 @@ export function NewFolderModal({
     setBusy(true);
     setError(null);
     try {
-      const res = await send<{ batch_id: string; folder_id: number; folder_name: string }>(
-        "POST",
-        "/api/actions/folders/create",
-        {
-          parent_folder_id: currentFolderId,
-          name: name.trim(),
-        },
-      );
-      onCreated(`Created folder "${res.folder_name}"`, res.batch_id);
+      const res = await send<{ batch_id: string; folder_id: number; name: string }>("POST", "/api/actions/new-folder", {
+        parent_folder_id: currentFolderId,
+        name: name.trim(),
+      });
+      onCreated(`Created folder "${res.name}"`, res.batch_id);
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to create folder");
@@ -491,7 +517,7 @@ export function HistoryModal({
                       }}
                     >
                       <td style={{ padding: "6px 8px", color: "var(--muted)", whiteSpace: "nowrap" }}>
-                        {formatDate(b.timestamp)}
+                        {formatDate(b.at)}
                       </td>
                       <td style={{ padding: "6px 8px" }}>{b.description}</td>
                       <td style={{ padding: "6px 8px", color: "var(--text-2)" }}>{b.item_count}</td>
@@ -523,6 +549,113 @@ export function HistoryModal({
           <button type="button" onClick={onClose}>
             Close
           </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ConfirmModal({
+  title,
+  message,
+  confirmLabel,
+  danger = false,
+  onConfirm,
+  onClose,
+  extra,
+}: {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  danger?: boolean;
+  onConfirm: () => void;
+  onClose: () => void;
+  extra?: { label: string; onClick: () => void };
+}) {
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-dialog" role="alertdialog" aria-label={title} onClick={(e) => { e.stopPropagation(); }}>
+        <div className="modal-head">
+          <h2>{title}</h2>
+        </div>
+        <div className="modal-body">
+          <p style={{ margin: 0 }}>{message}</p>
+        </div>
+        <div className="modal-foot">
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          {extra && (
+            <button
+              type="button"
+              onClick={() => {
+                extra.onClick();
+                onClose();
+              }}
+            >
+              {extra.label}
+            </button>
+          )}
+          <button
+            type="button"
+            autoFocus
+            className={danger ? "primary danger" : "primary"}
+            onClick={() => {
+              onConfirm();
+              onClose();
+            }}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const FIXED_KEYS: [string, string][] = [
+  ["← → ↑ ↓", "Move selection; in focus view, previous / next and in / out of folders"],
+  ["Shift + arrows", "Extend the selection"],
+  ["Enter / Esc", "Open focus view / back to the grid, clear selection"],
+  ["Space", "Play / pause video"],
+];
+
+export function CheatSheetModal({ overrides, onClose }: { overrides: Readonly<Record<string, string>>; onClose: () => void }) {
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-dialog wide" role="dialog" aria-label="Hotkeys" onClick={(e) => { e.stopPropagation(); }}>
+        <div className="modal-head">
+          <h2>Hotkeys</h2>
+          <button type="button" className="ghost" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+        <div className="modal-body" style={{ maxHeight: 460, overflowY: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+            <tbody>
+              {ACTIONS.map((a) => (
+                <tr key={a.id} style={{ borderBottom: "1px solid var(--border)" }}>
+                  <td style={{ padding: "4px 8px" }}>{a.label}</td>
+                  <td style={{ padding: "4px 8px", textAlign: "right" }}>
+                    {bindingsFor(a.id, overrides).map((b) => (
+                      <kbd key={b} style={{ marginLeft: 4 }}>
+                        {displayBinding(b, MAC)}
+                      </kbd>
+                    ))}
+                  </td>
+                </tr>
+              ))}
+              {FIXED_KEYS.map(([keys, label]) => (
+                <tr key={keys} style={{ borderBottom: "1px solid var(--border)" }}>
+                  <td style={{ padding: "4px 8px" }}>{label}</td>
+                  <td style={{ padding: "4px 8px", textAlign: "right" }}>
+                    <kbd>{keys}</kbd>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="muted" style={{ fontSize: 12 }}>Change hotkeys in Settings › Hotkeys.</p>
         </div>
       </div>
     </div>

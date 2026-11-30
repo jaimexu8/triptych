@@ -37,8 +37,9 @@ export function TagPicker({
     };
   }, [onClose]);
 
-  const filteredTags = tags.filter((t) => t.name.toLowerCase().includes(query.toLowerCase()));
-  const exactMatch = tags.some((t) => t.name.toLowerCase() === query.trim().toLowerCase());
+  const needle = query.trim().toLowerCase();
+  const filteredTags = tags.filter((t) => t.path.toLowerCase().includes(needle));
+  const exactMatch = tags.some((t) => t.name.toLowerCase() === needle || t.path.toLowerCase() === needle);
 
   const handleCreate = async () => {
     const name = query.trim();

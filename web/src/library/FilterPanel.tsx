@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { send } from "../api";
 import type { Tag, TagGroup } from "./types";
 
 interface Props {
+  inputRef: RefObject<HTMLInputElement | null>;
   search: string;
   onSearch: (next: string) => void;
   tags: Tag[];
@@ -10,7 +11,7 @@ interface Props {
   onSavedViewCreated?: () => void;
 }
 
-export function FilterPanel({ search, onSearch, tags, tagGroups, onSavedViewCreated }: Props) {
+export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSavedViewCreated }: Props) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(search);
   const [prevSearch, setPrevSearch] = useState(search);
@@ -108,6 +109,7 @@ export function FilterPanel({ search, onSearch, tags, tagGroups, onSavedViewCrea
     <div className="search-container" ref={panelRef}>
       <span className="search-icon">🔍</span>
       <input
+        ref={inputRef}
         type="text"
         className="search-input"
         placeholder="Search or filter (e.g. tag:portrait size:>10MB)…"

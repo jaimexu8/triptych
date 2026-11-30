@@ -420,8 +420,14 @@ a {
   padding: 24px;
 }
 
-.hotbar {
+.hotbar-dock {
   grid-column: 1 / 3;
+  position: relative;
+  min-width: 0;
+}
+
+.hotbar {
+  overflow-x: auto;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1195,3 +1201,91 @@ a {
   color: var(--hl);
 }
 
+
+/* Drag and drop, context menu */
+.drop-over,
+.tile.drop-over .tile-frame {
+  outline: 2px dashed var(--hl);
+  outline-offset: -2px;
+  background: var(--hl-fill);
+}
+
+.context-menu {
+  z-index: 70;
+}
+
+.menu-panel button:disabled {
+  color: var(--muted);
+}
+
+/* Tag editor */
+.tag-tree {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.tag-group {
+  border-left: 2px solid var(--border);
+  padding: 4px 0 4px 10px;
+}
+
+.tag-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.tag-group-head .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  margin-right: 6px;
+}
+
+.tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.tag-editor {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--hl);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.tag-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+
+label.inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+table.hotkeys {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+
+table.hotkeys td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}

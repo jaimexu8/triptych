@@ -1,15 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getJson, send } from "../api";
 import { SettingsPage } from "../settings/SettingsPage";
 import { Hotbar, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
-import { BatchRenameModal, HistoryModal, MoveModal, NewFolderModal, SingleRenameModal } from "./FileModals";
+import {
+  BatchRenameModal,
+  CheatSheetModal,
+  ConfirmModal,
+  HistoryModal,
+  MoveModal,
+  NewFolderModal,
+  SingleRenameModal,
+} from "./FileModals";
 import { FocusView } from "./FocusView";
 import { Grid, type GridLayout, type RubberBand } from "./Grid";
+import { bindingOf, resolveKeymap, type ActionId } from "./keymap";
 import { ListView } from "./ListView";
 import { PagedList } from "./pagedList";
 import {
   count,
   EMPTY,
+  isSelected,
   rangeBounds,
   selectAll,
   selectOnly,
@@ -21,8 +31,8 @@ import {
   type Direction,
 } from "./selection";
 import { TagPicker } from "./TagPicker";
-import { type UndoResult, undoMessage } from "./undo";
 import { ToastContainer, type ToastInfo } from "./Toast";
+import { type UndoResult, undoMessage } from "./undo";
 import type {
   ActionBatch,
   BrowseParams,
@@ -34,11 +44,17 @@ import type {
   Status,
   Tag,
   TagGroup,
+  Targets,
   View,
 } from "./types";
 
 const STATUS_POLL_MS = 2000;
+const TOAST_MS = 6000;
+const CONFIRM_TRASH_AT = 10;
+const RECENT_TARGETS = 5;
 const HOME: Nav = { view: "sources", folderId: null, flat: false };
+export const DRAG_TYPE = "application/x-triptych-items";
+const NO_TARGETS: Targets = { media_ids: [], folder_ids: [] };
 
 interface Remembered {
   nav: Nav;
@@ -46,10 +62,39 @@ interface Remembered {
   focusOpen: boolean;
 }
 
+interface Confirm {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  danger?: boolean;
+  onConfirm: () => void;
+}
+
 let remembered: Remembered | null = null;
 
 function isTyping(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+}
+
+function plural(n: number, noun: string): string {
+  return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+function targetsOfKeys(keys: Iterable<string>): Targets {
+  const targets: Targets = { media_ids: [], folder_ids: [] };
+  for (const key of keys) {
+    const [prefix, raw] = key.split(":");
+    if (raw) (prefix === "f" ? targets.folder_ids : targets.media_ids).push(Number(raw));
+  }
+  return targets;
+}
+
+function size(t: Targets): number {
+  return t.media_ids.length + t.folder_ids.length;
+}
+
+function errorText(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback;
 }
 
 const ARROWS: Record<string, Direction> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
@@ -70,7 +115,6 @@ export function Home({ onLock }: { onLock: () => void }) {
   const [summary, setSummary] = useState({ count: 0, bytes: 0 });
   const [settingsAnchor, setSettingsAnchor] = useState<string | null>(null);
 
-  // Milestone 2 State
   const [tags, setTags] = useState<Tag[]>([]);
   const [tagGroups, setTagGroups] = useState<TagGroup[]>([]);
   const [pinnedTags, setPinnedTags] = useState<PinnedTag[]>([]);
@@ -81,42 +125,44 @@ export function Home({ onLock }: { onLock: () => void }) {
   const [toasts, setToasts] = useState<ToastInfo[]>([]);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
+  const [clipboard, setClipboard] = useState<{ mode: "cut" | "copy"; targets: Targets } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
-  // Modals state
   const [singleRename, setSingleRename] = useState<{ id: number; name: string; kind: "media" | "folder" } | null>(null);
   const [batchRename, setBatchRename] = useState<number[] | null>(null);
-  const [moveItems, setMoveItems] = useState<{ id: number; kind: "media" | "folder" }[] | null>(null);
+  const [moveTargets, setMoveTargets] = useState<Targets | null>(null);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [cheatOpen, setCheatOpen] = useState(false);
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
 
   const layout = useRef<GridLayout>({ columns: 1, tileWidth: 1, rowHeight: 1 });
   const rubberBase = useRef<Selection | null>(null);
   const video = useRef<HTMLVideoElement | null>(null);
+  const searchInput = useRef<HTMLInputElement | null>(null);
+  const dragged = useRef<Promise<Targets> | null>(null);
   const generation = useRef(-1);
 
   const loadTagsAndViews = useCallback(() => {
-    Promise.all([
-      getJson<{ tags: Tag[] }>("/api/tags"),
-      getJson<{ groups: TagGroup[] }>("/api/tag-groups"),
-      getJson<{ pinned: PinnedTag[] }>("/api/tags/pinned"),
-      getJson<{ views: SavedView[] }>("/api/saved-views"),
-    ])
-      .then(([t, g, p, v]) => {
-        setTags(t.tags);
-        setTagGroups(g.groups);
-        setPinnedTags(p.pinned);
-        setSavedViews(v.views);
-      })
-      .catch(() => undefined);
+    void getJson<{ tags: Tag[] }>("/api/tags").then((r) => {
+      setTags(r.tags);
+    });
+    void getJson<{ groups: TagGroup[] }>("/api/tag-groups").then((r) => {
+      setTagGroups(r.groups);
+    });
+    void getJson<{ pinned: PinnedTag[] }>("/api/tags/pinned").then((r) => {
+      setPinnedTags(r.pinned);
+    });
+    void getJson<{ views: SavedView[] }>("/api/saved-views").then((r) => {
+      setSavedViews(r.views);
+    });
   }, []);
 
   const checkHistory = useCallback(() => {
-    getJson<{ batches: ActionBatch[] }>("/api/actions/history?limit=10")
-      .then((res) => {
-        setCanUndo(res.batches.some((b) => !b.undone));
-        setCanRedo(res.batches.some((b) => b.undone));
-      })
-      .catch(() => undefined);
+    void getJson<{ batches: ActionBatch[] }>("/api/actions/history").then((res) => {
+      setCanUndo(res.batches.some((b) => !b.undone));
+      setCanRedo(res.batches.some((b) => b.undone));
+    });
   }, []);
 
   useEffect(() => {
@@ -204,54 +250,86 @@ export function Home({ onLock }: { onLock: () => void }) {
 
   const hasSelection = activeSelection.all || activeSelection.keys.size > 0 || activeFocus !== null;
 
-  // Add toast
-  const addToast = useCallback((message: string, undoBatchId?: string) => {
-    const id = `${String(Date.now())}-${String(Math.random())}`;
-    const onUndo = undoBatchId
-      ? () => {
-          void send("POST", "/api/actions/undo", { batch_id: undoBatchId }).then(() => {
-            list.refresh();
-            checkHistory();
-          });
-        }
-      : undefined;
-    setToasts((prev) => [...prev, { id, message, undoBatchId, onUndo }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 6000);
+  const refreshAfterAction = useCallback(() => {
+    list.refresh();
+    checkHistory();
   }, [list, checkHistory]);
+
+  const addToast = useCallback(
+    (message: string, undoBatchId?: string | null) => {
+      const id = `${String(Date.now())}-${String(Math.random())}`;
+      const onUndo = undoBatchId
+        ? () => {
+            void send<UndoResult>("POST", "/api/actions/undo", { batch_id: undoBatchId }).then((res) => {
+              setToasts((prev) => [
+                ...prev.filter((t) => t.id !== id),
+                { id: `${id}-undone`, message: undoMessage("Undone", "Already undone", res) },
+              ]);
+              refreshAfterAction();
+            });
+          }
+        : undefined;
+      setToasts((prev) => [...prev, { id, message, undoBatchId: undoBatchId ?? undefined, onUndo }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id && t.id !== `${id}-undone`));
+      }, TOAST_MS);
+    },
+    [refreshAfterAction],
+  );
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Update selection tags
-  useEffect(() => {
-    let cancelled = false;
-    if (activeFocus !== null && activeSelection.keys.size <= 1) {
-      const it = list.item(activeFocus);
-      if (it?.kind === "media") {
-        getJson<{ tag_ids: number[] }>(`/api/media/${String(it.id)}/tags`)
-          .then((res) => {
-            if (!cancelled) {
-              setActiveTagIds(new Set(res.tag_ids));
-              setSomeTagIds(new Set());
-            }
-          })
-          .catch(() => undefined);
-        return;
+  const resolveSelection = useCallback(
+    async (sel: Selection): Promise<Targets> => {
+      if (sel.all) {
+        return send<Targets>("POST", "/api/selection/resolve", { view: query, all: true, keys: [...sel.keys] });
       }
+      if (sel.keys.size > 0) return targetsOfKeys(sel.keys);
+      return NO_TARGETS;
+    },
+    [query],
+  );
+
+  const resolveTargets = useCallback(async (): Promise<Targets> => {
+    const fromSelection = await resolveSelection(activeSelection);
+    if (size(fromSelection) > 0 || activeSelection.all) return fromSelection;
+    if (activeFocus !== null) {
+      const it = list.item(activeFocus);
+      if (it) return targetsOfKeys([it.key]);
     }
-    queueMicrotask(() => {
-      if (!cancelled) {
+    return NO_TARGETS;
+  }, [resolveSelection, activeSelection, activeFocus, list]);
+
+  useEffect(() => {
+    if (!hasSelection) {
+      queueMicrotask(() => {
         setActiveTagIds(new Set());
         setSomeTagIds(new Set());
-      }
-    });
+      });
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void resolveTargets()
+        .then((t) =>
+          t.media_ids.length > 0
+            ? send<{ all: number[]; some: number[] }>("POST", "/api/tags/state", { media_ids: t.media_ids })
+            : { all: [], some: [] },
+        )
+        .then((state) => {
+          if (cancelled) return;
+          setActiveTagIds(new Set(state.all));
+          setSomeTagIds(new Set(state.some));
+        })
+        .catch(() => undefined);
+    }, 120);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [activeFocus, activeSelection, list, version]);
+  }, [hasSelection, resolveTargets, version]);
 
   useEffect(() => {
     if (!hasSelection) return;
@@ -282,6 +360,7 @@ export function Home({ onLock }: { onLock: () => void }) {
       setFocusIndex(null);
       setFocusOpen(keepFocusOpen);
       setPendingKey(focusKey);
+      setMenu(null);
       if (next.view !== "settings") setSettingsAnchor(null);
     },
     [nav],
@@ -329,6 +408,7 @@ export function Home({ onLock }: { onLock: () => void }) {
     (index: number, item: Item, event: React.MouseEvent) => {
       const additive = event.metaKey || event.ctrlKey;
       setFocusIndex(index);
+      setMenu(null);
       if (event.shiftKey && activeSelection.anchor !== null) {
         const [a, b] = rangeBounds(activeSelection.anchor, index);
         void list.keys(a, b).then((keys) => {
@@ -341,6 +421,18 @@ export function Home({ onLock }: { onLock: () => void }) {
       }
     },
     [list, activeSelection.anchor],
+  );
+
+  const onItemMenu = useCallback(
+    (index: number, item: Item, event: React.MouseEvent) => {
+      event.preventDefault();
+      if (!isSelected(activeSelection, item.key)) {
+        setFocusIndex(index);
+        setSelection(selectOnly(item.key, index));
+      }
+      setMenu({ x: event.clientX, y: event.clientY });
+    },
+    [activeSelection],
   );
 
   const onRubberBand = useCallback((band: RubberBand) => {
@@ -418,242 +510,374 @@ export function Home({ onLock }: { onLock: () => void }) {
     [nav, activeFocus, list, navigate, parentNav, jumpFolder],
   );
 
-  // Helper to extract selected items
-  const getSelectedItems = useCallback((): { id: number; kind: "media" | "folder" }[] => {
-    if (activeSelection.keys.size > 0) {
-      const result: { id: number; kind: "media" | "folder" }[] = [];
-      for (const k of activeSelection.keys) {
-        const [prefix, rawId] = k.split(":");
-        if (rawId) {
-          result.push({
-            id: Number(rawId),
-            kind: prefix === "f" ? "folder" : "media",
-          });
-        }
-      }
-      return result;
-    }
-    if (activeFocus !== null) {
-      const it = list.item(activeFocus);
-      if (it) return [{ id: it.id, kind: it.kind }];
-    }
-    return [];
-  }, [activeSelection, activeFocus, list]);
-
-  const advanceSelection = useCallback(() => {
-    if (activeFocus === null) return;
-    const next = step(activeFocus, "right", 1, list.total);
-    if (next !== null) {
-      setFocusIndex(next);
-      const it = list.item(next);
-      if (it) setSelection(selectOnly(it.key, next));
-    }
-  }, [activeFocus, list]);
-
-  // Actions
-  const toggleImportant = useCallback(
-    async (targetMediaId?: number) => {
-      const items = targetMediaId !== undefined ? [{ id: targetMediaId, kind: "media" as const }] : getSelectedItems();
-      const mediaIds = items.filter((i) => i.kind === "media").map((i) => i.id);
-      if (mediaIds.length === 0) return;
-      const isFocusImportant = focusItem?.kind === "media" && focusItem.important;
-      const targetState = !isFocusImportant;
-      const res = await send<{ batch_id: string | null }>("POST", "/api/media/important/bulk", {
-        media_ids: mediaIds,
-        important: targetState,
-      });
-      if (res.batch_id) addToast(targetState ? "Marked important" : "Unmarked important", res.batch_id);
-      list.refresh();
-      checkHistory();
+  const advances = useCallback(
+    (kind: "trash" | "move" | "tag") => {
+      if (!settings?.auto_advance) return false;
+      if (kind === "trash") return settings.auto_advance_trash;
+      return kind === "move" ? settings.auto_advance_move : settings.auto_advance_tag;
     },
-    [focusItem, getSelectedItems, list, checkHistory, addToast],
+    [settings],
+  );
+
+  const advanceTag = useCallback(() => {
+    if (!advances("tag") || activeFocus === null) return;
+    const next = step(activeFocus, "right", 1, list.total);
+    if (next === null) return;
+    setFocusIndex(next);
+    void list.itemAt(next).then((it) => {
+      if (it) setSelection(selectOnly(it.key, next));
+    });
+  }, [advances, activeFocus, list]);
+
+  const survivorAfterRemoval = useCallback((): string | null => {
+    if (activeFocus === null) return null;
+    for (const i of [activeFocus + 1, activeFocus + 2, activeFocus - 1]) {
+      const it = i >= 0 && i < list.total ? list.item(i) : undefined;
+      if (it && !isSelected(activeSelection, it.key)) return it.key;
+    }
+    return null;
+  }, [activeFocus, activeSelection, list]);
+
+  const advanceTo = useCallback((key: string | null) => {
+    setSelection(EMPTY);
+    setFocusIndex(null);
+    setPendingKey(key);
+  }, []);
+
+  const run = useCallback(
+    async (work: () => Promise<void>, failure: string) => {
+      try {
+        await work();
+      } catch (err: unknown) {
+        addToast(errorText(err, failure));
+      }
+      refreshAfterAction();
+    },
+    [addToast, refreshAfterAction],
+  );
+
+  const toggleImportant = useCallback(
+    async (targets?: Targets) => {
+      const t = targets ?? (await resolveTargets());
+      if (size(t) === 0) return;
+      const current = targets ? undefined : focusItem;
+      const important = !(current?.important ?? false);
+      await run(async () => {
+        const batches: (string | null)[] = [];
+        if (t.media_ids.length > 0) {
+          const r = await send<{ batch_id: string | null }>("POST", "/api/media/important/bulk", {
+            media_ids: t.media_ids,
+            important,
+          });
+          batches.push(r.batch_id);
+        }
+        if (t.folder_ids.length > 0) {
+          const r = await send<{ batch_id: string | null }>("POST", "/api/folders/important", {
+            folder_ids: t.folder_ids,
+            important,
+          });
+          batches.push(r.batch_id);
+        }
+        const batch = batches.filter((b): b is string => b !== null).pop();
+        if (batch) addToast(important ? `Marked ${plural(size(t), "item")} important` : "Removed Important", batch);
+      }, "Couldn't change importance");
+    },
+    [resolveTargets, focusItem, run, addToast],
   );
 
   const toggleTag = useCallback(
-    async (tagId: number, targetMediaId?: number) => {
-      const items = targetMediaId !== undefined ? [{ id: targetMediaId, kind: "media" as const }] : getSelectedItems();
-      const mediaIds = items.filter((i) => i.kind === "media").map((i) => i.id);
-      if (mediaIds.length === 0) return;
-      const res = await send<{ action: "assigned" | "removed"; batch_id: string | null }>("POST", "/api/tags/bulk", {
-        media_ids: mediaIds,
-        toggle_tag_ids: [tagId],
-      });
-      if (res.batch_id) addToast(res.action === "assigned" ? "Tag added" : "Tag removed", res.batch_id);
-      list.refresh();
-      checkHistory();
-      if (settings?.auto_advance_tag) {
-        advanceSelection();
-      }
+    async (tagId: number, mediaId?: number) => {
+      const t = mediaId !== undefined ? { media_ids: [mediaId], folder_ids: [] } : await resolveTargets();
+      if (t.media_ids.length === 0) return;
+      await run(async () => {
+        const res = await send<{ action: "assigned" | "removed"; batch_id: string | null }>("POST", "/api/tags/bulk", {
+          media_ids: t.media_ids,
+          tag_id: tagId,
+        });
+        const name = tags.find((tag) => tag.id === tagId)?.name ?? "tag";
+        if (res.batch_id) addToast(`${res.action === "assigned" ? "Tagged" : "Untagged"} ${name}`, res.batch_id);
+        if (res.action === "assigned") advanceTag();
+      }, "Couldn't change tags");
+      loadTagsAndViews();
     },
-    [getSelectedItems, list, checkHistory, settings, advanceSelection, addToast],
+    [resolveTargets, run, tags, addToast, advanceTag, loadTagsAndViews],
+  );
+
+  const trashTargets = useCallback(
+    async (t: Targets) => {
+      const survivor = survivorAfterRemoval();
+      await run(async () => {
+        const res = await send<{ batch_id: string; trashed_count: number }>("POST", "/api/actions/trash", t);
+        addToast(`Moved ${plural(res.trashed_count, "item")} to trash`, res.batch_id);
+        advanceTo(advances("trash") ? survivor : null);
+      }, "Trash failed");
+    },
+    [survivorAfterRemoval, run, addToast, advanceTo, advances],
   );
 
   const trashSelected = useCallback(async () => {
-    const items = getSelectedItems();
-    if (items.length === 0) return;
-    try {
-      const res = await send<{ batch_id: string; trashed_count: number }>("POST", "/api/actions/trash", {
-        items,
-      });
-      addToast(`Moved ${String(res.trashed_count)} items to trash`, res.batch_id);
-      list.refresh();
-      checkHistory();
-      if (settings?.auto_advance_trash) {
-        advanceSelection();
+    const t = await resolveTargets();
+    const n = size(t);
+    if (n === 0) return;
+    if (n < CONFIRM_TRASH_AT) {
+      await trashTargets(t);
+      return;
+    }
+    setConfirm({
+      title: "Move to trash?",
+      message: `${plural(n, "item")} will move to trash. You can undo this until you quit.`,
+      confirmLabel: "Move to trash",
+      danger: true,
+      onConfirm: () => void trashTargets(t),
+    });
+  }, [resolveTargets, trashTargets]);
+
+  const onRename = useCallback(async () => {
+    const t = await resolveTargets();
+    const only = t.media_ids.length + t.folder_ids.length === 1;
+    if (only) {
+      const kind = t.media_ids.length === 1 ? "media" : "folder";
+      const id = kind === "media" ? t.media_ids[0] : t.folder_ids[0];
+      const key = `${kind === "media" ? "m" : "f"}:${String(id)}`;
+      const index = list.indexOfKey(key);
+      const name = (index !== null ? list.item(index)?.name : undefined) ?? "";
+      if (id !== undefined) setSingleRename({ id, kind, name });
+    } else if (t.media_ids.length > 1) {
+      setBatchRename(t.media_ids);
+    }
+  }, [resolveTargets, list]);
+
+  const onMove = useCallback(async () => {
+    const t = await resolveTargets();
+    if (size(t) > 0) setMoveTargets(t);
+  }, [resolveTargets]);
+
+  const rememberTarget = useCallback(
+    (folderId: number) => {
+      const recent = [folderId, ...(settings?.recent_move_targets ?? []).filter((id) => id !== folderId)];
+      updateSettings({ recent_move_targets: recent.slice(0, RECENT_TARGETS) });
+    },
+    [settings, updateSettings],
+  );
+
+  const place = useCallback(
+    async (t: Targets, folderId: number, copy: boolean) => {
+      if (size(t) === 0) return;
+      const survivor = survivorAfterRemoval();
+      await run(async () => {
+        const body = { ...t, target_folder_id: folderId };
+        if (copy) {
+          const res = await send<{ batch_id: string; copied_count: number }>("POST", "/api/actions/copy", body);
+          addToast(`Copied ${plural(res.copied_count, "item")}`, res.batch_id);
+        } else {
+          const res = await send<{ batch_id: string; moved_count: number }>("POST", "/api/actions/move", body);
+          addToast(`Moved ${plural(res.moved_count, "item")}`, res.batch_id);
+          if (nav.view === "folder" && nav.folderId !== folderId && !nav.flat) {
+            advanceTo(advances("move") ? survivor : null);
+          }
+        }
+        rememberTarget(folderId);
+      }, copy ? "Copy failed" : "Move failed");
+    },
+    [survivorAfterRemoval, run, addToast, nav, advanceTo, advances, rememberTarget],
+  );
+
+  const toClipboard = useCallback(
+    async (mode: "cut" | "copy") => {
+      const t = await resolveTargets();
+      if (size(t) === 0) return;
+      setClipboard({ mode, targets: t });
+      addToast(`${mode === "cut" ? "Cut" : "Copied"} ${plural(size(t), "item")}. Open a folder and paste.`);
+    },
+    [resolveTargets, addToast],
+  );
+
+  const paste = useCallback(async () => {
+    if (!clipboard) return;
+    if (nav.view !== "folder" || nav.folderId === null) {
+      addToast("Open a folder to paste into");
+      return;
+    }
+    await place(clipboard.targets, nav.folderId, clipboard.mode === "copy");
+    if (clipboard.mode === "cut") setClipboard(null);
+  }, [clipboard, nav, place, addToast]);
+
+  const onDragItem = useCallback(
+    (index: number, item: Item, event: React.DragEvent) => {
+      const sel = isSelected(activeSelection, item.key) ? activeSelection : selectOnly(item.key, index);
+      if (sel !== activeSelection) {
+        setFocusIndex(index);
+        setSelection(sel);
       }
-    } catch (err: unknown) {
-      addToast(err instanceof Error ? err.message : "Trash failed");
-    }
-  }, [getSelectedItems, list, checkHistory, addToast, settings, advanceSelection]);
+      dragged.current = resolveSelection(sel);
+      event.dataTransfer.setData(DRAG_TYPE, item.key);
+      event.dataTransfer.effectAllowed = "copyMove";
+    },
+    [activeSelection, resolveSelection],
+  );
 
-  const onRename = useCallback(() => {
-    const items = getSelectedItems();
-    if (items.length === 0) return;
-    if (items.length === 1 && items[0]) {
-      const it = list.item(activeFocus ?? 0);
-      setSingleRename({ id: items[0].id, kind: items[0].kind, name: it?.name ?? "" });
-    } else {
-      const mediaIds = items.filter((i) => i.kind === "media").map((i) => i.id);
-      if (mediaIds.length > 0) setBatchRename(mediaIds);
-    }
-  }, [getSelectedItems, list, activeFocus]);
-
-  const onMove = useCallback(() => {
-    const items = getSelectedItems();
-    if (items.length === 0) return;
-    setMoveItems(items);
-  }, [getSelectedItems]);
+  const onDropOnFolder = useCallback(
+    (folderId: number, copy: boolean) => {
+      const pending = dragged.current;
+      dragged.current = null;
+      if (pending) void pending.then((t) => place(t, folderId, copy));
+    },
+    [place],
+  );
 
   const onProject = useCallback(() => {
-    addToast("Projects arrive in milestone 3");
+    addToast("Projects arrive in milestone 5");
   }, [addToast]);
 
   const handleUndo = useCallback(async () => {
-    try {
-      const res = await send<UndoResult>("POST", "/api/actions/undo");
-      addToast(undoMessage("Undone", "Nothing to undo", res));
-      list.refresh();
-      checkHistory();
-    } catch {
-      addToast("Undo failed");
-    }
-  }, [addToast, list, checkHistory]);
+    await run(async () => {
+      addToast(undoMessage("Undone", "Nothing to undo", await send<UndoResult>("POST", "/api/actions/undo")));
+    }, "Undo failed");
+  }, [run, addToast]);
 
   const handleRedo = useCallback(async () => {
-    try {
-      const res = await send<UndoResult>("POST", "/api/actions/redo");
-      addToast(undoMessage("Redone", "Nothing to redo", res));
-      list.refresh();
-      checkHistory();
-    } catch {
-      addToast("Redo failed");
-    }
-  }, [addToast, list, checkHistory]);
+    await run(async () => {
+      addToast(undoMessage("Redone", "Nothing to redo", await send<UndoResult>("POST", "/api/actions/redo")));
+    }, "Redo failed");
+  }, [run, addToast]);
 
   const handleUndoTo = useCallback(
     async (batchId: string) => {
-      await send("POST", "/api/actions/undo-to", { batch_id: batchId });
-      addToast("Restored history state");
-      list.refresh();
-      checkHistory();
+      await run(async () => {
+        const res = await send<{ results: UndoResult[] }>("POST", "/api/actions/undo-to", { batch_id: batchId });
+        addToast(`Undid ${plural(res.results.length, "step")}`);
+      }, "Undo failed");
     },
-    [addToast, list, checkHistory],
+    [run, addToast],
   );
 
-  // Keyboard navigation & shortcuts
+  const keymap = useMemo(() => resolveKeymap(settings?.hotkeys ?? {}), [settings?.hotkeys]);
+
+  const perform = useCallback(
+    (action: ActionId): boolean => {
+      if (!settings) return false;
+      const favorite = /^tag([1-9])$/.exec(action);
+      if (favorite) {
+        const slot = Number(favorite[1]);
+        const pinned = pinnedTags.find((p) => p.slot === slot);
+        if (pinned) void toggleTag(pinned.tag.id);
+        return true;
+      }
+      const needsSelection = ["trash", "rename", "move", "important", "cut", "copy"].includes(action);
+      if (needsSelection && !hasSelection) return false;
+      switch (action) {
+        case "undo":
+          void handleUndo();
+          return true;
+        case "redo":
+          void handleRedo();
+          return true;
+        case "trash":
+          void trashSelected();
+          return true;
+        case "rename":
+          void onRename();
+          return true;
+        case "move":
+          void onMove();
+          return true;
+        case "tags":
+          setTagPickerOpen((o) => !o);
+          return true;
+        case "important":
+          void toggleImportant();
+          return true;
+        case "project":
+          onProject();
+          return true;
+        case "newFolder":
+          setNewFolderOpen(true);
+          return true;
+        case "cut":
+          void toClipboard("cut");
+          return true;
+        case "copy":
+          void toClipboard("copy");
+          return true;
+        case "paste":
+          void paste();
+          return true;
+        case "selectAll":
+          setSelection((s) => selectAll(s));
+          return true;
+        case "search":
+          setFocusOpen(false);
+          searchInput.current?.focus();
+          searchInput.current?.select();
+          return true;
+        case "cheatSheet":
+          setCheatOpen((o) => !o);
+          return true;
+        case "autoAdvance":
+          updateSettings({ auto_advance: !settings.auto_advance });
+          addToast(settings.auto_advance ? "Auto-advance off" : "Auto-advance on");
+          return true;
+        case "toggleSidebar":
+          updateSettings({ sidebar_visible: !settings.sidebar_visible });
+          return true;
+        case "toggleHotbar":
+          updateSettings({ hotbar_visible: !settings.hotbar_visible });
+          return true;
+        case "back":
+          goBack();
+          return true;
+        case "forward":
+          goForward();
+          return true;
+        default:
+          return false;
+      }
+    },
+    [
+      settings,
+      pinnedTags,
+      hasSelection,
+      toggleTag,
+      handleUndo,
+      handleRedo,
+      trashSelected,
+      onRename,
+      onMove,
+      toggleImportant,
+      onProject,
+      toClipboard,
+      paste,
+      updateSettings,
+      addToast,
+      goBack,
+      goForward,
+    ],
+  );
+
+  const modalOpen =
+    singleRename !== null ||
+    batchRename !== null ||
+    moveTargets !== null ||
+    newFolderOpen ||
+    historyOpen ||
+    cheatOpen ||
+    confirm !== null;
+
   useEffect(() => {
     if (nav.view === "settings" || !settings) return;
     const onKey = (e: KeyboardEvent) => {
-      if (isTyping(e.target)) return;
-      const mod = e.metaKey || e.ctrlKey;
-
-      if ((e.altKey && e.key === "ArrowLeft") || (e.metaKey && e.key === "[")) {
+      if (e.key === "Escape" && (modalOpen || menu || tagPickerOpen)) {
+        setMenu(null);
+        setTagPickerOpen(false);
+        setCheatOpen(false);
+        return;
+      }
+      if (isTyping(e.target) || modalOpen) return;
+      const binding = bindingOf(e);
+      const action = binding ? keymap.get(binding) : undefined;
+      if (action && perform(action)) {
         e.preventDefault();
-        goBack();
-        return;
-      }
-      if ((e.altKey && e.key === "ArrowRight") || (e.metaKey && e.key === "]")) {
-        e.preventDefault();
-        goForward();
-        return;
-      }
-      if (e.key === "\\") {
-        updateSettings({ sidebar_visible: !settings.sidebar_visible });
-        return;
-      }
-      if ((e.key === "h" || e.key === "H") && !mod) {
-        updateSettings({ hotbar_visible: !settings.hotbar_visible });
-        return;
-      }
-
-      // Undo / Redo
-      if (mod && (e.key === "z" || e.key === "Z")) {
-        e.preventDefault();
-        if (e.shiftKey) void handleRedo();
-        else void handleUndo();
-        return;
-      }
-      if (mod && (e.key === "y" || e.key === "Y")) {
-        e.preventDefault();
-        void handleRedo();
-        return;
-      }
-
-      // New folder: Shift+N
-      if (e.shiftKey && (e.key === "N" || e.key === "n") && !mod) {
-        e.preventDefault();
-        setNewFolderOpen(true);
-        return;
-      }
-
-      // Pinned tag 1-9
-      if (/^[1-9]$/.test(e.key) && !mod && !e.altKey) {
-        e.preventDefault();
-        const slot = Number(e.key);
-        const pinned = pinnedTags.find((p) => p.slot === slot);
-        if (pinned) void toggleTag(pinned.tag.id);
-        return;
-      }
-
-      // Tags picker: T
-      if ((e.key === "t" || e.key === "T") && !mod && !e.altKey) {
-        e.preventDefault();
-        setTagPickerOpen((o) => !o);
-        return;
-      }
-
-      // Important: I
-      if ((e.key === "i" || e.key === "I") && !mod && !e.altKey) {
-        e.preventDefault();
-        void toggleImportant();
-        return;
-      }
-
-      // Rename: F2 or R
-      if ((e.key === "F2" || ((e.key === "r" || e.key === "R") && !mod && !e.altKey)) && hasSelection) {
-        e.preventDefault();
-        onRename();
-        return;
-      }
-
-      // Move: M
-      if ((e.key === "m" || e.key === "M") && !mod && !e.altKey && hasSelection) {
-        e.preventDefault();
-        onMove();
-        return;
-      }
-
-      // Project: P
-      if ((e.key === "p" || e.key === "P") && !mod && !e.altKey) {
-        e.preventDefault();
-        onProject();
-        return;
-      }
-
-      // Trash: Delete or Backspace
-      if ((e.key === "Delete" || e.key === "Backspace") && hasSelection && !focusOpen) {
-        e.preventDefault();
-        void trashSelected();
+        setMenu(null);
         return;
       }
 
@@ -708,9 +932,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         openIndex(activeFocus);
       } else if (e.key === "Escape") {
         setSelection(EMPTY);
-      } else if (mod && (e.key === "a" || e.key === "A")) {
-        e.preventDefault();
-        setSelection((s) => selectAll(s));
+        setMenu(null);
       } else if (e.key === "Backspace" && count(activeSelection, list.total) === 0) {
         const up = parentNav();
         if (up) navigate(up.nav, up.key);
@@ -724,23 +946,15 @@ export function Home({ onLock }: { onLock: () => void }) {
   }, [
     nav.view,
     settings,
+    keymap,
+    perform,
+    modalOpen,
+    menu,
+    tagPickerOpen,
     focusOpen,
     activeFocus,
     list,
     activeSelection,
-    hasSelection,
-    pinnedTags,
-    goBack,
-    goForward,
-    updateSettings,
-    handleUndo,
-    handleRedo,
-    toggleTag,
-    toggleImportant,
-    trashSelected,
-    onRename,
-    onMove,
-    onProject,
     openIndex,
     focusUpDown,
     parentNav,
@@ -759,6 +973,28 @@ export function Home({ onLock }: { onLock: () => void }) {
     video.current = el;
   }, []);
 
+  const unpin = useCallback(
+    (tagId: number) => {
+      void send("POST", "/api/tags/pinned", { tag_id: tagId, slot: null }).then(loadTagsAndViews);
+    },
+    [loadTagsAndViews],
+  );
+
+  const reorderPinned = useCallback(
+    (tagId: number, slot: number) => {
+      const from = pinnedTags.find((p) => p.tag.id === tagId)?.slot;
+      const displaced = pinnedTags.find((p) => p.slot === slot);
+      void (async () => {
+        await send("POST", "/api/tags/pinned", { tag_id: tagId, slot });
+        if (displaced && displaced.tag.id !== tagId && from !== undefined) {
+          await send("POST", "/api/tags/pinned", { tag_id: displaced.tag.id, slot: from });
+        }
+        loadTagsAndViews();
+      })();
+    },
+    [pinnedTags, loadTagsAndViews],
+  );
+
   if (!settings) return <div className="blank" />;
 
   const rootFolderId = nav.view === "folder" ? (list.breadcrumb[0]?.id ?? null) : null;
@@ -767,10 +1003,21 @@ export function Home({ onLock }: { onLock: () => void }) {
   const showFocus = focusOpen && activeFocus !== null && nav.view !== "settings";
   const appClass = settings.sidebar_visible ? "app" : "app no-sidebar";
   const empty = list.loaded && total === 0;
+  const canPaste = clipboard !== null && nav.view === "folder";
+  const dropProps = { onDragItem, onDropOnFolder, dragType: DRAG_TYPE };
 
   let main: React.ReactNode;
   if (nav.view === "settings") {
-    main = <SettingsPage settings={settings} onChange={updateSettings} anchor={settingsAnchor} onQuit={quit} onLock={lock} />;
+    main = (
+      <SettingsPage
+        settings={settings}
+        onChange={updateSettings}
+        anchor={settingsAnchor}
+        onQuit={quit}
+        onLock={lock}
+        onTagsChanged={loadTagsAndViews}
+      />
+    );
   } else if (showFocus) {
     main = (
       <FocusView
@@ -782,8 +1029,8 @@ export function Home({ onLock }: { onLock: () => void }) {
         tags={tags}
         tagGroups={tagGroups}
         onToggleTag={(mediaId, tagId) => void toggleTag(tagId, mediaId)}
-        onToggleImportant={(mediaId) => void toggleImportant(mediaId)}
-        onTagCreated={(tag) => { setTags((prev) => [...prev, tag]); }}
+        onToggleImportant={(mediaId) => void toggleImportant({ media_ids: [mediaId], folder_ids: [] })}
+        onTagCreated={loadTagsAndViews}
         onVideo={onVideo}
       />
     );
@@ -799,10 +1046,13 @@ export function Home({ onLock }: { onLock: () => void }) {
           updateSettings({ list_columns: columns });
         }}
         onItemClick={onItemClick}
+        onItemMenu={onItemMenu}
         onOpen={openIndex}
         onBackground={() => {
           setSelection(EMPTY);
+          setMenu(null);
         }}
+        {...dropProps}
       />
     );
   } else {
@@ -816,14 +1066,31 @@ export function Home({ onLock }: { onLock: () => void }) {
         hoverPreviews={settings.hover_previews}
         onLayout={onLayout}
         onItemClick={onItemClick}
+        onItemMenu={onItemMenu}
         onOpen={openIndex}
         onBackground={() => {
           setSelection(EMPTY);
+          setMenu(null);
         }}
         onRubberBand={onRubberBand}
+        {...dropProps}
       />
     );
   }
+
+  const menuAction = (label: string, action: () => void, disabled = false) => (
+    <button
+      key={label}
+      role="menuitem"
+      disabled={disabled}
+      onClick={() => {
+        setMenu(null);
+        action();
+      }}
+    >
+      {label}
+    </button>
+  );
 
   return (
     <div className={appClass}>
@@ -837,8 +1104,11 @@ export function Home({ onLock }: { onLock: () => void }) {
         sidebarVisible={settings.sidebar_visible}
         hotbarVisible={settings.hotbar_visible}
         search={search}
+        searchRef={searchInput}
         tags={tags}
         tagGroups={tagGroups}
+        dragType={DRAG_TYPE}
+        onDropOnFolder={onDropOnFolder}
         onNavigate={(next) => {
           navigate(next);
         }}
@@ -875,6 +1145,8 @@ export function Home({ onLock }: { onLock: () => void }) {
           rootFolderId={rootFolderId}
           savedViews={savedViews}
           tags={tags}
+          dragType={DRAG_TYPE}
+          onDropOnFolder={onDropOnFolder}
           onNavigate={(next) => {
             navigate(next);
           }}
@@ -882,14 +1154,30 @@ export function Home({ onLock }: { onLock: () => void }) {
             setSearch(view.query);
             navigate({ view: "all", folderId: null, flat: true });
           }}
-          onDeleteSavedView={(id) => {
-            void send("DELETE", `/api/saved-views/${String(id)}`).then(loadTagsAndViews);
+          onToggleSavedViewImportant={(view) => {
+            void send("PUT", `/api/saved-views/${String(view.id)}`, { important: !view.important }).then(() => {
+              loadTagsAndViews();
+              list.refresh();
+            });
           }}
-          onSelectTag={(tagName) => {
-            setSearch(`tag:"${tagName}"`);
+          onDeleteSavedView={(view) => {
+            setConfirm({
+              title: "Delete saved view?",
+              message: `"${view.name}" will be removed. Files are not changed.`,
+              confirmLabel: "Delete",
+              danger: true,
+              onConfirm: () => {
+                void send("DELETE", `/api/saved-views/${String(view.id)}`).then(loadTagsAndViews);
+              },
+            });
+          }}
+          onSelectTag={(tag) => {
+            setSearch(`tag:"${tag.path}"`);
             navigate({ view: "all", folderId: null, flat: true });
           }}
-          onOpenHistory={() => { setHistoryOpen(true); }}
+          onOpenHistory={() => {
+            setHistoryOpen(true);
+          }}
           onLock={lock}
           onQuit={quit}
         />
@@ -900,8 +1188,29 @@ export function Home({ onLock }: { onLock: () => void }) {
         {empty && !showFocus && nav.view !== "settings" && <EmptyState view={nav.view} sources={sources.length} />}
       </main>
 
+      {menu && (
+        <FloatingMenu x={menu.x} y={menu.y}>
+          {menuAction("Open", () => {
+            if (activeFocus !== null) openIndex(activeFocus);
+          })}
+          <hr />
+          {menuAction("Tags…", () => {
+            setTagPickerOpen(true);
+          })}
+          {menuAction(focusItem?.important ? "Remove Important" : "Mark Important", () => void toggleImportant())}
+          {menuAction("Rename…", () => void onRename())}
+          {menuAction("Move to…", () => void onMove())}
+          <hr />
+          {menuAction("Cut", () => void toClipboard("cut"))}
+          {menuAction("Copy", () => void toClipboard("copy"))}
+          {menuAction("Paste", () => void paste(), !canPaste)}
+          <hr />
+          {menuAction("Move to trash", () => void trashSelected())}
+        </FloatingMenu>
+      )}
+
       {settings.hotbar_visible && (
-        <div style={{ position: "relative" }}>
+        <div className="hotbar-dock">
           {tagPickerOpen && (
             <TagPicker
               tags={tags}
@@ -909,8 +1218,10 @@ export function Home({ onLock }: { onLock: () => void }) {
               activeTagIds={activeTagIds}
               someTagIds={someTagIds}
               onToggleTag={(tagId) => void toggleTag(tagId)}
-              onTagCreated={(tag) => { setTags((prev) => [...prev, tag]); }}
-              onClose={() => { setTagPickerOpen(false); }}
+              onTagCreated={loadTagsAndViews}
+              onClose={() => {
+                setTagPickerOpen(false);
+              }}
             />
           )}
 
@@ -926,7 +1237,8 @@ export function Home({ onLock }: { onLock: () => void }) {
             pinnedTags={pinnedTags}
             activeTagIds={activeTagIds}
             someTagIds={someTagIds}
-            isImportant={focusItem?.kind === "media" && focusItem.important}
+            isImportant={focusItem?.important ?? false}
+            autoAdvance={settings.auto_advance}
             canUndo={canUndo}
             canRedo={canRedo}
             onOpen={() => {
@@ -948,13 +1260,19 @@ export function Home({ onLock }: { onLock: () => void }) {
               updateSettings({ video_muted: !settings.video_muted });
             }}
             onTogglePinnedTag={(slot) => {
-              const pinned = pinnedTags.find((p) => p.slot === slot);
-              if (pinned) void toggleTag(pinned.tag.id);
+              perform(`tag${String(slot)}` as ActionId);
             }}
-            onToggleTagsPicker={() => { setTagPickerOpen((o) => !o); }}
+            onUnpin={unpin}
+            onReorderPinned={reorderPinned}
+            onToggleTagsPicker={() => {
+              setTagPickerOpen((o) => !o);
+            }}
             onToggleImportant={() => void toggleImportant()}
-            onRename={onRename}
-            onMove={onMove}
+            onToggleAutoAdvance={() => {
+              perform("autoAdvance");
+            }}
+            onRename={() => void onRename()}
+            onMove={() => void onMove()}
             onTrash={() => void trashSelected()}
             onProject={onProject}
             onUndo={() => void handleUndo()}
@@ -977,20 +1295,20 @@ export function Home({ onLock }: { onLock: () => void }) {
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
-      {/* Modals */}
       {singleRename && (
         <SingleRenameModal
           name={singleRename.name}
-          onClose={() => { setSingleRename(null); }}
+          onClose={() => {
+            setSingleRename(null);
+          }}
           onRename={async (newName) => {
-            const res = await send<{ batch_id: string }>("POST", "/api/actions/rename", {
-              item_id: singleRename.id,
-              kind: singleRename.kind,
-              new_name: newName,
-            });
-            addToast(`Renamed to "${newName}"`, res.batch_id);
-            list.refresh();
-            checkHistory();
+            const body =
+              singleRename.kind === "media"
+                ? { media_id: singleRename.id, new_name: newName }
+                : { folder_id: singleRename.id, new_name: newName };
+            const res = await send<{ batch_id: string; name: string }>("POST", "/api/actions/rename", body);
+            addToast(`Renamed to "${res.name}"`, res.batch_id);
+            refreshAfterAction();
           }}
         />
       )}
@@ -998,47 +1316,92 @@ export function Home({ onLock }: { onLock: () => void }) {
       {batchRename && (
         <BatchRenameModal
           mediaIds={batchRename}
-          onClose={() => { setBatchRename(null); }}
+          onClose={() => {
+            setBatchRename(null);
+          }}
           onApplied={(desc, batchId) => {
             addToast(desc, batchId);
-            list.refresh();
-            checkHistory();
+            refreshAfterAction();
           }}
         />
       )}
 
-      {moveItems && (
+      {moveTargets && (
         <MoveModal
-          items={moveItems}
-          onClose={() => { setMoveItems(null); }}
-          onMoved={(desc, batchId) => {
-            addToast(desc, batchId);
-            list.refresh();
-            checkHistory();
-            if (settings.auto_advance_move) advanceSelection();
+          targets={moveTargets}
+          recent={settings.recent_move_targets}
+          onClose={() => {
+            setMoveTargets(null);
           }}
-          onNewFolder={() => { setNewFolderOpen(true); }}
+          onDone={(desc, batchId, folderId, copied) => {
+            addToast(desc, batchId);
+            rememberTarget(folderId);
+            if (!copied && advances("move")) advanceTo(survivorAfterRemoval());
+            refreshAfterAction();
+          }}
+          onNewFolder={() => {
+            setNewFolderOpen(true);
+          }}
         />
       )}
 
       {newFolderOpen && (
         <NewFolderModal
           currentFolderId={nav.folderId}
-          onClose={() => { setNewFolderOpen(false); }}
+          onClose={() => {
+            setNewFolderOpen(false);
+          }}
           onCreated={(desc, batchId) => {
             addToast(desc, batchId);
-            list.refresh();
-            checkHistory();
+            refreshAfterAction();
           }}
         />
       )}
 
       {historyOpen && (
         <HistoryModal
-          onClose={() => { setHistoryOpen(false); }}
+          onClose={() => {
+            setHistoryOpen(false);
+          }}
           onUndoTo={handleUndoTo}
         />
       )}
+
+      {cheatOpen && (
+        <CheatSheetModal
+          overrides={settings.hotkeys}
+          onClose={() => {
+            setCheatOpen(false);
+          }}
+        />
+      )}
+
+      {confirm && (
+        <ConfirmModal
+          {...confirm}
+          onClose={() => {
+            setConfirm(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function FloatingMenu({ x, y, children }: { x: number; y: number; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ left: x, top: y });
+  useLayoutEffect(() => {
+    const box = ref.current?.getBoundingClientRect();
+    if (!box) return;
+    setPos({
+      left: Math.max(4, Math.min(x, window.innerWidth - box.width - 4)),
+      top: Math.max(4, Math.min(y, window.innerHeight - box.height - 4)),
+    });
+  }, [x, y]);
+  return (
+    <div ref={ref} className="menu-panel context-menu" role="menu" style={{ position: "fixed", right: "auto", ...pos }}>
+      {children}
     </div>
   );
 }

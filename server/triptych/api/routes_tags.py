@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from triptych.api.deps import RequireUnlocked, ServicesDep
-from triptych.library import tags
+from triptych.library import actions, tags
 
 router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
 
@@ -175,29 +175,25 @@ def get_media_tags(media_id: int, services: ServicesDep) -> dict[str, Any]:
 
 @router.post("/tags/bulk")
 def bulk_tag(body: BulkTagBody, services: ServicesDep) -> dict[str, Any]:
-    conn = services.catalog.conn()
-    stores = services.folder_stores
     tag_id = body.tag_id or (body.toggle_tag_ids[0] if body.toggle_tag_ids else None)
     if tag_id is None:
         raise HTTPException(status_code=400, detail="tag_id is required")
-    if body.action == "assign":
-        tags.assign_tags(conn, body.media_ids, [tag_id], stores)
-        return {"action": "assigned"}
-    if body.action == "remove":
-        tags.remove_tags(conn, body.media_ids, [tag_id], stores)
-        return {"action": "removed"}
-    added = tags.toggle_tag(conn, body.media_ids, tag_id, stores)
-    return {"action": "assigned" if added else "removed"}
+    res = actions.change_tags(services, body.media_ids, tag_id, body.action)
+    return {"action": "assigned" if res["assigned"] else "removed", "batch_id": res["batch_id"]}
 
 
 @router.post("/media/important")
 @router.post("/media/important/bulk")
-def set_media_important(body: ImportanceBody, services: ServicesDep) -> dict[str, str]:
-    tags.set_media_important(services.catalog.conn(), body.media_ids, body.important, services.folder_stores)
-    return {"status": "ok"}
+def set_media_important(body: ImportanceBody, services: ServicesDep) -> dict[str, str | None]:
+    return {
+        "status": "ok",
+        "batch_id": actions.set_importance(services, "media", body.media_ids, body.important)["batch_id"],
+    }
 
 
 @router.post("/folders/important")
-def set_folder_important(body: FolderImportanceBody, services: ServicesDep) -> dict[str, str]:
-    tags.set_folder_important(services.catalog.conn(), body.folder_ids, body.important, services.folder_stores)
-    return {"status": "ok"}
+def set_folder_important(body: FolderImportanceBody, services: ServicesDep) -> dict[str, str | None]:
+    return {
+        "status": "ok",
+        "batch_id": actions.set_importance(services, "folder", body.folder_ids, body.important)["batch_id"],
+    }

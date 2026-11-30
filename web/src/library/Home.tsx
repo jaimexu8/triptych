@@ -21,6 +21,7 @@ import {
   type Direction,
 } from "./selection";
 import { TagPicker } from "./TagPicker";
+import { type UndoResult, undoMessage } from "./undo";
 import { ToastContainer, type ToastInfo } from "./Toast";
 import type {
   ActionBatch,
@@ -457,14 +458,15 @@ export function Home({ onLock }: { onLock: () => void }) {
       if (mediaIds.length === 0) return;
       const isFocusImportant = focusItem?.kind === "media" && focusItem.important;
       const targetState = !isFocusImportant;
-      await send("POST", "/api/media/important/bulk", {
+      const res = await send<{ batch_id: string | null }>("POST", "/api/media/important/bulk", {
         media_ids: mediaIds,
         important: targetState,
       });
+      if (res.batch_id) addToast(targetState ? "Marked important" : "Unmarked important", res.batch_id);
       list.refresh();
       checkHistory();
     },
-    [focusItem, getSelectedItems, list, checkHistory],
+    [focusItem, getSelectedItems, list, checkHistory, addToast],
   );
 
   const toggleTag = useCallback(
@@ -472,17 +474,18 @@ export function Home({ onLock }: { onLock: () => void }) {
       const items = targetMediaId !== undefined ? [{ id: targetMediaId, kind: "media" as const }] : getSelectedItems();
       const mediaIds = items.filter((i) => i.kind === "media").map((i) => i.id);
       if (mediaIds.length === 0) return;
-      await send("POST", "/api/tags/bulk", {
+      const res = await send<{ action: "assigned" | "removed"; batch_id: string | null }>("POST", "/api/tags/bulk", {
         media_ids: mediaIds,
         toggle_tag_ids: [tagId],
       });
+      if (res.batch_id) addToast(res.action === "assigned" ? "Tag added" : "Tag removed", res.batch_id);
       list.refresh();
       checkHistory();
       if (settings?.auto_advance_tag) {
         advanceSelection();
       }
     },
-    [getSelectedItems, list, checkHistory, settings, advanceSelection],
+    [getSelectedItems, list, checkHistory, settings, advanceSelection, addToast],
   );
 
   const trashSelected = useCallback(async () => {
@@ -527,23 +530,23 @@ export function Home({ onLock }: { onLock: () => void }) {
 
   const handleUndo = useCallback(async () => {
     try {
-      const res = await send<{ description: string }>("POST", "/api/actions/undo");
-      addToast(`Undone: ${res.description}`);
+      const res = await send<UndoResult>("POST", "/api/actions/undo");
+      addToast(undoMessage("Undone", "Nothing to undo", res));
       list.refresh();
       checkHistory();
     } catch {
-      addToast("Nothing to undo");
+      addToast("Undo failed");
     }
   }, [addToast, list, checkHistory]);
 
   const handleRedo = useCallback(async () => {
     try {
-      const res = await send<{ description: string }>("POST", "/api/actions/redo");
-      addToast(`Redone: ${res.description}`);
+      const res = await send<UndoResult>("POST", "/api/actions/redo");
+      addToast(undoMessage("Redone", "Nothing to redo", res));
       list.refresh();
       checkHistory();
     } catch {
-      addToast("Nothing to redo");
+      addToast("Redo failed");
     }
   }, [addToast, list, checkHistory]);
 

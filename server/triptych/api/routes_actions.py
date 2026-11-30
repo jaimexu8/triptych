@@ -56,6 +56,10 @@ class UndoToBody(BaseModel):
     batch_id: str
 
 
+class UndoBody(BaseModel):
+    batch_id: str | None = None
+
+
 class SavedViewBody(BaseModel):
     name: str
     sort: str = "name"
@@ -72,7 +76,9 @@ def history(services: ServicesDep) -> dict[str, Any]:
 
 
 @router.post("/actions/undo")
-def undo(services: ServicesDep) -> dict[str, Any]:
+def undo(services: ServicesDep, body: UndoBody | None = None) -> dict[str, Any]:
+    if body is not None and body.batch_id is not None:
+        return actions.undo_batch(services, body.batch_id)
     return actions.undo_last(services)
 
 
@@ -146,9 +152,7 @@ def move(body: MoveBody, services: ServicesDep) -> dict[str, Any]:
                 media_ids.append(it.id)
     try:
         res = actions.move_items(services, media_ids, folder_ids, dest)
-        batch_id = res.get("batch_id", "")
-        results = res.get("results", [])
-        return {"results": results, "batch_id": batch_id, "moved_count": len(results)}
+        return {"batch_id": res["batch_id"], "moved_count": res["count"]}
     except (ValueError, FileExistsError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -166,9 +170,7 @@ def trash(body: TrashBody, services: ServicesDep) -> dict[str, Any]:
                 media_ids.append(it.id)
     try:
         res = actions.trash_items(services, media_ids, folder_ids)
-        batch_id = res.get("batch_id", "")
-        results = res.get("results", [])
-        return {"results": results, "batch_id": batch_id, "trashed_count": len(results)}
+        return {"batch_id": res["batch_id"], "trashed_count": res["count"]}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

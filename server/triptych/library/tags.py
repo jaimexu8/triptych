@@ -334,7 +334,7 @@ def get_media_tags(conn: Connection, media_id: int) -> list[dict[str, Any]]:
     ]
 
 
-def _sync_folder_tags(
+def sync_folder_tags(
     conn: Connection,
     media_ids: list[int],
     folder_stores: dict[int, FolderStore] | None,
@@ -409,7 +409,7 @@ def assign_tags(
                     (mid, tid),
                 )
     recompute_importance(conn, media_ids, folder_stores)
-    _sync_folder_tags(conn, media_ids, folder_stores)
+    sync_folder_tags(conn, media_ids, folder_stores)
 
 
 def remove_tags(
@@ -425,7 +425,7 @@ def remove_tags(
             for tid in tag_ids:
                 conn.execute("DELETE FROM media_tag WHERE media_id = ? AND tag_id = ?", (mid, tid))
     recompute_importance(conn, media_ids, folder_stores)
-    _sync_folder_tags(conn, media_ids, folder_stores)
+    sync_folder_tags(conn, media_ids, folder_stores)
 
 
 def toggle_tag(

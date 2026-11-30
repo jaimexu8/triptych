@@ -355,7 +355,16 @@ class Indexer:
         self._on_indexed(target, media_type)
 
     def _purge_missing(self, conn: Connection) -> None:
-        cur = conn.execute("DELETE FROM media WHERE status = 'missing'")
+        cur = conn.execute(
+            """
+            DELETE FROM media WHERE status = 'missing' AND id NOT IN (
+                SELECT media_id FROM action_log WHERE action = 'trash' AND undone = 0 AND media_id IS NOT NULL
+                UNION
+                SELECT json_extract(m.value, '$.id') FROM action_log, json_each(action_log.before_state, '$.media') m
+                WHERE action_log.action = 'trash' AND action_log.undone = 0 AND action_log.media_id IS NULL
+            )
+            """
+        )
         if cur.rowcount:
             self._on_change()
 
@@ -432,6 +441,11 @@ class Indexer:
     def _move_dir(self, ctx: _Ctx, src: str, dest: str) -> None:
         lo, hi = _prefix_bounds(src)
         with transaction(ctx.conn) as conn:
+            registered = conn.execute(
+                "SELECT rel_path FROM folder WHERE local_folder_id = ? AND rel_path IN (?, ?)", (ctx.lf_id, src, dest)
+            ).fetchall()
+            if [r[0] for r in registered] == [dest]:
+                return
             parent_id = self._ensure_folder(ctx, _parent(dest))
             conn.execute(
                 "DELETE FROM folder WHERE local_folder_id = ? AND (rel_path = ? OR (rel_path >= ? AND rel_path < ?))",

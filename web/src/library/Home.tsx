@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { getJson, send } from "../api";
 import { SettingsPage } from "../settings/SettingsPage";
 import { Hotbar, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
+import { DuplicatesPage } from "./DuplicatesPage";
 import {
   BatchRenameModal,
   CheatSheetModal,
@@ -182,7 +183,8 @@ export function Home({ onLock }: { onLock: () => void }) {
     void send<Settings>("PUT", "/api/settings", changes).catch(() => undefined);
   }, []);
 
-  const browseView: View = nav.view === "settings" ? "sources" : nav.view === "important" ? "all" : nav.view;
+  const browseView: View =
+    nav.view === "settings" || nav.view === "duplicates" ? "sources" : nav.view === "important" ? "all" : nav.view;
   const effectiveSearch = useMemo(() => {
     if (nav.view === "important") {
       return search.trim() ? `${search.trim()} is:important` : "is:important";
@@ -735,6 +737,37 @@ export function Home({ onLock }: { onLock: () => void }) {
     addToast("Projects arrive in milestone 5");
   }, [addToast]);
 
+  const singleKey =
+    !activeSelection.all && activeSelection.keys.size === 1
+      ? Array.from(activeSelection.keys)[0]
+      : null;
+  const targetExtractItem = singleKey
+    ? (list.item(list.indexOfKey(singleKey) ?? -1) ?? (focusItem?.key === singleKey ? focusItem : undefined))
+    : !hasSelection
+      ? focusItem
+      : undefined;
+  const canExtract = targetExtractItem?.kind === "media" && targetExtractItem.type === "zip";
+
+  const onExtract = useCallback(async () => {
+    if (targetExtractItem?.kind !== "media" || targetExtractItem.type !== "zip") return;
+    const mediaId = targetExtractItem.id;
+    const mediaName = targetExtractItem.name;
+    await run(async () => {
+      const res = await send<{ extracted_files: number; folder_name: string; batch_id: string }>(
+        "POST",
+        `/api/zip/${String(mediaId)}/extract`,
+        { media_only: true },
+      );
+      addToast(`Extracted ${plural(res.extracted_files, "file")} into ${res.folder_name}`, res.batch_id);
+      setConfirm({
+        title: "Move archive to trash?",
+        message: `Extraction of ${mediaName} is complete. Move the original zip archive to trash?`,
+        confirmLabel: "Move to trash",
+        onConfirm: () => void trashTargets({ media_ids: [mediaId], folder_ids: [] }),
+      });
+    }, "Extraction failed");
+  }, [targetExtractItem, run, addToast, trashTargets]);
+
   const handleUndo = useCallback(async () => {
     await run(async () => {
       addToast(undoMessage("Undone", "Nothing to undo", await send<UndoResult>("POST", "/api/actions/undo")));
@@ -796,6 +829,12 @@ export function Home({ onLock }: { onLock: () => void }) {
         case "project":
           onProject();
           return true;
+        case "extract":
+          if (canExtract) {
+            void onExtract();
+            return true;
+          }
+          return false;
         case "newFolder":
           setNewFolderOpen(true);
           return true;
@@ -851,6 +890,8 @@ export function Home({ onLock }: { onLock: () => void }) {
       onMove,
       toggleImportant,
       onProject,
+      canExtract,
+      onExtract,
       toClipboard,
       paste,
       updateSettings,
@@ -1024,6 +1065,17 @@ export function Home({ onLock }: { onLock: () => void }) {
         onTagsChanged={loadTagsAndViews}
       />
     );
+  } else if (nav.view === "duplicates") {
+    main = (
+      <DuplicatesPage
+        onNavigate={(n) => {
+          navigate(n);
+        }}
+        onResolved={(msg, bid) => {
+          addToast(msg, bid);
+        }}
+      />
+    );
   } else if (showFocus) {
     main = (
       <FocusView
@@ -1192,7 +1244,9 @@ export function Home({ onLock }: { onLock: () => void }) {
 
       <main className="main">
         {main}
-        {empty && !showFocus && nav.view !== "settings" && <EmptyState view={nav.view} sources={sources.length} />}
+        {empty && !showFocus && nav.view !== "settings" && nav.view !== "duplicates" && (
+          <EmptyState view={nav.view} sources={sources.length} />
+        )}
       </main>
 
       {menu && (
@@ -1207,6 +1261,7 @@ export function Home({ onLock }: { onLock: () => void }) {
           {menuAction(focusItem?.important ? "Remove Important" : "Mark Important", () => void toggleImportant())}
           {menuAction("Rename…", () => void onRename())}
           {menuAction("Move to…", () => void onMove())}
+          {canExtract && menuAction("Extract", () => void onExtract())}
           <hr />
           {menuAction("Cut", () => void toClipboard("cut"))}
           {menuAction("Copy", () => void toClipboard("copy"))}
@@ -1280,6 +1335,8 @@ export function Home({ onLock }: { onLock: () => void }) {
             }}
             onRename={() => void onRename()}
             onMove={() => void onMove()}
+            canExtract={canExtract}
+            onExtract={() => void onExtract()}
             onTrash={() => void trashSelected()}
             onProject={onProject}
             onUndo={() => void handleUndo()}

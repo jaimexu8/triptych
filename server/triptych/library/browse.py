@@ -27,7 +27,9 @@ SORT_FIELDS: tuple[SortField, ...] = (
 MEDIA_COLUMNS = (
     "m.id, m.name, m.type, m.ext, m.width, m.height, m.duration_ms, m.size_bytes, m.mtime, m.taken_at, "
     "m.status, m.error, m.folder_id, m.local_folder_id, m.rel_path, m.tag_count, m.important_effective, m.source, "
-    "m.sync_state, (t.id IS NOT NULL) AS has_thumb"
+    "m.sync_state, (t.id IS NOT NULL) AS has_thumb, "
+    "(m.content_hash IS NOT NULL AND (SELECT count(*) FROM media d "
+    "WHERE d.content_hash = m.content_hash AND d.size_bytes = m.size_bytes AND d.status = 'ok') > 1) AS is_duplicate"
 )
 _THUMB_JOIN = (
     "LEFT JOIN asset t ON t.media_id = m.id AND t.kind = 'thumb' "
@@ -208,6 +210,7 @@ def media_item(row: Row) -> dict[str, object]:
         "important": bool(row["important_effective"]),
         "location": "local" if row["source"] == "local" else (row["sync_state"] or "cloud"),
         "has_thumb": bool(row["has_thumb"]),
+        "is_duplicate": bool(row["is_duplicate"]),
     }
 
 

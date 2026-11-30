@@ -5,6 +5,7 @@ import { formatDuration } from "./format";
 import { type ItemHandlers, useItemEvents } from "./itemEvents";
 import { BROWSER_VIDEO, fileUrl, thumbUrl } from "./media";
 import type { Item, MediaItem, ReelInfo } from "./types";
+import { ZipPopover } from "./ZipPopover";
 
 export const HOVER_DELAY_MS = 400;
 
@@ -55,6 +56,7 @@ function TileImpl(props: TileProps) {
       className={classes}
       style={style}
       role="gridcell"
+      aria-label={item.name}
       aria-selected={selected}
       data-index={index}
       onPointerDown={(e) => {
@@ -85,6 +87,11 @@ function TileImpl(props: TileProps) {
         {item.kind === "media" && item.type === "video" && item.duration_ms !== null && (
           <span className="badge duration">{formatDuration(item.duration_ms)}</span>
         )}
+        {item.kind === "media" && item.is_duplicate && (
+          <span className="badge duplicate" title="Duplicate file" aria-hidden="true">
+            2×
+          </span>
+        )}
         {item.kind === "media" && item.location !== "local" && (
           <span className="badge location" title={LOCATION_LABELS[item.location]} aria-label={LOCATION_LABELS[item.location]}>
             {LOCATION_ICONS[item.location]}
@@ -100,6 +107,9 @@ function TileImpl(props: TileProps) {
         {item.name}
       </div>
       {hovering && item.kind === "folder" && anchor && <FolderPopover folderId={item.id} anchor={anchor} />}
+      {hovering && item.kind === "media" && item.type === "zip" && anchor && (
+        <ZipPopover mediaId={item.id} anchor={anchor} />
+      )}
     </div>
   );
 }

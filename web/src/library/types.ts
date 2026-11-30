@@ -41,6 +41,7 @@ export interface MediaItem {
   important: boolean;
   location: "local" | "cloud" | "cached" | "pinned";
   has_thumb: boolean;
+  is_duplicate?: boolean;
 }
 
 export type Item = FolderItem | MediaItem;
@@ -147,6 +148,33 @@ export interface Settings {
   hotkeys: Record<string, string>;
   recent_move_targets: number[];
   drive_poll_seconds: number;
+}
+
+export interface DuplicateCopy {
+  id: number;
+  name: string;
+  path: string;
+  rel_path: string;
+  source: string;
+  mtime: number;
+  size_bytes: number;
+  important: boolean;
+  folder_id: number | null;
+  tags: string[];
+}
+
+export interface DuplicateGroup {
+  content_hash: string;
+  size_bytes: number;
+  wasted_bytes: number;
+  sample_media_id: number;
+  copies: DuplicateCopy[];
+}
+
+export interface DuplicatesData {
+  groups: DuplicateGroup[];
+  total_groups: number;
+  total_wasted_bytes: number;
 }
 
 export interface Tag {

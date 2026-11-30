@@ -12,7 +12,15 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from triptych.api import routes_actions, routes_drive, routes_library, routes_settings, routes_tags
+from triptych.api import (
+    routes_actions,
+    routes_archives,
+    routes_drive,
+    routes_duplicates,
+    routes_library,
+    routes_settings,
+    routes_tags,
+)
 from triptych.api.deps import StateDep
 from triptych.api.http import NO_STORE
 from triptych.config import Config
@@ -132,6 +140,8 @@ def create_app(config: Config, state: AppState | None = None) -> FastAPI:
     app.include_router(routes_tags.router)
     app.include_router(routes_actions.router)
     app.include_router(routes_drive.router)
+    app.include_router(routes_duplicates.router)
+    app.include_router(routes_archives.router)
 
     if config.web_dist is not None:
         _mount_spa(app, config.web_dist)

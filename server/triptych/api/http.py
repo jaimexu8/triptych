@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
@@ -66,13 +66,18 @@ def _stream_fd(opened: OpenedFile, start: int, end: int) -> Iterator[bytes]:
         os.close(opened.fd)
 
 
-def fd_response(request: Request, opened: OpenedFile, media_type: str) -> Response:
-    size = opened.size
+def range_response(
+    request: Request,
+    size: int,
+    media_type: str,
+    body: Callable[[int, int], Iterator[bytes]],
+    on_refused: Callable[[], None] = lambda: None,
+) -> Response:
     base = {**NO_STORE, "Accept-Ranges": "bytes"}
     try:
         span = _byte_range(request, size)
     except _UnsatisfiableRangeError:
-        os.close(opened.fd)
+        on_refused()
         return Response(status_code=416, headers={**base, "Content-Range": f"bytes */{size}"})
     if span is None:
         start, end, status = 0, size - 1, 200
@@ -81,4 +86,14 @@ def fd_response(request: Request, opened: OpenedFile, media_type: str) -> Respon
         start, end = span
         status = 206
         headers = {**base, "Content-Length": str(end - start + 1), "Content-Range": f"bytes {start}-{end}/{size}"}
-    return StreamingResponse(_stream_fd(opened, start, end), status_code=status, media_type=media_type, headers=headers)
+    return StreamingResponse(body(start, end), status_code=status, media_type=media_type, headers=headers)
+
+
+def fd_response(request: Request, opened: OpenedFile, media_type: str) -> Response:
+    return range_response(
+        request,
+        opened.size,
+        media_type,
+        lambda start, end: _stream_fd(opened, start, end),
+        lambda: os.close(opened.fd),
+    )

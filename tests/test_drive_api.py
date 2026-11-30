@@ -10,6 +10,8 @@ from conftest import PASSPHRASE, FakeClock
 from triptych.api.app import create_app
 from triptych.config import Config
 from triptych.drive.fake import FakeDrive
+from triptych.jobs import Priority
+from triptych.library.assets import NotGeneratedError
 from triptych.session import AppState
 
 
@@ -77,3 +79,66 @@ def test_drive_folder_importance_covers_its_files(api: tuple[TestClient, AppStat
         .fetchone()
     )
     assert row[0] == 1
+
+
+def drive_media(client: TestClient, root: int, *path: str) -> dict[str, object]:
+    folder = root
+    for name in path[:-1]:
+        page = client.get("/api/browse", params={"view": "folder", "folder_id": folder}).json()
+        folder = next(i["id"] for i in page["items"] if i["name"] == name)
+    page = client.get("/api/browse", params={"view": "folder", "folder_id": folder}).json()
+    return next(i for i in page["items"] if i["name"] == path[-1])
+
+
+def test_drive_files_stream_with_ranges(api: tuple[TestClient, AppState], library: Path) -> None:
+    client, _ = api
+    root = client.post("/api/drive/sync").json()["root_folder_id"]
+    eiffel = drive_media(client, root, "Paris", "eiffel.png")
+    content = (library / "Paris/eiffel.png").read_bytes()
+
+    part = client.get(f"/api/media/{eiffel['id']}/file", headers={"Range": "bytes=10-99"})
+    assert part.status_code == 206
+    assert part.headers["content-range"] == f"bytes 10-99/{len(content)}"
+    assert part.headers["cache-control"] == "no-store"
+    assert part.content == content[10:100]
+    whole = client.get(f"/api/media/{eiffel['id']}/file")
+    assert whole.status_code == 200
+    assert whole.content == content
+
+
+def test_drive_images_get_display_copies_and_missing_thumbnails(api: tuple[TestClient, AppState]) -> None:
+    client, state = api
+    root = client.post("/api/drive/sync").json()["root_folder_id"]
+    eiffel = drive_media(client, root, "Paris", "eiffel.png")
+    state.services().assets.ensure(int(str(eiffel["id"])), "display", Priority.INTERACTIVE)
+    state.services().work.drain()
+    display = client.get(f"/api/media/{eiffel['id']}/display")
+    assert display.status_code == 200
+    assert display.content[:3] == b"\xff\xd8\xff"
+
+    night = drive_media(client, root, "Paris", "night.heic")
+    client.post("/api/thumbs/request", json={"ids": [night["id"]]})
+    state.services().work.drain()
+    thumb = client.get(f"/api/media/{night['id']}/thumb")
+    assert thumb.status_code == 200
+    assert thumb.content[:3] == b"\xff\xd8\xff"
+
+
+def test_drive_files_fail_cleanly_offline(api: tuple[TestClient, AppState], drive: FakeDrive) -> None:
+    client, _ = api
+    root = client.post("/api/drive/sync").json()["root_folder_id"]
+    square = drive_media(client, root, "square.png")
+    drive.offline = True
+    assert client.get(f"/api/media/{square['id']}/file").status_code == 503
+
+
+def test_an_unreadable_drive_image_is_marked_like_a_local_one(api: tuple[TestClient, AppState]) -> None:
+    client, state = api
+    root = client.post("/api/drive/sync").json()["root_folder_id"]
+    broken = drive_media(client, root, "broken.jpg")
+    future = state.services().assets.ensure(int(str(broken["id"])), "thumb", Priority.INTERACTIVE)
+    state.services().work.drain()
+    with pytest.raises(NotGeneratedError):
+        future.result()
+    errors = client.get("/api/errors").json()["errors"]
+    assert any(e["path"].endswith("broken.jpg") for e in errors)

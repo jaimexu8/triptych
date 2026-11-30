@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import concurrent.futures
+import itertools
 import os
+from collections.abc import Iterator
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -9,9 +11,10 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from triptych.api.deps import ServicesDep, StateDep
-from triptych.api.http import NO_STORE, bytes_response, fd_response
+from triptych.api.http import NO_STORE, bytes_response, fd_response, range_response
 from triptych.catalog.db import Row, transaction
 from triptych.contained import OpenedFile, SourceRoot, UnsafePathError, open_contained_fd
+from triptych.drive.client import DriveError
 from triptych.jobs import Priority
 from triptych.library import browse
 from triptych.library.assets import AssetKind, NotGeneratedError
@@ -250,9 +253,29 @@ def request_thumbs(body: ThumbRequest, services: ServicesDep) -> None:
             services.assets.ensure(media_id, "thumb", Priority.INTERACTIVE)
 
 
+def _drive_response(services: Services, row: Row, request: Request) -> Response:
+    reader = services.drive_reader
+    if reader is None:
+        raise HTTPException(status_code=404, detail="media is not available")
+    file_id = str(row["drive_file_id"])
+    size = int(row["size_bytes"])
+
+    def body(start: int, end: int) -> Iterator[bytes]:
+        pieces = reader.read(file_id, start, end)
+        try:
+            first = next(pieces, b"")
+        except DriveError as exc:
+            raise HTTPException(status_code=503, detail="Google Drive can't be reached") from exc
+        return itertools.chain([first], pieces)
+
+    return range_response(request, size, MIME.get(row["ext"], "application/octet-stream"), body)
+
+
 @router.get("/media/{media_id}/file")
 def media_file(media_id: int, request: Request, services: ServicesDep) -> Response:
     row = _media_row(services, media_id)
+    if row["source"] == "drive":
+        return _drive_response(services, row, request)
     _, _, opened = _open_local(services, row)
     return fd_response(request, opened, MIME.get(row["ext"], "application/octet-stream"))
 
@@ -370,11 +393,11 @@ def index_errors(
     rows = (
         services.catalog.conn()
         .execute(
-            "SELECT m.id, m.rel_path, m.error, lf.host_path FROM media m "
-            "JOIN local_folder lf ON lf.id = m.local_folder_id "
-            "WHERE m.status = 'error' ORDER BY m.local_folder_id, m.rel_path LIMIT ?",
+            "SELECT m.id, m.rel_path, m.error, COALESCE(lf.host_path, 'My Drive') AS base FROM media m "
+            "LEFT JOIN local_folder lf ON lf.id = m.local_folder_id "
+            "WHERE m.status = 'error' ORDER BY m.source DESC, m.local_folder_id, m.rel_path LIMIT ?",
             (limit,),
         )
         .fetchall()
     )
-    return {"errors": [{"id": r["id"], "path": f"{r['host_path']}/{r['rel_path']}", "error": r["error"]} for r in rows]}
+    return {"errors": [{"id": r["id"], "path": f"{r['base']}/{r['rel_path']}", "error": r["error"]} for r in rows]}

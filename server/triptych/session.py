@@ -18,6 +18,7 @@ from triptych.config import Config, OutsideMountError, normalize_host_path
 from triptych.contained import SourceRoot, UnsafePathError, open_contained_dir
 from triptych.drive.client import DriveClient
 from triptych.drive.fake import FakeDrive
+from triptych.drive.reader import DriveReader
 from triptych.drive.sync import DrivePoller, DriveSync
 from triptych.jobs import Priority, WorkQueue
 from triptych.library.assets import Assets, ReelSettings
@@ -80,6 +81,7 @@ class Services:
     settings: dict[str, Any] = field(default_factory=dict[str, Any])
     edits: threading.RLock = field(default_factory=threading.RLock)
     drive: DriveClient | None = None
+    drive_reader: DriveReader | None = None
     drive_sync: DriveSync | None = None
     drive_poller: DrivePoller | None = None
 
@@ -214,12 +216,14 @@ class AppState:
         roots, stores = self._open_sources(catalog, passphrase)
         work = WorkQueue(config.workers if self._start_background else 0)
         thumbs = BlobStore(config.thumbs_dir, key.derive("thumbs"))
+        reader = DriveReader(self._drive) if self._drive is not None else None
         assets = Assets(
             catalog,
             thumbs,
             work=work,
             roots=roots,
             drive=self._drive,
+            drive_reader=reader,
             reel_settings=lambda: self.services().reel_settings(),
             on_change=self.bump,
         )
@@ -235,6 +239,7 @@ class AppState:
         services = Services(key, catalog, thumbs, work, assets, indexer, watcher, roots, stores, current_settings)
         if self._drive is not None:
             services.drive = self._drive
+            services.drive_reader = reader
             services.drive_sync = DriveSync(catalog, self._drive, self.bump)
             if self._start_background:
                 services.drive_poller = DrivePoller(

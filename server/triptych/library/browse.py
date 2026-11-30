@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
 from triptych.catalog.db import Connection, Row
+from triptych.library.search_compiler import compile_query
 
 View = Literal["sources", "folder", "all", "recent"]
 SortField = Literal[
@@ -55,6 +56,7 @@ class BrowseQuery:
     sort: SortField = "name"
     desc: bool = False
     seed: int = 0
+    search: str = ""
 
 
 @dataclass
@@ -106,24 +108,39 @@ def _folder_row(conn: Connection, folder_id: int) -> Row:
 
 def _media_where(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, ...]] | None:
     visible = "m.status != 'missing'"
-    if q.view == "sources":
-        return None
-    if q.view == "all":
-        return f"{visible} AND m.type IN ('image', 'video')", ()
-    if q.view == "recent":
-        return f"{visible} AND m.last_opened_at IS NOT NULL", ()
-    if q.folder_id is None:
+    base: tuple[str, tuple[object, ...]] | None
+    if q.search and q.view == "sources":
+        base = (f"{visible} AND m.type IN ('image', 'video')", ())
+    elif q.view == "sources":
+        base = None
+    elif q.view == "all":
+        base = (f"{visible} AND m.type IN ('image', 'video')", ())
+    elif q.view == "recent":
+        base = (f"{visible} AND m.last_opened_at IS NOT NULL", ())
+    elif q.folder_id is None:
         raise UnknownFolderError(None)
-    folder = _folder_row(conn, q.folder_id)
-    if not q.flat:
-        return f"{visible} AND m.folder_id = ?", (q.folder_id,)
-    rel = folder["rel_path"]
-    if not rel:
-        return f"{visible} AND m.local_folder_id = ?", (folder["local_folder_id"],)
-    return (
-        f"{visible} AND m.local_folder_id = ? AND m.rel_path >= ? AND m.rel_path < ?",
-        (folder["local_folder_id"], rel + "/", rel + "0"),
-    )
+    else:
+        folder = _folder_row(conn, q.folder_id)
+        if not q.flat:
+            base = (f"{visible} AND m.folder_id = ?", (q.folder_id,))
+        else:
+            rel = folder["rel_path"]
+            if not rel:
+                base = (f"{visible} AND m.local_folder_id = ?", (folder["local_folder_id"],))
+            else:
+                base = (
+                    f"{visible} AND m.local_folder_id = ? AND m.rel_path >= ? AND m.rel_path < ?",
+                    (folder["local_folder_id"], rel + "/", rel + "0"),
+                )
+
+    if base is None:
+        return None
+
+    if q.search:
+        s_where, s_params = compile_query(q.search, conn, q.folder_id)
+        return (f"{base[0]} AND ({s_where})", base[1] + tuple(s_params))
+
+    return base
 
 
 def _folder_where(q: BrowseQuery) -> tuple[str, tuple[object, ...]] | None:
@@ -159,7 +176,7 @@ def _folder_rows(conn: Connection, q: BrowseQuery, offset: int, limit: int) -> l
     if fw is None or limit <= 0:
         return []
     sql = (
-        "SELECT f.id, f.name, f.rel_path, f.local_folder_id, lf.state AS source_state FROM folder f "
+        "SELECT f.id, f.name, f.rel_path, f.local_folder_id, f.important, lf.state AS source_state FROM folder f "
         f"LEFT JOIN local_folder lf ON lf.id = f.local_folder_id WHERE {fw[0]} "
         f"ORDER BY {folder_order(q.sort, q.desc)} LIMIT ? OFFSET ?"
     )
@@ -197,6 +214,7 @@ def folder_item(row: Row) -> dict[str, object]:
         "id": row["id"],
         "name": row["name"],
         "unavailable": row["source_state"] == "unavailable",
+        "important": bool(row["important"]),
     }
 
 
@@ -256,6 +274,46 @@ def summarize(conn: Connection, q: BrowseQuery, sel: Selection) -> tuple[int, in
     if not sel.all:
         return media_count + folder_count, media_bytes
     return nf + nm - media_count - folder_count, total_bytes - media_bytes
+
+
+def resolve(conn: Connection, q: BrowseQuery, sel: Selection) -> tuple[list[int], list[int]]:
+    mw = _media_where(conn, q)
+    fw = _folder_where(q)
+    op = "NOT IN" if sel.all else "IN"
+    conn.execute("BEGIN")
+    try:
+        _stage_ids(conn, "selected_media", sel.media)
+        _stage_ids(conn, "selected_folder", sel.folders)
+        folders: list[int] = []
+        media: list[int] = []
+        if fw is not None:
+            folders = [
+                int(r[0])
+                for r in conn.execute(
+                    f"SELECT f.id FROM folder f WHERE {fw[0]} AND f.id {op} (SELECT id FROM temp.selected_folder) "
+                    f"ORDER BY {folder_order(q.sort, q.desc)}",
+                    fw[1],
+                )
+            ]
+        if mw is not None:
+            if q.view == "recent":
+                order, args = "m.last_opened_at DESC, m.id DESC", ()
+            else:
+                order, args = media_order(q.sort, q.desc, q.seed)
+            media = [
+                int(r[0])
+                for r in conn.execute(
+                    f"SELECT m.id FROM media m WHERE {mw[0]} AND m.id {op} (SELECT id FROM temp.selected_media) "
+                    f"ORDER BY {order}",
+                    (*mw[1], *args),
+                )
+            ]
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+    return folders, media
 
 
 def breadcrumb(conn: Connection, folder_id: int) -> list[dict[str, object]]:

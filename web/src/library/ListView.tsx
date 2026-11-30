@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { formatBytes, formatDate, formatDuration } from "./format";
 import { requestThumbs, thumbUrl } from "./media";
 import type { PagedList } from "./pagedList";
+import { type ItemHandlers, useItemEvents } from "./itemEvents";
 import { isSelected, type Selection } from "./selection";
 import type { Item, ListColumns, MediaItem } from "./types";
 import { useVirtualRows } from "./virtual";
@@ -52,16 +53,45 @@ export const COLUMNS: Column[] = [
   { id: "tags", label: "Tags", width: 70, render: (item) => (media(item)?.tag_count ? String(media(item)?.tag_count) : "") },
 ];
 
-interface Props {
+interface Props extends ItemHandlers {
   list: PagedList;
   version: number;
   selection: Selection;
   focusIndex: number | null;
   columns: ListColumns;
   onColumns: (columns: ListColumns) => void;
-  onItemClick: (index: number, item: Item, event: React.MouseEvent) => void;
-  onOpen: (index: number) => void;
   onBackground: () => void;
+}
+
+function ListRow({
+  item,
+  index,
+  top,
+  selected,
+  focused,
+  cols,
+  handlers,
+}: {
+  item: Item | undefined;
+  index: number;
+  top: number;
+  selected: boolean;
+  focused: boolean;
+  cols: Column[];
+  handlers: ItemHandlers;
+}) {
+  const { over, events } = useItemEvents(index, item, handlers);
+  const classes = ["list-row", selected ? "selected" : "", focused ? "focused" : "", over ? "drop-over" : ""];
+  return (
+    <div className={classes.join(" ")} style={{ top, height: ROW }} role="row" aria-selected={selected} {...events}>
+      {item &&
+        cols.map((c) => (
+          <div key={c.id} className={`col ${c.id}`} style={{ width: c.width, flex: "none" }}>
+            {c.render(item)}
+          </div>
+        ))}
+    </div>
+  );
 }
 
 export function orderedColumns(config: ListColumns): Column[] {
@@ -199,29 +229,17 @@ export function ListView(props: Props) {
       <div style={{ height: virtual.totalSize + 30, position: "relative", minWidth: totalWidth }}>
         {rows.map((row) => {
           const item = list.item(row.index);
-          const selected = item ? isSelected(selection, item.key) : false;
-          const classes = ["list-row", selected ? "selected" : "", focusIndex === row.index ? "focused" : ""];
           return (
-            <div
+            <ListRow
               key={item?.key ?? `slot-${String(row.index)}`}
-              className={classes.join(" ")}
-              style={{ top: row.start, height: ROW }}
-              role="row"
-              aria-selected={selected}
-              onClick={(e) => {
-                if (item) props.onItemClick(row.index, item, e);
-              }}
-              onDoubleClick={() => {
-                props.onOpen(row.index);
-              }}
-            >
-              {item &&
-                cols.map((c) => (
-                  <div key={c.id} className={`col ${c.id}`} style={{ width: c.width, flex: "none" }}>
-                    {c.render(item)}
-                  </div>
-                ))}
-            </div>
+              item={item}
+              index={row.index}
+              top={row.start}
+              selected={item ? isSelected(selection, item.key) : false}
+              focused={focusIndex === row.index}
+              cols={cols}
+              handlers={props}
+            />
           );
         })}
       </div>

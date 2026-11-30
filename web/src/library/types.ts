@@ -18,6 +18,7 @@ export interface FolderItem {
   id: number;
   name: string;
   unavailable: boolean;
+  important: boolean;
 }
 
 export interface MediaItem {
@@ -65,6 +66,7 @@ export interface BrowseParams {
   sort: SortField;
   desc: boolean;
   seed: number;
+  search?: string | undefined;
 }
 
 export interface MediaInfo {
@@ -86,7 +88,12 @@ export interface MediaInfo {
   folder_id: number | null;
   breadcrumb: Crumb[];
   tags: string[];
+  tag_details?: { id: number; name: string; color: string | null; group_id: number | null; group_name: string | null }[];
   important: boolean;
+  important_direct?: boolean;
+  important_via_folder?: boolean;
+  important_via_tag?: boolean;
+  importance_reason: string | null;
   view: "image" | "display" | "video" | "stream" | "none";
 }
 
@@ -121,6 +128,65 @@ export interface Settings {
   focus_info_visible: boolean;
   video_loop: boolean;
   video_muted: boolean;
+  auto_advance: boolean;
+  auto_advance_trash: boolean;
+  auto_advance_move: boolean;
+  auto_advance_tag: boolean;
+  hotkeys: Record<string, string>;
+  recent_move_targets: number[];
+}
+
+export interface Tag {
+  id: number;
+  name: string;
+  path: string;
+  group_id: number | null;
+  color: string | null;
+  custom_color: string | null;
+  pinned_slot: number | null;
+  implies_important: boolean;
+  media_count: number;
+}
+
+export interface TagGroup {
+  id: number;
+  name: string;
+  parent_id: number | null;
+  color: string | null;
+  exclusive: boolean;
+  implies_important: boolean;
+  tag_count: number;
+}
+
+export interface PinnedTag {
+  slot: number;
+  tag: Pick<Tag, "id" | "name" | "group_id" | "color" | "pinned_slot" | "implies_important">;
+}
+
+export interface SavedView {
+  id: number;
+  name: string;
+  query: string;
+  important: boolean;
+  created_at: number;
+}
+
+export interface ActionBatch {
+  batch_id: string;
+  action: string;
+  description: string;
+  item_count: number;
+  at: number;
+  undone: boolean;
+}
+
+export interface FolderEntry {
+  id: number;
+  name: string;
+  rel_path: string;
+  parent_id: number | null;
+  local_folder_id: number;
+  host_path: string;
 }
 
 export interface ListColumns {
@@ -164,3 +230,8 @@ export const SORT_LABELS: Record<SortField, string> = {
   taken: "Date taken",
   importance: "Importance",
 };
+
+export interface Targets {
+  media_ids: number[];
+  folder_ids: number[];
+}

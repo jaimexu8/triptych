@@ -75,6 +75,7 @@ class Services:
     roots: dict[int, SourceRoot]
     folder_stores: dict[int, FolderStore]
     settings: dict[str, Any] = field(default_factory=dict[str, Any])
+    edits: threading.RLock = field(default_factory=threading.RLock)
 
     def reel_settings(self) -> ReelSettings:
         return ReelSettings(int(self.settings["reel_clip_ms"]), int(self.settings["reel_max_clips"]))
@@ -106,6 +107,7 @@ class AppState:
         self._failures = 0
         self._next_attempt = 0.0
         self._last_activity = clock()
+        self._history_started = False
         self.generation = 0
 
     @property
@@ -216,6 +218,9 @@ class AppState:
         indexer = Indexer(catalog, roots, self.bump, on_indexed)
         watcher = Watcher({k: r.path for k, r in roots.items()}, indexer.post) if self._start_background else None
         services = Services(key, catalog, thumbs, work, assets, indexer, watcher, roots, stores, current_settings)
+        if not self._history_started:
+            _clear_history(catalog)
+            self._history_started = True
         self._services = services
         self._last_activity = self._clock()
         if self._start_background:
@@ -304,8 +309,11 @@ class AppState:
     ) -> tuple[SourceRoot, FolderStore]:
         config = self.config
         root = config.source_root(host_path)
-        os.close(open_contained_dir(root))
-        location = locate(root.path, host_path, config.central_folder_stores)
+        dir_fd = open_contained_dir(root)
+        try:
+            location = locate(root.path, host_path, config.central_folder_stores, dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
         vault, folder_key = open_vault(location, passphrase, config.kdf, cached)
         with transaction(conn):
             conn.execute(
@@ -391,6 +399,12 @@ class AppState:
                 store.close()
             self.bump()
 
+    def quit(self) -> None:
+        with self._lock:
+            if self._services is not None:
+                _clear_history(self._services.catalog)
+            self.lock()
+
     def lock(self) -> None:
         with self._lock:
             services = self._services
@@ -428,3 +442,8 @@ class AppState:
         services = self.services()
         services.settings = settings_mod.save(services.catalog.conn(), changes)
         return services.settings
+
+
+def _clear_history(catalog: Catalog) -> None:
+    with transaction(catalog.conn()) as conn:
+        conn.execute("DELETE FROM action_log")

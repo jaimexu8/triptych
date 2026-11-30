@@ -135,7 +135,7 @@ After the passphrase, Triptych opens to a file explorer like Google Drive's: the
 
 **Local folder sources**
 
-- Add or remove local folders in Settings › Local folders, or with `triptych add <path>`. Each folder is mounted into the Docker container, so adding or removing one restarts the container (about 5 s) and asks for the passphrase again.
+- Add or remove local folders in Settings › Local folders. Each folder is mounted into the Docker container, so adding or removing one restarts the container (about 5 s) and asks for the passphrase again.
 - On first open, Triptych creates `<path>/.triptych/` to hold that folder's tags and indexes the folder in the background. Thumbnails and reels go to the central encrypted cache in `~/Triptych`, never into the folder. The grid shows files as soon as they are found.
 - A file watcher picks up added, renamed and deleted files while the app is running. A rescan on open catches changes made while it was closed.
 - Moved or renamed files keep their tags. Files are matched by a content hash when the path changes.

@@ -1,0 +1,187 @@
+import { expect, type Page, test } from "@playwright/test";
+
+const ENTER = `/api/enter?t=${process.env.TRIPTYCH_E2E_TOKEN ?? ""}`;
+
+async function openFolder(page: Page, ...path: string[]) {
+  await page.goto(ENTER);
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+  for (const name of path) {
+    await page.getByRole("gridcell", { name, exact: true }).dblclick();
+    await expect(page.getByLabel("Path").getByRole("button", { name, exact: true })).toBeVisible();
+  }
+}
+
+function tile(page: Page, name: string) {
+  return page.getByRole("gridcell", { name, exact: true });
+}
+
+function toast(page: Page, text: string | RegExp) {
+  return page.locator(".toast").filter({ hasText: text });
+}
+
+async function openSettings(page: Page) {
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Settings" }).click();
+}
+
+test("a favorite tag toggles with its number key and undoes with Ctrl+Z", async ({ page }) => {
+  await page.goto(ENTER);
+  await openSettings(page);
+  await page.getByLabel("New tag name").fill("Keep");
+  await page.getByRole("button", { name: "Add tag" }).click();
+  await page.getByRole("region", { name: "Tags" }).getByRole("button", { name: /^Keep/ }).click();
+  await page.getByLabel("Favorite slot").selectOption("1");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toHaveText("Saved tag Keep");
+
+  await openFolder(page, "Paris");
+  await tile(page, "eiffel.png").click();
+  const chip = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /Keep/ });
+  await page.keyboard.press("1");
+  await expect(toast(page, "Tagged Keep")).toBeVisible();
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
+
+  await tile(page, "louvre.webp").click({ modifiers: ["ControlOrMeta"] });
+  await expect(chip).toHaveAttribute("aria-pressed", "mixed");
+  await page.keyboard.press("1");
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(toast(page, "Undone: Tag 1 item")).toBeVisible();
+  await expect(chip).toHaveAttribute("aria-pressed", "mixed");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(chip).toHaveAttribute("aria-pressed", "false");
+});
+
+test("select all then Delete asks once, and undo brings everything back", async ({ page }) => {
+  await openFolder(page, "Trips", "2023");
+  await expect(page.getByRole("gridcell")).toHaveCount(12);
+  await tile(page, "beach_1.jpg").click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Delete");
+  const dialog = page.getByRole("alertdialog", { name: "Move to trash?" });
+  await expect(dialog).toContainText("12 items");
+  await dialog.getByRole("button", { name: "Move to trash" }).click();
+  await expect(page.getByText("This folder is empty.")).toBeVisible();
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(page.getByRole("gridcell")).toHaveCount(12);
+});
+
+test("copy and paste puts a copy in another folder", async ({ page }) => {
+  await openFolder(page, "Paris");
+  await tile(page, "eiffel.png").click();
+  await page.keyboard.press("ControlOrMeta+c");
+  await page.getByLabel("Path").getByRole("button", { name: "library" }).click();
+  await tile(page, "Family").dblclick();
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect(toast(page, "Copied 1 item")).toBeVisible();
+  await expect(tile(page, "eiffel.png")).toBeVisible();
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(tile(page, "eiffel.png")).toHaveCount(0);
+});
+
+test("dragging a file onto a folder moves it there", async ({ page }) => {
+  await openFolder(page);
+  await tile(page, "square.png").dragTo(tile(page, "Paris"));
+  await expect(toast(page, "Moved 1 item")).toBeVisible();
+  await expect(tile(page, "square.png")).toHaveCount(0);
+  await tile(page, "Paris").dblclick();
+  await expect(tile(page, "square.png")).toBeVisible();
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(tile(page, "square.png")).toHaveCount(0);
+});
+
+test("batch rename previews the new names and applies them", async ({ page }) => {
+  await openFolder(page, "Trips", "2024");
+  await tile(page, "img1.jpg").click();
+  await tile(page, "img2.jpg").click({ modifiers: ["ControlOrMeta"] });
+  await page.keyboard.press("F2");
+  await page.getByPlaceholder(/vacation/).fill("trip_{n:02}");
+  await expect(page.getByRole("cell", { name: "trip_02.jpg" })).toBeVisible();
+  await page.getByRole("button", { name: "Apply rename" }).click();
+  await expect(tile(page, "trip_01.jpg")).toBeVisible();
+  await expect(tile(page, "trip_02.jpg")).toBeVisible();
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(tile(page, "img1.jpg")).toBeVisible();
+});
+
+test("rename keeps the extension and shows why a name is refused", async ({ page }) => {
+  await openFolder(page, "Trips", "2023");
+  await tile(page, "beach_1.jpg").click();
+  await page.keyboard.press("F2");
+  await page.keyboard.type("beach_2");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText(/already exists/)).toBeVisible();
+
+  await page.getByLabel("New name").fill("sunset.jpg");
+  await page.keyboard.press("Enter");
+  await expect(tile(page, "sunset.jpg")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(tile(page, "beach_1.jpg")).toBeVisible();
+});
+
+test("T opens the tag picker, ? shows the hotkeys and / focuses search", async ({ page }) => {
+  await openFolder(page, "Paris");
+  await tile(page, "cafe.gif").click();
+  await page.keyboard.press("t");
+  await expect(page.getByPlaceholder("Search or add tag…")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("?");
+  const sheet = page.getByRole("dialog", { name: "Hotkeys" });
+  await expect(sheet.getByRole("cell", { name: "Undo", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await page.keyboard.press("/");
+  await expect(page.getByPlaceholder(/Search or filter/)).toBeFocused();
+});
+
+test("a remapped hotkey runs its action", async ({ page }) => {
+  await page.goto(ENTER);
+  await openSettings(page);
+  const row = page.getByRole("row", { name: /^Trash/ });
+  await row.getByRole("button", { name: "Change" }).click();
+  await page.keyboard.press("x");
+  await expect(row.locator("kbd")).toHaveText(["X"]);
+
+  await openFolder(page, "Family", "Bob");
+  await tile(page, "hike.jpg").click();
+  await page.keyboard.press("x");
+  await expect(toast(page, "Moved 1 item to trash")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(tile(page, "hike.jpg")).toBeVisible();
+
+  await openSettings(page);
+  await page.getByRole("button", { name: "Reset all hotkeys" }).click();
+  await expect(row.locator("kbd")).toHaveText(["Delete", "Backspace", /Backspace/]);
+});
+
+test("marking a folder Important covers the files inside it", async ({ page }) => {
+  await openFolder(page);
+  await tile(page, "Family").click();
+  await page.keyboard.press("i");
+  await expect(toast(page, "Marked 1 item important")).toBeVisible();
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "★ Important" }).click();
+  await expect(tile(page, "birthday.jpg")).toBeVisible();
+  await expect(tile(page, "hike.jpg")).toBeVisible();
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(page.getByText("No files marked as important yet.")).toBeVisible();
+});
+
+test("trash auto-advances to the next file", async ({ page }) => {
+  await openFolder(page, "Paris");
+  await tile(page, "eiffel.png").click();
+  await page.keyboard.press("Delete");
+  await expect(toast(page, "Moved 1 item to trash")).toBeVisible();
+  await expect(tile(page, "eiffel.png")).toHaveCount(0);
+  await expect(tile(page, "louvre.webp")).toHaveAttribute("aria-selected", "true");
+
+  await page.keyboard.press("Delete");
+  await expect(tile(page, "night.heic")).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(page.getByRole("gridcell")).toHaveCount(4);
+});

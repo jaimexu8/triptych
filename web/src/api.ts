@@ -2,8 +2,18 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly response: Response,
+    detail: string | null,
   ) {
-    super(`request failed with ${String(status)}`);
+    super(detail ?? `request failed with ${String(status)}`);
+  }
+}
+
+async function readDetail(response: Response): Promise<string | null> {
+  try {
+    const body = (await response.clone().json()) as { detail?: unknown };
+    return typeof body.detail === "string" ? body.detail : null;
+  } catch {
+    return null;
   }
 }
 
@@ -21,7 +31,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
     lockedHandler();
     throw new LockedError("locked");
   }
-  if (!response.ok) throw new ApiError(response.status, response);
+  if (!response.ok) throw new ApiError(response.status, response, await readDetail(response));
   return response;
 }
 
@@ -31,7 +41,7 @@ export async function getJson<T>(path: string, params?: Record<string, string | 
   return (await response.json()) as T;
 }
 
-export async function send<T = undefined>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
+export async function send<T = undefined>(method: "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method };
   if (body !== undefined) {
     init.body = JSON.stringify(body);

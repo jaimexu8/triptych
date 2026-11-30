@@ -11,7 +11,7 @@ from typing import Literal
 from triptych.blobs import BlobStore
 from triptych.catalog.db import Catalog, Row, transaction
 from triptych.contained import OpenedFile, SourceRoot, UnsafePathError, open_contained, open_contained_fd
-from triptych.jobs import Priority, WorkQueue
+from triptych.jobs import ExpectedJobError, Priority, WorkQueue
 from triptych.media import imaging, video
 
 log = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ class Asset:
     meta: dict[str, object]
 
 
-class NotGeneratedError(Exception):
+class NotGeneratedError(ExpectedJobError):
     pass
 
 

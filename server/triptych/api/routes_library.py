@@ -33,9 +33,10 @@ class BrowseParams(BaseModel):
     sort: browse.SortField = "name"
     desc: bool = False
     seed: int = 0
+    search: str = ""
 
     def query(self) -> browse.BrowseQuery:
-        return browse.BrowseQuery(self.view, self.folder_id, self.flat, self.sort, self.desc, self.seed)
+        return browse.BrowseQuery(self.view, self.folder_id, self.flat, self.sort, self.desc, self.seed, self.search)
 
 
 BrowseQ = Annotated[BrowseParams, Query()]
@@ -97,6 +98,17 @@ def _parse_keys(keys: list[str]) -> tuple[set[int], set[int]]:
     return folders, media
 
 
+@router.post("/selection/resolve")
+def selection_resolve(body: SelectionBody, services: ServicesDep) -> dict[str, list[int]]:
+    q = _query(body.view)
+    folders, media = _parse_keys(body.keys)
+    try:
+        folder_ids, media_ids = browse.resolve(services.catalog.conn(), q, browse.Selection(body.all, folders, media))
+    except browse.UnknownFolderError as exc:
+        raise HTTPException(status_code=404, detail="no such folder") from exc
+    return {"media_ids": media_ids, "folder_ids": folder_ids}
+
+
 @router.post("/selection/summary")
 def selection_summary(body: SelectionBody, services: ServicesDep) -> dict[str, int]:
     q = _query(body.view)
@@ -147,6 +159,18 @@ def media_info(media_id: int, services: ServicesDep) -> dict[str, object]:
     else:
         view = "none"
     crumbs = browse.breadcrumb(services.catalog.conn(), row["folder_id"]) if row["folder_id"] else []
+    tag_rows = (
+        services.catalog.conn()
+        .execute(
+            "SELECT t.id, t.name, t.color, t.group_id, tg.name as group_name FROM media_tag mt "
+            "JOIN tag t ON t.id = mt.tag_id "
+            "LEFT JOIN tag_group tg ON tg.id = t.group_id "
+            "WHERE mt.media_id = ? ORDER BY t.name COLLATE NOCASE",
+            (media_id,),
+        )
+        .fetchall()
+    )
+
     return {
         "id": row["id"],
         "name": row["name"],
@@ -165,8 +189,20 @@ def media_info(media_id: int, services: ServicesDep) -> dict[str, object]:
         "error": row["error"],
         "folder_id": row["folder_id"],
         "breadcrumb": crumbs,
-        "tags": [],
+        "tags": [r["name"] for r in tag_rows],
+        "tag_details": [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "color": r["color"],
+                "group_id": r["group_id"],
+                "group_name": r["group_name"],
+            }
+            for r in tag_rows
+        ],
         "important": bool(row["important_effective"]),
+        "important_direct": bool(row["important"]),
+        "importance_reason": row["important_reason"],
         "view": view,
     }
 
@@ -264,6 +300,32 @@ def reel_bytes(media_id: int, request: Request, services: ServicesDep) -> Respon
     if found is None:
         return Response(status_code=404, headers=NO_STORE)
     return bytes_response(request, found.data, "video/mp4")
+
+
+@router.get("/folders")
+def list_folders(services: ServicesDep) -> dict[str, object]:
+    rows = (
+        services.catalog.conn()
+        .execute(
+            "SELECT f.id, f.name, f.rel_path, f.parent_id, f.local_folder_id, lf.host_path "
+            "FROM folder f JOIN local_folder lf ON lf.id = f.local_folder_id "
+            "ORDER BY lf.host_path, f.rel_path"
+        )
+        .fetchall()
+    )
+    return {
+        "folders": [
+            {
+                "id": r["id"],
+                "name": r["name"] or (r["host_path"].split("/")[-1] if r["host_path"] else "Folder"),
+                "rel_path": r["rel_path"],
+                "parent_id": r["parent_id"],
+                "local_folder_id": r["local_folder_id"],
+                "host_path": r["host_path"],
+            }
+            for r in rows
+        ]
+    }
 
 
 @router.get("/folders/{folder_id}/preview")

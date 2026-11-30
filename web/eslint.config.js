@@ -5,7 +5,7 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default defineConfig(
-  { ignores: ["dist", "node_modules"] },
+  { ignores: ["dist", "node_modules", "e2e/.dist", "test-results", "playwright-report"] },
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,
   ...tseslint.configs.stylisticTypeChecked,
@@ -14,7 +14,7 @@ export default defineConfig(
     languageOptions: {
       globals: globals.browser,
       parserOptions: {
-        projectService: { allowDefaultProject: ["vite.config.ts", "eslint.config.js"], defaultProject: "tsconfig.node.json" },
+        projectService: { allowDefaultProject: ["vite.config.ts", "eslint.config.js", "playwright.config.ts"], defaultProject: "tsconfig.node.json" },
         tsconfigRootDir: import.meta.dirname,
       },
     },

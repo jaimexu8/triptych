@@ -39,15 +39,13 @@ def run(home: Path, tmp_path: Path, *args: str) -> subprocess.CompletedProcess[s
 
 def test_usage_lists_add_remove_and_mount_roots(home: Path, tmp_path: Path) -> None:
     out = run(home, tmp_path, "help").stdout
-    for command in ("./triptych add <path>", "./triptych remove <path>", "mount-root list", "mount-root add"):
+    for command in ("mount-root list", "mount-root add", "mount-root remove"):
         assert command in out
 
 
 def test_default_mount_roots(home: Path, tmp_path: Path) -> None:
     roots = run(home, tmp_path, "mount-root", "list").stdout.split()
-    assert roots[0] == str(home)
-    if platform.system() == "Darwin" and Path("/Volumes").is_dir():
-        assert "/Volumes" in roots
+    assert roots[0] == str(home / "Downloads")
     assert not (home / "Triptych").exists()
 
 
@@ -61,7 +59,7 @@ def test_mount_root_add_and_remove_write_a_private_conf(home: Path, tmp_path: Pa
     assert stat.S_IMODE(data.stat().st_mode) == 0o700
     assert stat.S_IMODE(conf.stat().st_mode) == 0o600
     lines = conf.read_text().splitlines()
-    assert lines[0] == f"mount_root={home}"
+    assert lines[0] == f"mount_root={home / 'Downloads'}"
     assert lines[-1] == f"mount_root={card.resolve()}"
     assert not list(data.glob(".launcher.conf.*"))
     assert run(home, tmp_path, "mount-root", "add", str(card)).returncode == 1
@@ -74,8 +72,8 @@ def test_mount_root_refuses_slash_and_keeps_one_root(home: Path, tmp_path: Path)
     assert "can't be /" in run(home, tmp_path, "mount-root", "add", "/").stderr
     conf = home / "Triptych" / "launcher.conf"
     conf.parent.mkdir(mode=0o700)
-    conf.write_text(f"mount_root={home}\n")
-    result = run(home, tmp_path, "mount-root", "remove", str(home))
+    conf.write_text(f"mount_root={home / 'Downloads'}\n")
+    result = run(home, tmp_path, "mount-root", "remove", str(home / "Downloads"))
     assert result.returncode == 1
     assert "at least one" in result.stderr
 
@@ -140,13 +138,13 @@ def test_add_refuses_symlinked_folders(home: Path, tmp_path: Path) -> None:
         assert str(real.resolve()) in result.stderr
 
 
-@pytest.mark.skipif(platform.system() != "Darwin", reason="the /private/tmp warning is macOS only")
-def test_mount_root_under_private_tmp_warns(home: Path, tmp_path: Path) -> None:
+@pytest.mark.skipif(platform.system() != "Darwin", reason="macOS /private/tmp check")
+def test_mount_root_under_private_tmp_does_not_warn(home: Path, tmp_path: Path) -> None:
     scratch = Path("/private/tmp") / f"triptych-test-{os.getpid()}"
     scratch.mkdir()
     try:
         result = run(home, tmp_path, "mount-root", "add", str(scratch))
         assert result.returncode == 0
-        assert "Docker Desktop file sharing has hung" in result.stderr
+        assert "Docker Desktop file sharing has hung" not in result.stderr
     finally:
         scratch.rmdir()

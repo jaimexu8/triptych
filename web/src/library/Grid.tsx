@@ -3,7 +3,8 @@ import { requestThumbs } from "./media";
 import type { PagedList } from "./pagedList";
 import { indicesInRect, isSelected, type Selection } from "./selection";
 import { Tile } from "./Tile";
-import type { Item, MediaItem } from "./types";
+import type { ItemHandlers } from "./itemEvents";
+import type { MediaItem } from "./types";
 import { useVirtualRows } from "./virtual";
 
 const LABEL_HEIGHT = 30;
@@ -20,7 +21,7 @@ export interface RubberBand {
   done: boolean;
 }
 
-interface Props {
+interface Props extends ItemHandlers {
   list: PagedList;
   version: number;
   tileSize: number;
@@ -28,8 +29,6 @@ interface Props {
   focusIndex: number | null;
   hoverPreviews: boolean;
   onLayout: (layout: GridLayout) => void;
-  onItemClick: (index: number, item: Item, event: React.MouseEvent) => void;
-  onOpen: (index: number) => void;
   onBackground: () => void;
   onRubberBand: (band: RubberBand) => void;
 }
@@ -173,8 +172,12 @@ export function Grid(props: Props) {
                 selected={item ? isSelected(selection, item.key) : false}
                 focused={focusIndex === index}
                 hoverPreviews={hoverPreviews}
-                onClick={props.onItemClick}
+                dragType={props.dragType}
+                onItemClick={props.onItemClick}
+                onItemMenu={props.onItemMenu}
                 onOpen={props.onOpen}
+                onDragItem={props.onDragItem}
+                onDropOnFolder={props.onDropOnFolder}
               />,
             );
           }

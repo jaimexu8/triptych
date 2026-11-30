@@ -1,8 +1,19 @@
-import { useState } from "react";
+import { type RefObject, useState } from "react";
 import { formatBytes, formatCount } from "./format";
-import { SORT_LABELS, type Crumb, type SortField, type Source, type Status } from "./types";
+import { FilterPanel } from "./FilterPanel";
+import {
+  SORT_LABELS,
+  type Crumb,
+  type PinnedTag,
+  type SavedView,
+  type SortField,
+  type Source,
+  type Status,
+  type Tag,
+  type TagGroup,
+} from "./types";
 
-export type Place = "sources" | "folder" | "all" | "recent" | "settings";
+export type Place = "sources" | "folder" | "all" | "recent" | "important" | "settings";
 
 export interface Nav {
   view: Place;
@@ -10,18 +21,92 @@ export interface Nav {
   flat: boolean;
 }
 
-interface SidebarProps {
+interface DropTarget {
+  dragType: string;
+  onDropOnFolder: (folderId: number, copy: boolean) => void;
+}
+
+function useDrop(folderId: number | null, target: DropTarget) {
+  const [over, setOver] = useState(false);
+  if (folderId === null) return { over: false, handlers: {} };
+  return {
+    over,
+    handlers: {
+      onDragOver: (e: React.DragEvent) => {
+        if (!e.dataTransfer.types.includes(target.dragType)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
+        setOver(true);
+      },
+      onDragLeave: () => {
+        setOver(false);
+      },
+      onDrop: (e: React.DragEvent) => {
+        e.preventDefault();
+        setOver(false);
+        target.onDropOnFolder(folderId, e.altKey);
+      },
+    },
+  };
+}
+
+function FolderButton({
+  folderId,
+  target,
+  className,
+  children,
+  ...rest
+}: {
+  folderId: number | null;
+  target: DropTarget;
+  className?: string;
+  children: React.ReactNode;
+} & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  const drop = useDrop(folderId, target);
+  return (
+    <button className={[className, drop.over ? "drop-over" : ""].filter(Boolean).join(" ")} {...rest} {...drop.handlers}>
+      {children}
+    </button>
+  );
+}
+
+interface SidebarProps extends DropTarget {
   nav: Nav;
   sources: Source[];
   rootFolderId: number | null;
+  savedViews: SavedView[];
+  tags: Tag[];
   onNavigate: (nav: Nav) => void;
+  onSelectSavedView: (view: SavedView) => void;
+  onToggleSavedViewImportant: (view: SavedView) => void;
+  onDeleteSavedView: (view: SavedView) => void;
+  onSelectTag: (tag: Tag) => void;
+  onOpenHistory: () => void;
   onLock: () => void;
   onQuit: () => void;
 }
 
-export function Sidebar({ nav, sources, rootFolderId, onNavigate, onLock, onQuit }: SidebarProps) {
+export function Sidebar({
+  nav,
+  sources,
+  rootFolderId,
+  savedViews,
+  tags,
+  dragType,
+  onDropOnFolder,
+  onNavigate,
+  onSelectSavedView,
+  onToggleSavedViewImportant,
+  onDeleteSavedView,
+  onSelectTag,
+  onOpenHistory,
+  onLock,
+  onQuit,
+}: SidebarProps) {
+  const target = { dragType, onDropOnFolder };
   const current = (view: Place, folderId: number | null = null) =>
     nav.view === view && (folderId === null || rootFolderId === folderId) ? "page" : undefined;
+
   return (
     <nav className="sidebar" aria-label="Library">
       <button
@@ -34,8 +119,10 @@ export function Sidebar({ nav, sources, rootFolderId, onNavigate, onLock, onQuit
       </button>
       {sources.map((s) =>
         s.root_folder_id === null ? null : (
-          <button
+          <FolderButton
             key={s.id}
+            folderId={s.root_folder_id}
+            target={target}
             className="indent"
             title={s.path}
             aria-current={current("folder", s.root_folder_id)}
@@ -44,7 +131,7 @@ export function Sidebar({ nav, sources, rootFolderId, onNavigate, onLock, onQuit
             }}
           >
             {s.path.split("/").filter(Boolean).pop() ?? s.path}
-          </button>
+          </FolderButton>
         ),
       )}
       <button
@@ -63,7 +150,83 @@ export function Sidebar({ nav, sources, rootFolderId, onNavigate, onLock, onQuit
       >
         Recent
       </button>
+      <button
+        aria-current={current("important")}
+        onClick={() => {
+          onNavigate({ view: "important", folderId: null, flat: true });
+        }}
+      >
+        ★ Important
+      </button>
+
+      {savedViews.length > 0 && (
+        <>
+          <div className="group">Saved views</div>
+          {savedViews.map((v) => (
+            <div
+              key={v.id}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                paddingRight: 4,
+              }}
+            >
+              <button
+                style={{ flex: 1, textAlign: "left" }}
+                title={v.query}
+                onClick={() => { onSelectSavedView(v); }}
+              >
+                {v.name}
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                aria-pressed={v.important}
+                style={{ padding: "0 4px", fontSize: 11, color: v.important ? "var(--hl)" : "var(--muted)" }}
+                title={v.important ? "Files in this view are Important. Click to stop." : "Make files in this view Important"}
+                onClick={() => {
+                  onToggleSavedViewImportant(v);
+                }}
+              >
+                {v.important ? "★" : "☆"}
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                style={{ padding: "0 4px", fontSize: 11, color: "var(--muted)" }}
+                title="Delete saved view"
+                onClick={() => {
+                  onDeleteSavedView(v);
+                }}
+              >
+                ✕
+              </button>
+            </div>
+          ))}
+        </>
+      )}
+
+      {tags.length > 0 && (
+        <>
+          <div className="group">Tags</div>
+          {tags.slice(0, 15).map((t) => (
+            <button
+              key={t.id}
+              className="indent"
+              title={t.path}
+              onClick={() => { onSelectTag(t); }}
+              style={{ display: "flex", alignItems: "center", gap: 6 }}
+            >
+              {t.color && <span className="dot" style={{ background: t.color, width: 6, height: 6, borderRadius: "50%" }} />}
+              <span>{t.name}</span>
+            </button>
+          ))}
+        </>
+      )}
+
       <div className="spacer" />
+      <button onClick={onOpenHistory}>History</button>
       <button
         aria-current={current("settings")}
         onClick={() => {
@@ -78,7 +241,7 @@ export function Sidebar({ nav, sources, rootFolderId, onNavigate, onLock, onQuit
   );
 }
 
-interface TopBarProps {
+interface TopBarProps extends DropTarget {
   nav: Nav;
   crumbs: Crumb[];
   viewMode: "grid" | "list";
@@ -87,6 +250,10 @@ interface TopBarProps {
   sortDesc: boolean;
   sidebarVisible: boolean;
   hotbarVisible: boolean;
+  search: string;
+  searchRef: RefObject<HTMLInputElement | null>;
+  tags: Tag[];
+  tagGroups: TagGroup[];
   onNavigate: (nav: Nav) => void;
   onViewMode: (mode: "grid" | "list") => void;
   onThumbSize: (size: number) => void;
@@ -95,6 +262,8 @@ interface TopBarProps {
   onToggleSidebar: () => void;
   onToggleHotbar: () => void;
   onFlat: (flat: boolean) => void;
+  onSearch: (query: string) => void;
+  onSavedViewCreated: () => void;
 }
 
 const TITLES: Record<Place, string> = {
@@ -102,6 +271,7 @@ const TITLES: Record<Place, string> = {
   folder: "Local folders",
   all: "All files",
   recent: "Recent",
+  important: "Important",
   settings: "Settings",
 };
 
@@ -109,6 +279,8 @@ export function TopBar(props: TopBarProps) {
   const { nav, crumbs, viewMode, thumbSize, sortField, sortDesc } = props;
   const [sortOpen, setSortOpen] = useState(false);
   const browsing = nav.view !== "settings";
+  const target = { dragType: props.dragType, onDropOnFolder: props.onDropOnFolder };
+
   return (
     <header className="topbar">
       <button
@@ -131,16 +303,30 @@ export function TopBar(props: TopBarProps) {
           crumbs.map((c) => (
             <span key={c.id} style={{ display: "contents" }}>
               <span className="sep">›</span>
-              <button
+              <FolderButton
+                folderId={c.id}
+                target={target}
                 onClick={() => {
                   props.onNavigate({ view: "folder", folderId: c.id, flat: false });
                 }}
               >
                 {c.name}
-              </button>
+              </FolderButton>
             </span>
           ))}
       </div>
+
+      {browsing && (
+        <FilterPanel
+          inputRef={props.searchRef}
+          search={props.search}
+          onSearch={props.onSearch}
+          tags={props.tags}
+          tagGroups={props.tagGroups}
+          onSavedViewCreated={props.onSavedViewCreated}
+        />
+      )}
+
       {browsing && (
         <div className="toolbar">
           {nav.view === "folder" && (
@@ -297,13 +483,35 @@ interface HotbarProps {
   muted: boolean;
   isVideo: boolean;
   canOpen: boolean;
+  hasSelection: boolean;
+  pinnedTags: PinnedTag[];
+  activeTagIds: Set<number>;
+  someTagIds: Set<number>;
+  isImportant: boolean;
+  autoAdvance: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
   onOpen: () => void;
   onClose: () => void;
   onSelectAll: () => void;
   onInfo: () => void;
   onLoop: () => void;
   onMute: () => void;
+  onTogglePinnedTag: (slot: number) => void;
+  onUnpin: (tagId: number) => void;
+  onReorderPinned: (tagId: number, slot: number) => void;
+  onToggleTagsPicker: () => void;
+  onToggleImportant: () => void;
+  onToggleAutoAdvance: () => void;
+  onRename: () => void;
+  onMove: () => void;
+  onTrash: () => void;
+  onProject: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
 }
+
+const PIN_TYPE = "application/x-triptych-pin";
 
 export function Hotbar(props: HotbarProps) {
   return (
@@ -338,7 +546,113 @@ export function Hotbar(props: HotbarProps) {
           </button>
         </>
       )}
+
+      {/* Pinned tags 1-9 */}
+      {props.pinnedTags.map((p) => {
+        const all = props.activeTagIds.has(p.tag.id);
+        const some = !all && props.someTagIds.has(p.tag.id);
+        const className = all ? "active" : some ? "tri-some" : "";
+        return (
+          <button
+            key={p.slot}
+            className={`tag-badge ${className}`}
+            onClick={() => { props.onTogglePinnedTag(p.slot); }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              props.onUnpin(p.tag.id);
+            }}
+            draggable
+            onDragStart={(e) => {
+              e.dataTransfer.setData(PIN_TYPE, String(p.tag.id));
+              e.dataTransfer.effectAllowed = "move";
+            }}
+            onDragOver={(e) => {
+              if (e.dataTransfer.types.includes(PIN_TYPE)) e.preventDefault();
+            }}
+            onDrop={(e) => {
+              const tagId = Number(e.dataTransfer.getData(PIN_TYPE));
+              if (tagId) props.onReorderPinned(tagId, p.slot);
+            }}
+            disabled={!props.hasSelection}
+            aria-pressed={all ? true : some ? "mixed" : false}
+            title={`Toggle tag "${p.tag.name}" (${String(p.slot)}). Drag to reorder, right-click to unpin.`}
+          >
+            {p.tag.color && <span className="dot" style={{ background: p.tag.color }} />}
+            <span>{p.tag.name}</span>
+            <kbd>{p.slot}</kbd>
+          </button>
+        );
+      })}
+
+      <button
+        onClick={props.onToggleTagsPicker}
+        disabled={!props.hasSelection}
+        title="Tags (T)"
+      >
+        Tags<kbd>T</kbd>
+      </button>
+
+      <button
+        aria-pressed={props.isImportant}
+        onClick={props.onToggleImportant}
+        disabled={!props.hasSelection}
+        title="Toggle Important (I)"
+      >
+        ★<kbd>I</kbd>
+      </button>
+
+      <button
+        onClick={props.onRename}
+        disabled={!props.hasSelection}
+        title="Rename (F2 / R)"
+      >
+        Rename<kbd>F2</kbd>
+      </button>
+
+      <button
+        onClick={props.onMove}
+        disabled={!props.hasSelection}
+        title="Move to folder (M)"
+      >
+        Move<kbd>M</kbd>
+      </button>
+
+      <button
+        className="danger"
+        onClick={props.onTrash}
+        disabled={!props.hasSelection}
+        title="Move to trash (Del)"
+      >
+        Trash<kbd>Del</kbd>
+      </button>
+
+      <button
+        onClick={props.onProject}
+        title="Add to project (P)"
+      >
+        Project<kbd>P</kbd>
+      </button>
+
       <span className="spacer" />
+
+      <button aria-pressed={props.autoAdvance} onClick={props.onToggleAutoAdvance} title="Toggle auto-advance (A)">
+        Auto-advance<kbd>A</kbd>
+      </button>
+
+      <button
+        onClick={props.onUndo}
+        disabled={!props.canUndo}
+        title="Undo (Ctrl+Z)"
+      >
+        Undo<kbd>⌘Z</kbd>
+      </button>
+      <button
+        onClick={props.onRedo}
+        disabled={!props.canRedo}
+        title="Redo (Ctrl+Y)"
+      >
+        Redo<kbd>⌘Y</kbd>
+      </button>
     </div>
   );
 }

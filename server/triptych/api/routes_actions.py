@@ -1,0 +1,211 @@
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from triptych.api.deps import RequireUnlocked, ServicesDep
+from triptych.catalog.db import transaction
+from triptych.contained import UnsafePathError
+from triptych.library import actions, tags
+
+router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
+
+
+class RenameBody(BaseModel):
+    media_id: int | None = None
+    folder_id: int | None = None
+    new_name: str
+
+
+class BatchRenameBody(BaseModel):
+    media_ids: list[int]
+    pattern: str
+    start_index: int = Field(default=1, ge=0)
+    step: int = Field(default=1, ge=1)
+
+
+class ItemsBody(BaseModel):
+    media_ids: list[int] = Field(default_factory=list[int])
+    folder_ids: list[int] = Field(default_factory=list[int])
+
+
+class PlaceBody(ItemsBody):
+    target_folder_id: int
+
+
+class NewFolderBody(BaseModel):
+    parent_folder_id: int | None = None
+    name: str
+
+
+class BatchBody(BaseModel):
+    batch_id: str
+
+
+class UndoBody(BaseModel):
+    batch_id: str | None = None
+
+
+class SavedViewBody(BaseModel):
+    name: str
+    sort: str = "name"
+    desc: bool = False
+    query: str = ""
+    important: bool = False
+
+
+class SavedViewUpdateBody(BaseModel):
+    name: str | None = None
+    important: bool | None = None
+
+
+_REFUSED = (ValueError, FileExistsError, FileNotFoundError, UnsafePathError)
+
+
+@router.get("/actions/history")
+def history(services: ServicesDep) -> dict[str, Any]:
+    return {"batches": actions.get_history(services.catalog.conn())}
+
+
+@router.post("/actions/undo")
+def undo(services: ServicesDep, body: UndoBody | None = None) -> dict[str, Any]:
+    if body is not None and body.batch_id is not None:
+        return actions.undo_batch(services, body.batch_id)
+    return actions.undo_last(services)
+
+
+@router.post("/actions/redo")
+def redo(services: ServicesDep) -> dict[str, Any]:
+    return actions.redo_last(services)
+
+
+@router.post("/actions/undo-to")
+def undo_to(body: BatchBody, services: ServicesDep) -> dict[str, Any]:
+    return {"results": actions.undo_to(services, body.batch_id)}
+
+
+@router.post("/actions/rename")
+def rename(body: RenameBody, services: ServicesDep) -> dict[str, Any]:
+    try:
+        return actions.rename_item(services, body.media_id, body.folder_id, body.new_name)
+    except _REFUSED as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/actions/batch-rename/preview")
+def batch_rename_preview(body: BatchRenameBody, services: ServicesDep) -> dict[str, Any]:
+    return {
+        "previews": actions.preview_batch_rename(services, body.media_ids, body.pattern, body.start_index, body.step)
+    }
+
+
+@router.post("/actions/batch-rename")
+def batch_rename(body: BatchRenameBody, services: ServicesDep) -> dict[str, Any]:
+    try:
+        results = actions.batch_rename(services, body.media_ids, body.pattern, body.start_index, body.step)
+    except _REFUSED as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"batch_id": results[0]["batch_id"] if results else None, "renamed_count": len(results)}
+
+
+@router.post("/actions/move")
+def move(body: PlaceBody, services: ServicesDep) -> dict[str, Any]:
+    try:
+        res = actions.move_items(services, body.media_ids, body.folder_ids, body.target_folder_id)
+    except _REFUSED as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"batch_id": res["batch_id"], "moved_count": res["count"]}
+
+
+@router.post("/actions/copy")
+def copy(body: PlaceBody, services: ServicesDep) -> dict[str, Any]:
+    try:
+        res = actions.copy_items(services, body.media_ids, body.folder_ids, body.target_folder_id)
+    except _REFUSED as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"batch_id": res["batch_id"], "copied_count": res["count"]}
+
+
+@router.post("/actions/trash")
+def trash(body: ItemsBody, services: ServicesDep) -> dict[str, Any]:
+    try:
+        res = actions.trash_items(services, body.media_ids, body.folder_ids)
+    except _REFUSED as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"batch_id": res["batch_id"], "trashed_count": res["count"]}
+
+
+@router.post("/actions/new-folder")
+def new_folder(body: NewFolderBody, services: ServicesDep) -> dict[str, Any]:
+    try:
+        res = actions.create_folder(services, body.parent_folder_id, body.name)
+    except _REFUSED as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"batch_id": res["batch_id"], "folder_id": res["folder_id"], "name": res["name"]}
+
+
+@router.get("/saved-views")
+def list_saved_views(services: ServicesDep) -> dict[str, Any]:
+    rows = (
+        services.catalog.conn()
+        .execute("SELECT id, name, sort, desc, filter_rule, important, created_at FROM saved_view ORDER BY name")
+        .fetchall()
+    )
+    views_list = [
+        {
+            "id": r["id"],
+            "name": r["name"],
+            "sort": r["sort"],
+            "desc": bool(r["desc"]),
+            "query": r["filter_rule"],
+            "important": bool(r["important"]),
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+    return {"views": views_list}
+
+
+@router.post("/saved-views", status_code=201)
+def create_saved_view(body: SavedViewBody, services: ServicesDep) -> dict[str, int]:
+    conn = services.catalog.conn()
+    now = int(time.time() * 1000)
+    with transaction(conn):
+        cur = conn.execute(
+            """
+            INSERT INTO saved_view (name, sort, desc, filter_rule, important, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (body.name.strip(), body.sort, int(body.desc), body.query, int(body.important), now),
+        )
+        rowid = cur.lastrowid
+        if rowid is None:
+            raise RuntimeError("could not insert saved view")
+    if body.important:
+        tags.recompute_importance(conn, None, services.folder_stores)
+    return {"id": int(rowid)}
+
+
+@router.put("/saved-views/{view_id}", status_code=204)
+def update_saved_view(view_id: int, body: SavedViewUpdateBody, services: ServicesDep) -> None:
+    conn = services.catalog.conn()
+    with transaction(conn):
+        if body.name is not None:
+            conn.execute("UPDATE saved_view SET name = ? WHERE id = ?", (body.name.strip(), view_id))
+        if body.important is not None:
+            conn.execute("UPDATE saved_view SET important = ? WHERE id = ?", (int(body.important), view_id))
+    if body.important is not None:
+        tags.recompute_importance(conn, None, services.folder_stores)
+
+
+@router.delete("/saved-views/{view_id}", status_code=204)
+def delete_saved_view(view_id: int, services: ServicesDep) -> None:
+    conn = services.catalog.conn()
+    with transaction(conn):
+        was_important = conn.execute("SELECT important FROM saved_view WHERE id = ?", (view_id,)).fetchone()
+        conn.execute("DELETE FROM saved_view WHERE id = ?", (view_id,))
+    if was_important and was_important[0]:
+        tags.recompute_importance(conn, None, services.folder_stores)

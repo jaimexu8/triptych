@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, getJson, send } from "../api";
 import { formatCount, formatDate } from "../library/format";
 import type { Settings, Source } from "../library/types";
+import { HotkeysSection } from "./HotkeysSection";
+import { TagsSection } from "./TagsSection";
 
 interface Props {
   settings: Settings;
@@ -9,6 +11,7 @@ interface Props {
   onChange: (changes: Partial<Settings>) => void;
   onLock: () => void;
   onQuit: () => void;
+  onTagsChanged: () => void;
 }
 
 interface SourceList {
@@ -92,7 +95,7 @@ function NumberRow(props: {
   );
 }
 
-export function SettingsPage({ settings, anchor, onChange, onLock, onQuit }: Props) {
+export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onTagsChanged }: Props) {
   const [sources, setSources] = useState<Source[]>([]);
   const [errors, setErrors] = useState<IndexError[]>([]);
   const [newPath, setNewPath] = useState("");
@@ -344,6 +347,38 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit }: Pro
           }}
         />
       </section>
+
+      <section aria-labelledby="advance">
+        <h2 id="advance">Auto-advance</h2>
+        <Toggle
+          label="Advance selection on trash"
+          hint="Select the next item automatically when trashing."
+          value={settings.auto_advance_trash}
+          onChange={(v) => {
+            onChange({ auto_advance_trash: v });
+          }}
+        />
+        <Toggle
+          label="Advance selection on move"
+          hint="Select the next item automatically when moving to another folder."
+          value={settings.auto_advance_move}
+          onChange={(v) => {
+            onChange({ auto_advance_move: v });
+          }}
+        />
+        <Toggle
+          label="Advance selection on tagging"
+          hint="Select the next item automatically when toggling tags."
+          value={settings.auto_advance_tag}
+          onChange={(v) => {
+            onChange({ auto_advance_tag: v });
+          }}
+        />
+      </section>
+
+      <HotkeysSection settings={settings} onChange={onChange} />
+
+      <TagsSection onChanged={onTagsChanged} />
 
       <section aria-labelledby="errors" ref={errorsRef}>
         <h2 id="errors">Files that couldn't be read</h2>

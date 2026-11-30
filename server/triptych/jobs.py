@@ -19,6 +19,10 @@ class Priority(IntEnum):
     UPKEEP = 4
 
 
+class ExpectedJobError(Exception):
+    pass
+
+
 @dataclass(order=True)
 class _Entry:
     priority: int
@@ -81,7 +85,10 @@ class WorkQueue:
         try:
             entry.future.set_result(entry.fn())
         except BaseException as exc:
-            log.warning("background job failed: %s", type(exc).__name__)
+            if not isinstance(exc, ExpectedJobError):
+                log.warning("background job failed: %s", type(exc).__name__)
+            else:
+                log.debug("background job skipped (expected): %s", exc)
             entry.future.set_exception(exc)
         finally:
             with self._cond:

@@ -88,3 +88,38 @@ test("Auto-placement dialog configures panel rules, runs placement, swaps, and r
   await reshuffleBtn.click();
   await expect(page.locator(".toast").filter({ hasText: /Reshuffled unlocked panels/ })).toBeVisible();
 });
+
+test("Export dialog opens, suggests formats, runs background export, and displays download link", async ({ page }) => {
+  await page.goto(ENTER);
+
+  // 1. Navigate to Projects view and create a project
+  const sidebar = page.getByRole("navigation", { name: "Library" });
+  await sidebar.getByRole("button", { name: "Projects" }).click();
+  await page.getByRole("button", { name: "+ New Project" }).click();
+  const nameInput = page.getByLabel("Project Name");
+  await nameInput.fill("Export Test Deck");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+
+  // 2. Open Export Dialog
+  await expect(page.getByText("Export Test Deck", { exact: true })).toBeVisible();
+  const exportBtn = page.getByRole("button", { name: "📤 Export" });
+  await expect(exportBtn).toBeVisible();
+  await exportBtn.click();
+
+  // 3. Export Dialog appears
+  await expect(page.getByRole("heading", { name: "📤 Export Project" })).toBeVisible();
+
+  // 4. Start export
+  const startBtn = page.getByRole("button", { name: "Export", exact: true });
+  await expect(startBtn).toBeVisible();
+  await startBtn.click();
+
+  // 5. Download link appears when completed
+  const downloadLink = page.getByRole("link", { name: /Download Export/ });
+  await expect(downloadLink).toBeVisible({ timeout: 15000 });
+  await expect(downloadLink).toHaveAttribute("href", /\/api\/projects\/exports\/\d+\/download/);
+
+  // 6. Close dialog
+  await page.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByRole("heading", { name: "📤 Export Project" })).not.toBeVisible();
+});

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
-from triptych.library import projects
+from triptych.jobs import Priority
+from triptych.library import exporter, projects
 
 router = APIRouter(prefix="/api/projects", dependencies=[RequireUnlocked])
 
@@ -121,6 +124,11 @@ class AddMediaBody(BaseModel):
 class SaveCustomLayoutBody(BaseModel):
     name: str = Field(..., min_length=1)
     panels: list[dict[str, float]]
+
+
+class StartExportBody(BaseModel):
+    format: str
+    settings: dict[str, Any] = Field(default_factory=dict)
 
 
 @router.get("")
@@ -504,3 +512,96 @@ def auto_fill_empty_endpoint(
         )
         st.bump()
         return {"project": proj, "filled_count": filled}
+
+
+@router.get("/{project_id}/export/formats")
+def get_export_formats_endpoint(
+    project_id: int,
+    services: ServicesDep,
+) -> dict[str, Any]:
+    conn = services.catalog.conn()
+    try:
+        proj = projects.get_project(conn, project_id)
+        return exporter.suggest_export_formats(proj)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{project_id}/export")
+def start_export_endpoint(
+    project_id: int,
+    body: StartExportBody,
+    services: ServicesDep,
+) -> dict[str, Any]:
+    conn = services.catalog.conn()
+    try:
+        projects.get_project(conn, project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    job = exporter.create_export_job(conn, project_id, body.format, body.settings)
+    job_id = int(job["id"])
+    exports_dir = services.catalog.path.parent / "exports"
+
+    services.work.submit(
+        f"export-{job_id}",
+        Priority.USER_JOB,
+        lambda: exporter.run_export_job(services, job_id, exports_dir),
+    )
+    return job
+
+
+@router.get("/exports/{job_id}")
+def get_export_job_endpoint(
+    job_id: int,
+    services: ServicesDep,
+) -> dict[str, Any]:
+    conn = services.catalog.conn()
+    try:
+        return exporter.get_export_job(conn, job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete("/exports/{job_id}")
+def cancel_export_job_endpoint(
+    job_id: int,
+    services: ServicesDep,
+) -> dict[str, Any]:
+    conn = services.catalog.conn()
+    try:
+        return exporter.cancel_export_job(conn, job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/exports/{job_id}/download")
+def download_export_endpoint(
+    job_id: int,
+    services: ServicesDep,
+) -> FileResponse:
+    conn = services.catalog.conn()
+    try:
+        job = exporter.get_export_job(conn, job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    if job["status"] != "completed" or not job["output_path"]:
+        raise HTTPException(status_code=400, detail="Export is not ready for download")
+
+    out_file = Path(str(job["output_path"]))
+    if not out_file.exists():
+        raise HTTPException(status_code=404, detail="Exported file missing on disk")
+
+    ext = out_file.suffix.lower()
+    mime_types = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".pdf": "application/pdf",
+        ".mp4": "video/mp4",
+        ".webm": "video/webm",
+        ".zip": "application/zip",
+    }
+    media_type = mime_types.get(ext, "application/octet-stream")
+    return FileResponse(out_file, media_type=media_type, filename=out_file.name)

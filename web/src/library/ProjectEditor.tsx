@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { getJson, send } from "../api";
+import { ExportDialog } from "./ExportDialog";
 import { ProjectPlayer } from "./ProjectPlayer";
 import type { Nav } from "./Chrome";
 import type { AutoPlacePreview, Project, ProjectPanel, ProjectSlide } from "./types";
@@ -25,6 +26,7 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [selectedPanelId, setSelectedPanelId] = useState<number | null>(null);
 
   // Auto-placement modal & state
@@ -474,6 +476,25 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
             }}
           >
             Settings
+          </button>
+
+          <button
+            className="btn-export"
+            onClick={() => {
+              setExportOpen(true);
+            }}
+            style={{
+              padding: "6px 12px",
+              background: "transparent",
+              border: "1px solid var(--color-border, #444)",
+              color: "inherit",
+              borderRadius: 4,
+              cursor: "pointer",
+              fontSize: 13,
+            }}
+            title="Export project as image, PDF, or video"
+          >
+            📤 Export
           </button>
 
           <button
@@ -1556,6 +1577,18 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Export Modal */}
+      {exportOpen && (
+        <ExportDialog
+          project={project}
+          activeSlideIndex={activeSlideIndex}
+          onClose={() => {
+            setExportOpen(false);
+          }}
+          onToast={onToast}
+        />
       )}
 
       {/* Fullscreen Player Modal */}

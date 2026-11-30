@@ -384,3 +384,23 @@ export interface ProjectSummary {
   slides_count: number;
   first_thumb_media_id: number | null;
 }
+
+export interface ExportFormatsInfo {
+  suggested: string;
+  available: string[];
+  has_video: boolean;
+  total_slides: number;
+}
+
+export interface ExportJob {
+  id: number;
+  project_id: number;
+  format: string;
+  settings: Record<string, unknown>;
+  status: "pending" | "running" | "completed" | "failed" | "cancelled";
+  progress: number;
+  output_path: string | null;
+  error: string | null;
+  created_at: number;
+  updated_at: number;
+}

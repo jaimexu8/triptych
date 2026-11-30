@@ -49,3 +49,23 @@ test("renaming and moving a Drive file updates at once and syncs in the backgrou
   await expect(page.getByRole("gridcell", { name: /bistro\.gif/ })).toBeVisible();
   await expect(page.getByText(/not applied/)).toHaveCount(0);
 });
+
+test("tagging and starring Drive items syncs and updates the view", async ({ page }) => {
+  await page.goto(ENTER);
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "My Drive" }).click();
+  await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
+  const eiffel = page.getByRole("gridcell", { name: /eiffel\.png/ });
+  await eiffel.click();
+  await page.keyboard.press("i");
+  const starButton = page.getByRole("button", { name: "★I" });
+  await expect(starButton).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("1");
+  await expect(page.getByText(/waiting/)).toHaveCount(0, { timeout: 10_000 });
+
+  // Untag and unstar to restore state for other tests
+  await page.keyboard.press("1");
+  await expect(page.getByText(/waiting/)).toHaveCount(0, { timeout: 10_000 });
+  await page.keyboard.press("i");
+  await expect(starButton).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByText(/waiting/)).toHaveCount(0, { timeout: 10_000 });
+});

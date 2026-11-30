@@ -7,7 +7,9 @@ import pytest
 from conftest import PASSPHRASE, FakeClock
 from triptych.config import Config
 from triptych.drive.fake import FakeDrive
-from triptych.library import actions
+from triptych.drive.props import decode_important, decode_tags
+from triptych.drive.shared import DEFINITIONS
+from triptych.library import actions, tags
 from triptych.session import AppState, Services
 
 
@@ -155,3 +157,82 @@ def test_a_change_drive_refuses_is_not_applied_and_drive_wins(srv: Services, dri
     assert srv.drive_outbox.counts() == (0, 1)
     gone = srv.catalog.conn().execute("SELECT status FROM media WHERE id = ?", (mid,)).fetchone()[0]
     assert gone == "missing"
+
+
+def test_drive_file_tag_sync_and_undo(srv: Services, drive: FakeDrive) -> None:
+    tid = tags.create_tag(srv.catalog.conn(), "Favorite")
+    flush(srv)
+    assert DEFINITIONS in drive.appdata
+
+    mid = media_id(srv, "Paris/eiffel.png")
+    res = actions.change_tags(srv, [mid], tid, "assign")
+    assert pending(srv) == 1
+    flush(srv)
+    assert pending(srv) == 0
+
+    drive_file = drive.peek(next(f.id for f in drive.list_all() if f.name == "eiffel.png"))
+    tag_uids = decode_tags(drive_file.app_properties)
+    tag_row = srv.catalog.conn().execute("SELECT uid FROM tag WHERE id = ?", (tid,)).fetchone()
+    assert tag_row["uid"] in tag_uids
+
+    actions.undo_batch(srv, res["batch_id"])
+    flush(srv)
+    drive_file = drive.peek(next(f.id for f in drive.list_all() if f.name == "eiffel.png"))
+    assert not decode_tags(drive_file.app_properties)
+
+
+def test_drive_importance_sync_and_undo(srv: Services, drive: FakeDrive) -> None:
+    mid = media_id(srv, "Paris/eiffel.png")
+    res1 = actions.set_importance(srv, "media", [mid], True)
+    fid = folder_id(srv, "Paris")
+    res2 = actions.set_importance(srv, "folder", [fid], True)
+    flush(srv)
+
+    file_obj = drive.peek(next(f.id for f in drive.list_all() if f.name == "eiffel.png"))
+    folder_obj = drive.peek(next(f.id for f in drive.list_all() if f.name == "Paris"))
+    assert decode_important(file_obj.app_properties)
+    assert decode_important(folder_obj.app_properties)
+
+    actions.undo_batch(srv, res1["batch_id"])
+    actions.undo_batch(srv, res2["batch_id"])
+    flush(srv)
+
+    file_obj = drive.peek(next(f.id for f in drive.list_all() if f.name == "eiffel.png"))
+    folder_obj = drive.peek(next(f.id for f in drive.list_all() if f.name == "Paris"))
+    assert not decode_important(file_obj.app_properties)
+    assert not decode_important(folder_obj.app_properties)
+
+
+def test_drive_shared_definitions_sync_across_computers(
+    config: Config, clock: FakeClock, drive: FakeDrive, srv: Services
+) -> None:
+    gid = tags.create_group(srv.catalog.conn(), "Ratings", exclusive=True)
+    tid = tags.create_tag(srv.catalog.conn(), "5-Star", group_id=gid)
+    mid = media_id(srv, "Paris/eiffel.png")
+    actions.change_tags(srv, [mid], tid, "assign")
+    flush(srv)
+
+    # Set up second machine sharing the same Drive
+    state2_path = config.data_dir / "second_machine"
+    state2_path.mkdir(parents=True, exist_ok=True)
+    cfg2 = Config(data_dir=state2_path, token="test-token-2", kdf=config.kdf)
+    state2 = AppState(cfg2, clock=clock, start_background=False, drive=drive)
+    state2.setup(PASSPHRASE)
+    srv2 = state2.services()
+    assert srv2.drive_sync is not None
+    srv2.drive_sync.run_once()
+
+    group2 = srv2.catalog.conn().execute("SELECT * FROM tag_group WHERE name = 'Ratings'").fetchone()
+    assert group2 is not None and bool(group2["exclusive"])
+    tag2 = srv2.catalog.conn().execute("SELECT * FROM tag WHERE name = '5-Star'").fetchone()
+    assert tag2 is not None
+
+    tag1 = srv.catalog.conn().execute("SELECT uid FROM tag WHERE id = ?", (tid,)).fetchone()
+    assert tag2["uid"] == tag1["uid"]
+
+    mid2 = media_id(srv2, "Paris/eiffel.png")
+    tags_on_file = [
+        r["tag_id"]
+        for r in srv2.catalog.conn().execute("SELECT tag_id FROM media_tag WHERE media_id = ?", (mid2,)).fetchall()
+    ]
+    assert tag2["id"] in tags_on_file

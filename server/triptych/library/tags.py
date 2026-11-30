@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import secrets
 import time
 from typing import Any, Literal
 
 from triptych.catalog.db import Connection, transaction
+from triptych.drive.shared import queue_definitions
 from triptych.library.folder_store import FolderStore
 from triptych.library.search_compiler import compile_query
 
@@ -155,6 +157,10 @@ def get_tag_tree(conn: Connection) -> list[dict[str, Any]]:
     return root_groups
 
 
+def new_uid() -> str:
+    return secrets.token_hex(5)
+
+
 def _clean_label(name: str) -> str:
     clean = name.strip()
     if not clean or "/" in clean:
@@ -191,12 +197,14 @@ def create_group(
     with transaction(conn):
         _check_unique(conn, "group", clean, parent_id, None)
         cur = conn.execute(
-            "INSERT INTO tag_group (name, parent_id, color, exclusive, implies_important) VALUES (?, ?, ?, ?, ?)",
-            (clean, parent_id, color, int(exclusive), int(implies_important)),
+            "INSERT INTO tag_group (uid, name, parent_id, color, exclusive, implies_important) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (new_uid(), clean, parent_id, color, int(exclusive), int(implies_important)),
         )
         rowid = cur.lastrowid
         if rowid is None:
             raise RuntimeError("could not create tag group")
+        queue_definitions(conn)
         return int(rowid)
 
 
@@ -229,6 +237,7 @@ def update_group(
             conn.execute("UPDATE tag_group SET exclusive = ? WHERE id = ?", (int(exclusive), group_id))
         if implies_important is not None:
             conn.execute("UPDATE tag_group SET implies_important = ? WHERE id = ?", (int(implies_important), group_id))
+        queue_definitions(conn)
     recompute_importance(conn)
 
 
@@ -242,6 +251,7 @@ def delete_group(conn: Connection, group_id: int, delete_tags: bool = False) -> 
             conn.execute("UPDATE tag SET group_id = ? WHERE group_id = ?", (parent_id, group_id))
         conn.execute("UPDATE tag_group SET parent_id = ? WHERE parent_id = ?", (parent_id, group_id))
         conn.execute("DELETE FROM tag_group WHERE id = ?", (group_id,))
+        queue_definitions(conn)
     recompute_importance(conn)
 
 
@@ -261,13 +271,14 @@ def create_tag(
         if pinned_slot is not None:
             conn.execute("UPDATE tag SET pinned_slot = NULL WHERE pinned_slot = ?", (pinned_slot,))
         cur = conn.execute(
-            "INSERT INTO tag (name, group_id, color, pinned_slot, implies_important) VALUES (?, ?, ?, ?, ?)",
-            (clean, group_id, color, pinned_slot, int(implies_important)),
+            "INSERT INTO tag (uid, name, group_id, color, pinned_slot, implies_important) VALUES (?, ?, ?, ?, ?, ?)",
+            (new_uid(), clean, group_id, color, pinned_slot, int(implies_important)),
         )
         rowid = cur.lastrowid
         if rowid is None:
             raise RuntimeError("could not create tag")
         tag_id = int(rowid)
+        queue_definitions(conn)
     if implies_important:
         recompute_importance(conn)
     return tag_id
@@ -301,6 +312,7 @@ def update_tag(
             )
         if implies_important is not None:
             conn.execute("UPDATE tag SET implies_important = ? WHERE id = ?", (int(implies_important), tag_id))
+        queue_definitions(conn)
     recompute_importance(conn)
 
 
@@ -308,6 +320,7 @@ def delete_tag(conn: Connection, tag_id: int) -> int:
     with transaction(conn):
         count = conn.execute("SELECT count(*) FROM media_tag WHERE tag_id = ?", (tag_id,)).fetchone()[0]
         conn.execute("DELETE FROM tag WHERE id = ?", (tag_id,))
+        queue_definitions(conn)
     recompute_importance(conn)
     return int(count)
 
@@ -324,6 +337,7 @@ def merge_tags(conn: Connection, source_tag_id: int, target_tag_id: int) -> int:
         )
         affected = cur.rowcount
         conn.execute("DELETE FROM tag WHERE id = ?", (source_tag_id,))
+        queue_definitions(conn)
     recompute_importance(conn)
     return affected
 
@@ -335,6 +349,7 @@ def set_pinned_slot(conn: Connection, tag_id: int, slot: int | None) -> None:
             conn.execute("UPDATE tag SET pinned_slot = ? WHERE id = ?", (slot, tag_id))
         else:
             conn.execute("UPDATE tag SET pinned_slot = NULL WHERE id = ?", (tag_id,))
+        queue_definitions(conn)
 
 
 def get_pinned_tags(conn: Connection) -> list[dict[str, Any]]:

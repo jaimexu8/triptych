@@ -15,7 +15,7 @@ from triptych.drive.model import DriveFile
 
 log = logging.getLogger(__name__)
 
-Op = Literal["rename", "move", "trash", "untrash", "new_folder", "copy", "props"]
+Op = Literal["rename", "move", "trash", "untrash", "new_folder", "copy", "props", "appdata"]
 PENDING_PREFIX = "pending:"
 MAX_BACKOFF_S = 64
 
@@ -137,6 +137,10 @@ class Outbox:
                 return self._client.copy(r("source"), r("parent"), str(payload["name"]))
             case "props":
                 return self._client.set_properties(r("target"), dict(payload["properties"]))
+            case "appdata":
+                data = bytes.fromhex(payload["data"]) if "data" in payload else payload["content"].encode()
+                self._client.write_appdata(str(payload["name"]), data)
+                return None
             case _:
                 raise DriveError(f"unknown queued change {op}")
 

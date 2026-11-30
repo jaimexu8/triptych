@@ -29,6 +29,7 @@ class FakeDrive:
         self._files: dict[str, DriveFile] = {ROOT_ID: DriveFile(ROOT_ID, "My Drive", FOLDER_MIME)}
         self._content: dict[str, bytes] = {}
         self._log: list[str] = []
+        self.appdata: dict[str, bytes] = {}
         self._expired_before = 0
         self.offline = False
         self.calls: list[str] = []
@@ -148,6 +149,16 @@ class FakeDrive:
                 else:
                     merged[key] = value
             return self._record(replace(file, app_properties=merged))
+
+    def read_appdata(self, name: str) -> bytes | None:
+        with self._lock:
+            self._call("read_appdata")
+            return self.appdata.get(name)
+
+    def write_appdata(self, name: str, data: bytes) -> None:
+        with self._lock:
+            self._call("write_appdata")
+            self.appdata[name] = data
 
     def add_folder(self, name: str, parent: str = ROOT_ID) -> DriveFile:
         with self._lock:

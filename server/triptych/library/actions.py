@@ -27,6 +27,8 @@ from triptych.contained import (
     trash_contained,
 )
 from triptych.drive.outbox import enqueue, pending_id
+from triptych.drive.props import IMPORTANT_KEY, encode_tags
+from triptych.drive.shared import uids_for
 from triptych.library import tags
 from triptych.session import Services
 
@@ -953,6 +955,13 @@ def change_tags(services: Services, media_ids: list[int], tag_id: int, mode: Tag
                 before={"media_id": mid, "tag_ids": before[mid]},
                 after={"media_id": mid, "tag_ids": after[mid]},
             )
+            row = conn.execute("SELECT source, drive_file_id FROM media WHERE id = ?", (mid,)).fetchone()
+            if row and row["source"] == "drive" and row["drive_file_id"]:
+                before_uids = uids_for(conn, before[mid])
+                after_uids = uids_for(conn, after[mid])
+                current_props = encode_tags(before_uids, {})
+                props_diff = encode_tags(after_uids, current_props)
+                enqueue(conn, "props", target=row["drive_file_id"], properties=props_diff)
     return {"batch_id": bid, "assigned": assigned}
 
 
@@ -993,6 +1002,24 @@ def set_importance(
                 before={key: i, "important": not important},
                 after={key: i, "important": important},
             )
+            if kind == "media":
+                row = conn.execute("SELECT source, drive_file_id FROM media WHERE id = ?", (i,)).fetchone()
+                if row and row["source"] == "drive" and row["drive_file_id"]:
+                    enqueue(
+                        conn,
+                        "props",
+                        target=row["drive_file_id"],
+                        properties={IMPORTANT_KEY: "1" if important else None},
+                    )
+            else:
+                row = conn.execute("SELECT source, drive_folder_id FROM folder WHERE id = ?", (i,)).fetchone()
+                if row and row["source"] == "drive" and row["drive_folder_id"]:
+                    enqueue(
+                        conn,
+                        "props",
+                        target=row["drive_folder_id"],
+                        properties={IMPORTANT_KEY: "1" if important else None},
+                    )
     return {"batch_id": bid}
 
 
@@ -1058,15 +1085,42 @@ def _apply(services: Services, e: sqlite3.Row, *, undo: bool, pending: _Pending)
     elif action == "tag" and target:
         _set_tags(conn, target["media_id"], target["tag_ids"])
         pending.media.add(int(target["media_id"]))
+        row = conn.execute("SELECT source, drive_file_id FROM media WHERE id = ?", (target["media_id"],)).fetchone()
+        if row and row["source"] == "drive" and row["drive_file_id"]:
+            before_ids: list[int] = [int(t) for t in current.get("tag_ids", [])] if current else []
+            after_ids: list[int] = [int(t) for t in target.get("tag_ids", [])]
+            before_uids = uids_for(conn, before_ids)
+            after_uids = uids_for(conn, after_ids)
+            current_props = encode_tags(before_uids, {})
+            props_diff = encode_tags(after_uids, current_props)
+            enqueue(conn, "props", target=row["drive_file_id"], properties=props_diff)
     elif action == "important" and target:
         if "media_id" in target:
             conn.execute("UPDATE media SET important = ? WHERE id = ?", (int(target["important"]), target["media_id"]))
             pending.media.add(int(target["media_id"]))
+            row = conn.execute("SELECT source, drive_file_id FROM media WHERE id = ?", (target["media_id"],)).fetchone()
+            if row and row["source"] == "drive" and row["drive_file_id"]:
+                enqueue(
+                    conn,
+                    "props",
+                    target=row["drive_file_id"],
+                    properties={IMPORTANT_KEY: "1" if target["important"] else None},
+                )
         else:
             conn.execute(
                 "UPDATE folder SET important = ? WHERE id = ?", (int(target["important"]), target["folder_id"])
             )
             pending.all_media = True
+            row = conn.execute(
+                "SELECT source, drive_folder_id FROM folder WHERE id = ?", (target["folder_id"],)
+            ).fetchone()
+            if row and row["source"] == "drive" and row["drive_folder_id"]:
+                enqueue(
+                    conn,
+                    "props",
+                    target=row["drive_folder_id"],
+                    properties={IMPORTANT_KEY: "1" if target["important"] else None},
+                )
     else:
         raise SkipEntryError(f"cannot {'undo' if undo else 'redo'} {action}")
 

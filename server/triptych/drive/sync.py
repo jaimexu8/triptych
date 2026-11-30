@@ -10,6 +10,9 @@ from triptych.catalog.db import Catalog, Connection, natural_key, transaction
 from triptych.drive.client import ChangesTokenExpiredError, DriveClient, DriveError, DriveNotFoundError
 from triptych.drive.model import DriveFile
 from triptych.drive.outbox import PENDING_PREFIX, Outbox, pending_targets
+from triptych.drive.props import decode_important, decode_tags
+from triptych.drive.shared import DEFINITIONS, import_definitions, queue_definitions, tag_ids_by_uid
+from triptych.library import tags
 from triptych.media.formats import ext_of
 
 log = logging.getLogger(__name__)
@@ -36,9 +39,30 @@ class DriveSync:
         row = conn.execute("SELECT changes_token, root_folder_id FROM drive_state WHERE id = 1").fetchone()
         return row["changes_token"], row["root_folder_id"]
 
+    def _sync_definitions(self, conn: Connection) -> None:
+        try:
+            data = self._client.read_appdata(DEFINITIONS)
+        except DriveError:
+            data = None
+        with transaction(conn):
+            if data is not None:
+                needs_publish = import_definitions(conn, data)
+                if needs_publish:
+                    queue_definitions(conn)
+            else:
+                has_items = any(
+                    conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+                    for table in ("tag", "tag_group", "saved_view")
+                )
+                if has_items:
+                    queue_definitions(conn)
+        if data is not None:
+            self._on_change()
+
     def run_once(self) -> SyncResult:
         with self._lock:
             conn = self._catalog.conn()
+            self._sync_definitions(conn)
             token, _ = self._state(conn)
             try:
                 result = self._full_index(conn) if token is None else self._catch_up(conn, token)
@@ -65,9 +89,11 @@ class DriveSync:
                 if file is None or file.trashed:
                     self._remove(conn, drive_id)
                 else:
-                    self._upsert(conn, file, _now_ms())
+                    tag_map = tag_ids_by_uid(conn)
+                    self._upsert(conn, file, _now_ms(), tag_map)
                 if root is not None:
                     self._resolve_tree(conn, root)
+            tags.recompute_importance(conn)
         self._on_change()
 
     def _full_index(self, conn: Connection) -> SyncResult:
@@ -85,11 +111,12 @@ class DriveSync:
             page = self._client.list_files(page_token)
             with transaction(conn):
                 held = pending_targets(conn)
+                tag_map = tag_ids_by_uid(conn)
                 for file in page.files:
                     if file.id in held:
                         self._touch(conn, file.id, scan)
                     else:
-                        self._upsert(conn, file, scan)
+                        self._upsert(conn, file, scan, tag_map)
             changed += len(page.files)
             if page.files:
                 self._on_change()
@@ -111,6 +138,7 @@ class DriveSync:
             )
             self._resolve_tree(conn, root)
             conn.execute("UPDATE drive_state SET changes_token = ?, indexed_at = ? WHERE id = 1", (token, _now_ms()))
+        tags.recompute_importance(conn)
         self._on_change()
         return SyncResult(full=True, changed=changed)
 
@@ -125,13 +153,14 @@ class DriveSync:
             page = self._client.changes(page_token)
             with transaction(conn):
                 held = pending_targets(conn)
+                tag_map = tag_ids_by_uid(conn)
                 for change in page.changes:
                     if change.file_id in held:
                         continue
                     if change.removed or change.file is None or change.file.trashed:
                         self._remove(conn, change.file_id)
                     else:
-                        self._upsert(conn, change.file, scan)
+                        self._upsert(conn, change.file, scan, tag_map)
                 changed += len(page.changes)
                 if page.changes:
                     self._resolve_tree(conn, root)
@@ -141,6 +170,7 @@ class DriveSync:
                 break
             page_token = page.next_page_token
         if changed:
+            tags.recompute_importance(conn)
             self._on_change()
         return SyncResult(full=False, changed=changed)
 
@@ -154,17 +184,26 @@ class DriveSync:
             (root, natural_key("My Drive"), scan),
         )
 
-    def _upsert(self, conn: Connection, file: DriveFile, scan: int) -> None:
+    def _upsert(self, conn: Connection, file: DriveFile, scan: int, tag_map: dict[str, int]) -> None:
         if file.is_folder:
             conn.execute(
                 """
-                INSERT INTO folder (source, drive_folder_id, drive_parent_id, rel_path, name, name_key, seen_scan)
-                VALUES ('drive', ?, ?, ?, ?, ?, ?)
+                INSERT INTO folder (source, drive_folder_id, drive_parent_id, rel_path, name, name_key,
+                                    important, seen_scan)
+                VALUES ('drive', ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (drive_folder_id) DO UPDATE SET
                     drive_parent_id = excluded.drive_parent_id, name = excluded.name,
-                    name_key = excluded.name_key, seen_scan = excluded.seen_scan
+                    name_key = excluded.name_key, important = excluded.important, seen_scan = excluded.seen_scan
                 """,
-                (file.id, file.parent, file.name, file.name, natural_key(file.name), scan),
+                (
+                    file.id,
+                    file.parent,
+                    file.name,
+                    file.name,
+                    natural_key(file.name),
+                    int(decode_important(file.app_properties)),
+                    scan,
+                ),
             )
             return
         media_type = file.media_type
@@ -175,15 +214,15 @@ class DriveSync:
             """
             INSERT INTO media (source, drive_file_id, drive_parent_id, sync_state, rel_path, name, name_key,
                                content_hash, type, ext, width, height, duration_ms, size_bytes, mtime,
-                               taken_at, camera, status, has_drive_thumb, seen_scan)
-            VALUES ('drive', ?, ?, 'cloud', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?)
+                               taken_at, camera, status, has_drive_thumb, important, seen_scan)
+            VALUES ('drive', ?, ?, 'cloud', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?)
             ON CONFLICT (drive_file_id) DO UPDATE SET
                 drive_parent_id = excluded.drive_parent_id, name = excluded.name, name_key = excluded.name_key,
                 content_hash = excluded.content_hash, type = excluded.type, ext = excluded.ext,
                 width = excluded.width, height = excluded.height, duration_ms = excluded.duration_ms,
                 size_bytes = excluded.size_bytes, mtime = excluded.mtime, taken_at = excluded.taken_at,
                 camera = excluded.camera, status = 'ok', has_drive_thumb = excluded.has_drive_thumb,
-                seen_scan = excluded.seen_scan
+                important = excluded.important, seen_scan = excluded.seen_scan
             """,
             (
                 file.id,
@@ -202,9 +241,30 @@ class DriveSync:
                 file.taken_ms,
                 file.camera,
                 int(file.has_thumbnail),
+                int(decode_important(file.app_properties)),
                 scan,
             ),
         )
+        row = conn.execute("SELECT id FROM media WHERE drive_file_id = ?", (file.id,)).fetchone()
+        if row is not None:
+            media_id = int(row["id"])
+            uids = decode_tags(file.app_properties)
+            new_tag_ids = {tag_map[u] for u in uids if u in tag_map}
+            cur_rows = conn.execute("SELECT tag_id FROM media_tag WHERE media_id = ?", (media_id,)).fetchall()
+            cur_tag_ids = {int(r["tag_id"]) for r in cur_rows}
+            if new_tag_ids != cur_tag_ids:
+                to_remove = cur_tag_ids - new_tag_ids
+                to_add = new_tag_ids - cur_tag_ids
+                if to_remove:
+                    placeholders = ",".join("?" for _ in to_remove)
+                    conn.execute(
+                        f"DELETE FROM media_tag WHERE media_id = ? AND tag_id IN ({placeholders})",
+                        (media_id, *to_remove),
+                    )
+                if to_add:
+                    conn.executemany(
+                        "INSERT INTO media_tag (media_id, tag_id) VALUES (?, ?)", [(media_id, tid) for tid in to_add]
+                    )
 
     def _touch(self, conn: Connection, drive_id: str, scan: int) -> None:
         conn.execute("UPDATE folder SET seen_scan = ? WHERE source = 'drive' AND drive_folder_id = ?", (scan, drive_id))

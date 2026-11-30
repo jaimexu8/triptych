@@ -310,6 +310,23 @@ export interface ProjectPanel {
   out_point: number | null;
   loop: boolean;
   unmuted: boolean;
+  locked: boolean;
+  rule: string | null;
+  pick_order: "random" | "name" | "date" | "duration";
+  manual_pick: boolean;
+}
+
+export interface AutoPlacePanelMatch {
+  panel_index: number;
+  rule: string;
+  pick_order: string;
+  match_count: number;
+}
+
+export interface AutoPlacePreview {
+  panel_matches: AutoPlacePanelMatch[];
+  max_full_slides: number;
+  warnings: string[];
 }
 
 export interface ProjectSlideTrayItem {

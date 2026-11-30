@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import random
 import time
 from typing import Any, cast
 
 from triptych.catalog.db import Connection
+from triptych.library.search_compiler import compile_query
 
 PRESET_LAYOUTS: dict[str, list[dict[str, float]]] = {
     "row-2": [
@@ -153,7 +155,7 @@ def get_project(conn: Connection, project_id: int) -> dict[str, Any]:
             """
             SELECT pa.id, pa.panel_index, pa.media_id, pa.fit,
                    pa.focal_x, pa.focal_y, pa.in_point, pa.out_point,
-                   pa.loop, pa.unmuted,
+                   pa.loop, pa.unmuted, pa.locked, pa.rule, pa.pick_order, pa.manual_pick,
                    m.name AS media_name, m.type AS media_type, m.ext AS media_ext,
                    m.duration_ms AS media_duration_ms, m.width AS media_width,
                    m.height AS media_height, m.status AS media_status
@@ -211,6 +213,10 @@ def get_project(conn: Connection, project_id: int) -> dict[str, Any]:
                     "out_point": float(pa["out_point"]) if pa["out_point"] is not None else None,
                     "loop": bool(pa["loop"]),
                     "unmuted": bool(pa["unmuted"]),
+                    "locked": bool(pa["locked"]),
+                    "rule": str(pa["rule"]) if pa["rule"] is not None else None,
+                    "pick_order": str(pa["pick_order"]) if pa["pick_order"] is not None else "random",
+                    "manual_pick": bool(pa["manual_pick"]),
                 }
             )
 
@@ -383,8 +389,9 @@ def duplicate_project(conn: Connection, project_id: int, new_name: str | None = 
             conn.execute(
                 """
                 INSERT INTO panel (
-                    slide_id, panel_index, media_id, fit, focal_x, focal_y, in_point, out_point, loop, unmuted
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    slide_id, panel_index, media_id, fit, focal_x, focal_y, in_point, out_point,
+                    loop, unmuted, locked, rule, pick_order, manual_pick
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_sid,
@@ -397,6 +404,10 @@ def duplicate_project(conn: Connection, project_id: int, new_name: str | None = 
                     pa["out_point"],
                     1 if pa["loop"] else 0,
                     1 if pa["unmuted"] else 0,
+                    1 if pa.get("locked") else 0,
+                    pa.get("rule"),
+                    pa.get("pick_order", "random"),
+                    1 if pa.get("manual_pick") else 0,
                 ),
             )
         for tr in s["tray"]:
@@ -482,8 +493,9 @@ def duplicate_slide(conn: Connection, project_id: int, slide_id: int) -> dict[st
         conn.execute(
             """
             INSERT INTO panel (
-                slide_id, panel_index, media_id, fit, focal_x, focal_y, in_point, out_point, loop, unmuted
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                slide_id, panel_index, media_id, fit, focal_x, focal_y, in_point, out_point,
+                loop, unmuted, locked, rule, pick_order, manual_pick
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 new_sid,
@@ -496,6 +508,10 @@ def duplicate_slide(conn: Connection, project_id: int, slide_id: int) -> dict[st
                 pa["out_point"],
                 pa["loop"],
                 pa["unmuted"],
+                pa["locked"],
+                pa["rule"],
+                pa["pick_order"],
+                pa["manual_pick"],
             ),
         )
 
@@ -590,13 +606,17 @@ def update_panel(
         "out_point",
         "loop",
         "unmuted",
+        "locked",
+        "rule",
+        "pick_order",
+        "manual_pick",
     }
     clauses: list[str] = []
     params: list[Any] = []
     for k, v in updates.items():
         if k in allowed:
             clauses.append(f"{k} = ?")
-            if k in ("loop", "unmuted") and isinstance(v, bool):
+            if k in ("loop", "unmuted", "locked", "manual_pick") and isinstance(v, bool):
                 params.append(1 if v else 0)
             else:
                 params.append(v)
@@ -610,7 +630,8 @@ def update_panel(
 
 
 def place_media_in_panel(conn: Connection, project_id: int, panel_id: int, media_id: int | None) -> dict[str, Any]:
-    conn.execute("UPDATE panel SET media_id = ? WHERE id = ?", (media_id, panel_id))
+    manual = 1 if media_id is not None else 0
+    conn.execute("UPDATE panel SET media_id = ?, manual_pick = ? WHERE id = ?", (media_id, manual, panel_id))
     touch_project(conn, project_id)
     return get_project(conn, project_id)
 
@@ -619,7 +640,7 @@ def fill_slide(conn: Connection, project_id: int, slide_id: int, media_ids: list
     panels = conn.execute("SELECT id FROM panel WHERE slide_id = ? ORDER BY panel_index ASC", (slide_id,)).fetchall()
     for idx, mid in enumerate(media_ids):
         if idx < len(panels):
-            conn.execute("UPDATE panel SET media_id = ? WHERE id = ?", (mid, panels[idx]["id"]))
+            conn.execute("UPDATE panel SET media_id = ?, manual_pick = 1 WHERE id = ?", (mid, panels[idx]["id"]))
         else:
             # Put remaining in tray
             max_pos = conn.execute("SELECT MAX(position) FROM slide_tray WHERE slide_id = ?", (slide_id,)).fetchone()
@@ -661,7 +682,7 @@ def add_to_open_project(conn: Connection, project_id: int, media_ids: list[int])
         if not remaining:
             break
         mid = remaining.pop(0)
-        conn.execute("UPDATE panel SET media_id = ? WHERE id = ?", (mid, ep["id"]))
+        conn.execute("UPDATE panel SET media_id = ?, manual_pick = 1 WHERE id = ?", (mid, ep["id"]))
 
     # If media remains, create new slides and fill them
     while remaining:
@@ -688,7 +709,7 @@ def add_to_open_project(conn: Connection, project_id: int, media_ids: list[int])
             if not remaining:
                 break
             mid = remaining.pop(0)
-            conn.execute("UPDATE panel SET media_id = ? WHERE id = ?", (mid, nep["id"]))
+            conn.execute("UPDATE panel SET media_id = ?, manual_pick = 1 WHERE id = ?", (mid, nep["id"]))
 
     touch_project(conn, project_id)
     return get_project(conn, project_id)
@@ -724,3 +745,498 @@ def save_custom_layout(conn: Connection, name: str, panels: list[dict[str, float
     if cur.lastrowid is None:
         raise RuntimeError("Failed to save custom layout")
     return {"id": int(cur.lastrowid), "name": name, "panels": panels, "created_at": now}
+
+
+def query_candidates(
+    conn: Connection,
+    rule: str | None,
+    library_filter: str | None = None,
+    pick_order: str = "random",
+    seed: int | None = None,
+) -> list[int]:
+    parts: list[str] = []
+    if rule and rule.strip():
+        parts.append(f"({rule.strip()})")
+    if library_filter and library_filter.strip():
+        parts.append(f"({library_filter.strip()})")
+
+    combined = " AND ".join(parts) if parts else ""
+    where_clause, params = compile_query(combined, conn) if combined else ("1=1", [])
+
+    sql = f"""
+        SELECT m.id, m.name, m.mtime, m.duration_ms, m.taken_sort
+        FROM media m
+        WHERE m.status != 'missing' AND ({where_clause})
+    """
+    rows = conn.execute(sql, params).fetchall()
+    candidates = [dict(r) for r in rows]
+
+    order = (pick_order or "random").lower()
+    if order == "name":
+        candidates.sort(key=lambda c: str(c["name"]).lower())
+    elif order == "date":
+        candidates.sort(key=lambda c: int(c["taken_sort"] or c["mtime"] or 0), reverse=True)
+    elif order == "duration":
+        candidates.sort(key=lambda c: float(c["duration_ms"] or 0.0), reverse=True)
+    elif order == "random":
+        rnd = random.Random(seed)  # noqa: S311
+        rnd.shuffle(candidates)
+
+    return [int(c["id"]) for c in candidates]
+
+
+def preview_auto_place(
+    conn: Connection,
+    project_id: int,
+    slide_id: int,
+    *,
+    panel_rules: dict[int, dict[str, Any]] | None = None,
+    library_filter: str | None = None,
+    shared_pools: bool = True,
+    no_repeats: bool = True,
+) -> dict[str, Any]:
+    slide = conn.execute("SELECT id FROM slide WHERE id = ? AND project_id = ?", (slide_id, project_id)).fetchone()
+    if slide is None:
+        raise FileNotFoundError(f"Slide {slide_id} not found in project {project_id}")
+
+    panel_rows = conn.execute(
+        "SELECT panel_index, rule, pick_order FROM panel WHERE slide_id = ? ORDER BY panel_index ASC", (slide_id,)
+    ).fetchall()
+
+    panel_matches: list[dict[str, Any]] = []
+    rule_counts: dict[str, int] = {}
+    rule_panel_counts: dict[str, int] = {}
+    warnings: list[str] = []
+
+    for pa in panel_rows:
+        idx = int(pa["panel_index"])
+        override = panel_rules.get(idx) if panel_rules else None
+        rule = override.get("rule") if override and "rule" in override else pa["rule"]
+        pick_order = override.get("pick_order") if override and "pick_order" in override else pa["pick_order"]
+
+        norm_rule = str(rule).strip() if rule else ""
+        if norm_rule not in rule_counts:
+            cands = query_candidates(conn, norm_rule, library_filter=library_filter, pick_order="name")
+            rule_counts[norm_rule] = len(cands)
+        cnt = rule_counts[norm_rule]
+        rule_panel_counts[norm_rule] = rule_panel_counts.get(norm_rule, 0) + 1
+
+        panel_matches.append(
+            {
+                "panel_index": idx,
+                "rule": norm_rule,
+                "pick_order": pick_order or "random",
+                "match_count": cnt,
+            }
+        )
+        if cnt == 0:
+            warnings.append(f"Panel {idx + 1} rule '{norm_rule or 'All'}' has 0 matching files")
+
+    if not panel_matches or any(pm["match_count"] == 0 for pm in panel_matches):
+        max_full_slides = 0
+    elif shared_pools:
+        max_full_slides = min(rule_counts[r] // rule_panel_counts[r] for r in rule_panel_counts)
+    else:
+        max_full_slides = min(pm["match_count"] for pm in panel_matches)
+
+    return {
+        "panel_matches": panel_matches,
+        "max_full_slides": max_full_slides,
+        "warnings": warnings,
+    }
+
+
+def auto_place(
+    conn: Connection,
+    project_id: int,
+    slide_id: int,
+    *,
+    scope: str = "current",  # "current" | "append_n" | "append_until_exhausted"
+    count: int = 1,
+    no_repeats: bool = True,
+    shared_pools: bool = True,
+    keep_manual_picks: bool = True,
+    library_filter: str | None = None,
+    seed: int | None = None,
+    panel_rules: dict[int, dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], list[str], int]:
+    base_slide = conn.execute(
+        "SELECT id, layout_preset, custom_layout_json, duration_override FROM slide WHERE id = ? AND project_id = ?",
+        (slide_id, project_id),
+    ).fetchone()
+    if base_slide is None:
+        raise FileNotFoundError(f"Slide {slide_id} not found in project {project_id}")
+
+    # If panel_rules provided, update base slide panels
+    if panel_rules:
+        for idx_raw, pr in panel_rules.items():
+            idx = int(idx_raw)
+            conn.execute(
+                "UPDATE panel SET rule = ?, pick_order = ? WHERE slide_id = ? AND panel_index = ?",
+                (pr.get("rule"), pr.get("pick_order", "random"), slide_id, idx),
+            )
+
+    base_panels = conn.execute(
+        """
+        SELECT id, panel_index, media_id, locked, rule, pick_order, manual_pick
+        FROM panel
+        WHERE slide_id = ?
+        ORDER BY panel_index ASC
+        """,
+        (slide_id,),
+    ).fetchall()
+
+    if seed is None:
+        seed = random.randint(1, 1_000_000_000)  # noqa: S311
+
+    # Pre-query candidates for unique rules
+    unique_keys: set[tuple[str, str]] = set()
+    for pa in base_panels:
+        r_text = str(pa["rule"]).strip() if pa["rule"] else ""
+        p_order = str(pa["pick_order"]) if pa["pick_order"] else "random"
+        unique_keys.add((r_text, p_order))
+
+    # candidate pool lists: key -> list[int]
+    pools: dict[tuple[str, str], list[int]] = {}
+    for r_text, p_order in unique_keys:
+        rule_seed = seed + (hash(r_text) % 10000)
+        pools[(r_text, p_order)] = query_candidates(
+            conn, r_text, library_filter=library_filter, pick_order=p_order, seed=rule_seed
+        )
+
+    # Used media IDs
+    used_media_ids: set[int] = set()
+    if no_repeats:
+        placed = conn.execute(
+            """
+            SELECT pa.media_id
+            FROM panel pa
+            JOIN slide s ON s.id = pa.slide_id
+            WHERE s.project_id = ? AND pa.media_id IS NOT NULL
+            """,
+            (project_id,),
+        ).fetchall()
+        for r in placed:
+            used_media_ids.add(int(r["media_id"]))
+
+        if scope == "current":
+            for pa in base_panels:
+                is_kept = bool(pa["locked"]) or (keep_manual_picks and bool(pa["manual_pick"]))
+                if not is_kept and pa["media_id"] is not None:
+                    used_media_ids.discard(int(pa["media_id"]))
+
+    warnings: list[str] = []
+    slides_added = 0
+
+    slides_to_fill: list[tuple[int, bool]] = []
+    if scope == "current":
+        slides_to_fill.append((slide_id, False))
+    elif scope == "append_n":
+        target_count = max(1, count)
+        for _ in range(target_count):
+            custom_geom = json.loads(base_slide["custom_layout_json"]) if base_slide["custom_layout_json"] else None
+            new_slide = add_slide(
+                conn,
+                project_id,
+                layout_preset=str(base_slide["layout_preset"]),
+                custom_layout=custom_geom,
+            )
+            new_sid = cast(int, new_slide["slides"][-1]["id"])
+            for pa in base_panels:
+                conn.execute(
+                    "UPDATE panel SET rule = ?, pick_order = ? WHERE slide_id = ? AND panel_index = ?",
+                    (pa["rule"], pa["pick_order"], new_sid, pa["panel_index"]),
+                )
+            slides_to_fill.append((new_sid, True))
+            slides_added += 1
+
+    def fill_single_slide(target_sid: int, is_new_slide: bool) -> bool:
+        panels = conn.execute(
+            """
+            SELECT id, panel_index, media_id, locked, rule, pick_order, manual_pick
+            FROM panel
+            WHERE slide_id = ?
+            ORDER BY panel_index ASC
+            """,
+            (target_sid,),
+        ).fetchall()
+
+        slide_used_mids: set[int] = set()
+        any_filled = False
+
+        for pa in panels:
+            is_locked = bool(pa["locked"])
+            is_manual = bool(pa["manual_pick"])
+            if not is_new_slide and (is_locked or (keep_manual_picks and is_manual)):
+                if pa["media_id"] is not None:
+                    slide_used_mids.add(int(pa["media_id"]))
+                    used_media_ids.add(int(pa["media_id"]))
+                continue
+
+            r_text = str(pa["rule"]).strip() if pa["rule"] else ""
+            p_order = str(pa["pick_order"]) if pa["pick_order"] else "random"
+            pool_key = (r_text, p_order)
+            cands = pools.get(pool_key, [])
+
+            chosen_mid: int | None = None
+            for c_id in cands:
+                if (c_id not in used_media_ids) and (c_id not in slide_used_mids):
+                    chosen_mid = c_id
+                    break
+
+            if chosen_mid is None and not no_repeats:
+                for c_id in cands:
+                    if c_id not in slide_used_mids:
+                        chosen_mid = c_id
+                        break
+
+            if chosen_mid is not None:
+                slide_used_mids.add(chosen_mid)
+                if no_repeats:
+                    used_media_ids.add(chosen_mid)
+                conn.execute(
+                    "UPDATE panel SET media_id = ?, manual_pick = 0 WHERE id = ?",
+                    (chosen_mid, pa["id"]),
+                )
+                any_filled = True
+            else:
+                conn.execute(
+                    "UPDATE panel SET media_id = NULL, manual_pick = 0 WHERE id = ?",
+                    (pa["id"],),
+                )
+                warnings.append(
+                    f"Panel {int(pa['panel_index']) + 1} rule '{r_text or 'All'}' matched no available media"
+                )
+
+        return any_filled
+
+    if scope in ("current", "append_n"):
+        for sid, is_new in slides_to_fill:
+            fill_single_slide(sid, is_new)
+    else:  # append_until_exhausted
+        max_slides = 50
+        for _ in range(max_slides):
+            custom_geom = json.loads(base_slide["custom_layout_json"]) if base_slide["custom_layout_json"] else None
+            new_slide = add_slide(
+                conn,
+                project_id,
+                layout_preset=str(base_slide["layout_preset"]),
+                custom_layout=custom_geom,
+            )
+            new_sid = cast(int, new_slide["slides"][-1]["id"])
+            for pa in base_panels:
+                conn.execute(
+                    "UPDATE panel SET rule = ?, pick_order = ? WHERE slide_id = ? AND panel_index = ?",
+                    (pa["rule"], pa["pick_order"], new_sid, pa["panel_index"]),
+                )
+
+            # Check if all panel rules can find at least one candidate not yet used
+            has_matches = True
+            for pa in base_panels:
+                r_text = str(pa["rule"]).strip() if pa["rule"] else ""
+                p_order = str(pa["pick_order"]) if pa["pick_order"] else "random"
+                pool_key = (r_text, p_order)
+                cands = pools.get(pool_key, [])
+                if not any(c_id not in used_media_ids for c_id in cands):
+                    has_matches = False
+                    break
+
+            if not has_matches:
+                delete_slide(conn, project_id, new_sid)
+                break
+
+            filled = fill_single_slide(new_sid, True)
+            if not filled:
+                delete_slide(conn, project_id, new_sid)
+                break
+            slides_added += 1
+
+    touch_project(conn, project_id)
+    return get_project(conn, project_id), warnings, slides_added
+
+
+def swap_panel_media(
+    conn: Connection,
+    project_id: int,
+    panel_id: int,
+    library_filter: str | None = None,
+) -> tuple[dict[str, Any], int | None]:
+    pa = conn.execute(
+        "SELECT id, slide_id, panel_index, media_id, rule, pick_order FROM panel WHERE id = ?", (panel_id,)
+    ).fetchone()
+    if pa is None:
+        raise FileNotFoundError(f"Panel {panel_id} not found")
+
+    sid = int(pa["slide_id"])
+    curr_mid = int(pa["media_id"]) if pa["media_id"] is not None else None
+    rule = str(pa["rule"]).strip() if pa["rule"] else ""
+    pick_order = str(pa["pick_order"]) if pa["pick_order"] else "name"
+
+    other_rows = conn.execute(
+        "SELECT media_id FROM panel WHERE slide_id = ? AND id != ? AND media_id IS NOT NULL", (sid, panel_id)
+    ).fetchall()
+    other_mids = {int(r["media_id"]) for r in other_rows}
+
+    cands = query_candidates(conn, rule, library_filter=library_filter, pick_order=pick_order)
+    if not cands:
+        return get_project(conn, project_id), None
+
+    curr_idx = cands.index(curr_mid) if curr_mid in cands else -1
+
+    chosen: int | None = None
+    for offset in range(1, len(cands) + 1):
+        cand = cands[(curr_idx + offset) % len(cands)]
+        if cand not in other_mids:
+            chosen = cand
+            break
+
+    if chosen is None:
+        chosen = cands[(curr_idx + 1) % len(cands)]
+
+    conn.execute("UPDATE panel SET media_id = ?, manual_pick = 0 WHERE id = ?", (chosen, panel_id))
+    touch_project(conn, project_id)
+    return get_project(conn, project_id), chosen
+
+
+def reshuffle_project(
+    conn: Connection,
+    project_id: int,
+    slide_id: int | None = None,
+    keep_manual_picks: bool = True,
+    library_filter: str | None = None,
+) -> dict[str, Any]:
+    if slide_id is not None:
+        slide_rows = conn.execute(
+            "SELECT id FROM slide WHERE id = ? AND project_id = ?", (slide_id, project_id)
+        ).fetchall()
+    else:
+        slide_rows = conn.execute(
+            "SELECT id FROM slide WHERE project_id = ? ORDER BY position ASC", (project_id,)
+        ).fetchall()
+
+    seed = random.randint(1, 1_000_000_000)  # noqa: S311
+
+    for s in slide_rows:
+        sid = int(s["id"])
+        panels = conn.execute(
+            """
+            SELECT id, panel_index, media_id, locked, rule, pick_order, manual_pick
+            FROM panel
+            WHERE slide_id = ?
+            ORDER BY panel_index ASC
+            """,
+            (sid,),
+        ).fetchall()
+
+        slide_used_mids: set[int] = set()
+        for pa in panels:
+            if (bool(pa["locked"]) or (keep_manual_picks and bool(pa["manual_pick"]))) and pa["media_id"] is not None:
+                slide_used_mids.add(int(pa["media_id"]))
+
+        for pa in panels:
+            if bool(pa["locked"]) or (keep_manual_picks and bool(pa["manual_pick"])):
+                continue
+
+            r_text = str(pa["rule"]).strip() if pa["rule"] else ""
+            cands = query_candidates(
+                conn, r_text, library_filter=library_filter, pick_order="random", seed=seed + int(pa["id"])
+            )
+            chosen: int | None = None
+            for c in cands:
+                if c not in slide_used_mids:
+                    chosen = c
+                    break
+
+            if chosen is not None:
+                slide_used_mids.add(chosen)
+                conn.execute("UPDATE panel SET media_id = ?, manual_pick = 0 WHERE id = ?", (chosen, pa["id"]))
+
+    touch_project(conn, project_id)
+    return get_project(conn, project_id)
+
+
+def auto_fill_panel(
+    conn: Connection,
+    project_id: int,
+    panel_id: int,
+    rule: str | None = None,
+    library_filter: str | None = None,
+) -> dict[str, Any]:
+    pa = conn.execute(
+        "SELECT id, slide_id, panel_index, media_id, rule, pick_order FROM panel WHERE id = ?", (panel_id,)
+    ).fetchone()
+    if pa is None:
+        raise FileNotFoundError(f"Panel {panel_id} not found")
+
+    if rule is not None:
+        conn.execute("UPDATE panel SET rule = ? WHERE id = ?", (rule, panel_id))
+        r_text = rule.strip()
+    else:
+        r_text = str(pa["rule"]).strip() if pa["rule"] else ""
+
+    sid = int(pa["slide_id"])
+    other_rows = conn.execute(
+        "SELECT media_id FROM panel WHERE slide_id = ? AND id != ? AND media_id IS NOT NULL", (sid, panel_id)
+    ).fetchall()
+    other_mids = {int(r["media_id"]) for r in other_rows}
+
+    cands = query_candidates(conn, r_text, library_filter=library_filter, pick_order=str(pa["pick_order"] or "random"))
+    chosen: int | None = None
+    for c in cands:
+        if c not in other_mids:
+            chosen = c
+            break
+
+    if chosen is not None:
+        conn.execute("UPDATE panel SET media_id = ?, manual_pick = 0 WHERE id = ?", (chosen, panel_id))
+
+    touch_project(conn, project_id)
+    return get_project(conn, project_id)
+
+
+def auto_fill_empty_panels(
+    conn: Connection,
+    project_id: int,
+    library_filter: str | None = None,
+) -> tuple[dict[str, Any], int]:
+    panels = conn.execute(
+        """
+        SELECT pa.id, pa.slide_id, pa.panel_index, pa.media_id, pa.rule, pa.pick_order,
+               m.status AS media_status
+        FROM panel pa
+        JOIN slide s ON s.id = pa.slide_id
+        LEFT JOIN media m ON m.id = pa.media_id
+        WHERE s.project_id = ?
+        ORDER BY s.position ASC, pa.panel_index ASC
+        """,
+        (project_id,),
+    ).fetchall()
+
+    filled_count = 0
+    for pa in panels:
+        mid = pa["media_id"]
+        status = pa["media_status"]
+        if mid is None or status == "missing":
+            sid = int(pa["slide_id"])
+            other_rows = conn.execute(
+                "SELECT media_id FROM panel WHERE slide_id = ? AND id != ? AND media_id IS NOT NULL",
+                (sid, pa["id"]),
+            ).fetchall()
+            other_mids = {int(r["media_id"]) for r in other_rows}
+
+            r_text = str(pa["rule"]).strip() if pa["rule"] else ""
+            cands = query_candidates(
+                conn, r_text, library_filter=library_filter, pick_order=str(pa["pick_order"] or "random")
+            )
+            chosen: int | None = None
+            for c in cands:
+                if c not in other_mids:
+                    chosen = c
+                    break
+
+            if chosen is not None:
+                conn.execute("UPDATE panel SET media_id = ?, manual_pick = 0 WHERE id = ?", (chosen, pa["id"]))
+                filled_count += 1
+
+    touch_project(conn, project_id)
+    return get_project(conn, project_id), filled_count

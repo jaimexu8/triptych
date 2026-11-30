@@ -106,6 +106,7 @@ class AppState:
         self._failures = 0
         self._next_attempt = 0.0
         self._last_activity = clock()
+        self._history_started = False
         self.generation = 0
 
     @property
@@ -216,6 +217,9 @@ class AppState:
         indexer = Indexer(catalog, roots, self.bump, on_indexed)
         watcher = Watcher({k: r.path for k, r in roots.items()}, indexer.post) if self._start_background else None
         services = Services(key, catalog, thumbs, work, assets, indexer, watcher, roots, stores, current_settings)
+        if not self._history_started:
+            _clear_history(catalog)
+            self._history_started = True
         self._services = services
         self._last_activity = self._clock()
         if self._start_background:
@@ -394,6 +398,12 @@ class AppState:
                 store.close()
             self.bump()
 
+    def quit(self) -> None:
+        with self._lock:
+            if self._services is not None:
+                _clear_history(self._services.catalog)
+            self.lock()
+
     def lock(self) -> None:
         with self._lock:
             services = self._services
@@ -431,3 +441,8 @@ class AppState:
         services = self.services()
         services.settings = settings_mod.save(services.catalog.conn(), changes)
         return services.settings
+
+
+def _clear_history(catalog: Catalog) -> None:
+    with transaction(catalog.conn()) as conn:
+        conn.execute("DELETE FROM action_log")

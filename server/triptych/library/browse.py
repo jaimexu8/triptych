@@ -275,6 +275,46 @@ def summarize(conn: Connection, q: BrowseQuery, sel: Selection) -> tuple[int, in
     return nf + nm - media_count - folder_count, total_bytes - media_bytes
 
 
+def resolve(conn: Connection, q: BrowseQuery, sel: Selection) -> tuple[list[int], list[int]]:
+    mw = _media_where(conn, q)
+    fw = _folder_where(q)
+    op = "NOT IN" if sel.all else "IN"
+    conn.execute("BEGIN")
+    try:
+        _stage_ids(conn, "selected_media", sel.media)
+        _stage_ids(conn, "selected_folder", sel.folders)
+        folders: list[int] = []
+        media: list[int] = []
+        if fw is not None:
+            folders = [
+                int(r[0])
+                for r in conn.execute(
+                    f"SELECT f.id FROM folder f WHERE {fw[0]} AND f.id {op} (SELECT id FROM temp.selected_folder) "
+                    f"ORDER BY {folder_order(q.sort, q.desc)}",
+                    fw[1],
+                )
+            ]
+        if mw is not None:
+            if q.view == "recent":
+                order, args = "m.last_opened_at DESC, m.id DESC", ()
+            else:
+                order, args = media_order(q.sort, q.desc, q.seed)
+            media = [
+                int(r[0])
+                for r in conn.execute(
+                    f"SELECT m.id FROM media m WHERE {mw[0]} AND m.id {op} (SELECT id FROM temp.selected_media) "
+                    f"ORDER BY {order}",
+                    (*mw[1], *args),
+                )
+            ]
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+    return folders, media
+
+
 def breadcrumb(conn: Connection, folder_id: int) -> list[dict[str, object]]:
     chain: list[dict[str, object]] = []
     current: int | None = folder_id

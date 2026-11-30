@@ -16,8 +16,11 @@ from typing import Any, Literal
 from triptych.catalog.db import Connection, natural_key, transaction
 from triptych.contained import (
     SourceRoot,
+    copy_contained,
+    exists_contained,
     mkdir_contained,
     move_contained,
+    open_contained,
     restore_trash_contained,
     rmdir_contained,
     trash_contained,
@@ -37,6 +40,7 @@ _VERBS = {
     "move": "Move",
     "trash": "Trash",
     "new_folder": "Create",
+    "copy": "Copy",
 }
 
 
@@ -121,6 +125,13 @@ def _root(services: Services, local_folder_id: int) -> SourceRoot:
     return root
 
 
+_UNDER = "substr(rel_path, 1, ?) = ?"
+
+
+def _under(rel: str) -> tuple[int, str]:
+    return len(rel) + 1, f"{rel}/"
+
+
 def _child_rel(parent_rel: str, name: str) -> str:
     return f"{parent_rel}/{name}" if parent_rel else name
 
@@ -153,8 +164,8 @@ def _store(services: Services, local_folder_id: int) -> Generator[Connection | N
 
 def _relocate_store_rows(services: Services, src: State, dst: State, subtree: bool) -> None:
     old, new = src["rel_path"], dst["rel_path"]
-    where = "rel_path = ? OR rel_path LIKE ?" if subtree else "rel_path = ?"
-    args: tuple[str, ...] = (old, f"{old}/%") if subtree else (old,)
+    where = f"rel_path = ? OR {_UNDER}" if subtree else "rel_path = ?"
+    args: tuple[str | int, ...] = (old, *_under(old)) if subtree else (old,)
     if src["local_folder_id"] == dst["local_folder_id"]:
         with _store(services, src["local_folder_id"]) as s:
             if s is not None:
@@ -225,9 +236,9 @@ def _relocate(services: Services, src: State, dst: State) -> None:
             conn.execute(
                 f"""
                 UPDATE {table} SET local_folder_id = ?, rel_path = ? || substr(rel_path, ?)
-                WHERE local_folder_id = ? AND rel_path LIKE ?
+                WHERE local_folder_id = ? AND {_UNDER}
                 """,
-                (dst["local_folder_id"], new, len(old) + 1, src["local_folder_id"], f"{old}/%"),
+                (dst["local_folder_id"], new, len(old) + 1, src["local_folder_id"], *_under(old)),
             )
     else:
         conn.execute(
@@ -389,6 +400,156 @@ def batch_rename(
     return [rename_item(services, int(item["id"]), None, item["new"], batch_id=bid) for item in previews]
 
 
+def _check_target(conn: Connection, target: sqlite3.Row, folder_ids: list[int]) -> None:
+    for fid in folder_ids:
+        row = conn.execute("SELECT local_folder_id, rel_path FROM folder WHERE id = ?", (fid,)).fetchone()
+        if row is None or row["local_folder_id"] != target["local_folder_id"]:
+            continue
+        rel = row["rel_path"]
+        if target["rel_path"] == rel or target["rel_path"].startswith(f"{rel}/"):
+            raise ValueError("a folder cannot go inside itself")
+
+
+def _free_name(root: SourceRoot, parent_rel: str, name: str, is_dir: bool) -> str:
+    if not exists_contained(root, _child_rel(parent_rel, name)):
+        return name
+    path = PurePosixPath(name)
+    stem, suffix = (name, "") if is_dir or not path.suffix else (path.stem, path.suffix)
+    n = 1
+    while True:
+        candidate = f"{stem} copy{suffix}" if n == 1 else f"{stem} copy {n}{suffix}"
+        if not exists_contained(root, _child_rel(parent_rel, candidate)):
+            return candidate
+        n += 1
+
+
+_MEDIA_COPY_COLUMNS = (
+    "source, local_folder_id, folder_id, rel_path, name, name_key, content_hash, type, ext, width, height, "
+    "duration_ms, size_bytes, mtime, taken_at, camera, status, error"
+)
+
+
+@dataclass(frozen=True)
+class _Dest:
+    folder_id: int
+    local_folder_id: int
+    root: SourceRoot
+
+
+def _copy_media_row(conn: Connection, src_id: int, dest: _Dest, rel: str) -> int:
+    name = PurePosixPath(rel).name
+    with open_contained(dest.root, rel) as opened:
+        mtime = opened.mtime_ms
+    cur = conn.execute(
+        f"""
+        INSERT INTO media ({_MEDIA_COPY_COLUMNS})
+        SELECT source, ?, ?, ?, ?, ?, content_hash, type, ext, width, height,
+               duration_ms, size_bytes, ?, taken_at, camera, status, error
+        FROM media WHERE id = ?
+        """,
+        (dest.local_folder_id, dest.folder_id, rel, name, natural_key(name), mtime, src_id),
+    )
+    new_id = int(cur.lastrowid or 0)
+    conn.execute(
+        "INSERT INTO media_tag (media_id, tag_id) SELECT ?, tag_id FROM media_tag WHERE media_id = ?", (new_id, src_id)
+    )
+    return new_id
+
+
+def copy_items(
+    services: Services,
+    media_ids: list[int],
+    folder_ids: list[int],
+    target_folder_id: int,
+    batch_id: str | None = None,
+) -> dict[str, Any]:
+    bid = batch_id or generate_batch_id()
+    conn = services.catalog.conn()
+    target = conn.execute("SELECT * FROM folder WHERE id = ?", (target_folder_id,)).fetchone()
+    if not target:
+        raise ValueError("target folder not found")
+    _check_target(conn, target, folder_ids)
+    dst_lf = target["local_folder_id"]
+    dst_root = _root(services, dst_lf)
+    dest = _Dest(target_folder_id, dst_lf, dst_root)
+    created: list[int] = []
+    copied = 0
+    for mid in media_ids:
+        row = conn.execute("SELECT * FROM media WHERE id = ?", (mid,)).fetchone()
+        if not row or row["status"] == "missing":
+            continue
+        name = _free_name(dst_root, target["rel_path"], row["name"], is_dir=False)
+        rel = _child_rel(target["rel_path"], name)
+        with transaction(conn):
+            copy_contained(_root(services, row["local_folder_id"]), row["rel_path"], dst_root, rel)
+            new_id = _copy_media_row(conn, mid, dest, rel)
+            state = {
+                "media_id": new_id,
+                "local_folder_id": dst_lf,
+                "rel_path": rel,
+                "name": name,
+                "status": row["status"],
+            }
+            log_action(conn, bid, "copy", new_id, None, before={"source_media_id": mid}, after=state)
+        created.append(new_id)
+        copied += 1
+    for fid in folder_ids:
+        row = conn.execute("SELECT * FROM folder WHERE id = ?", (fid,)).fetchone()
+        if not row:
+            continue
+        name = _free_name(dst_root, target["rel_path"], row["name"], is_dir=True)
+        rel = _child_rel(target["rel_path"], name)
+        with transaction(conn):
+            copy_contained(_root(services, row["local_folder_id"]), row["rel_path"], dst_root, rel)
+            new_fid = _copy_folder_rows(conn, row, dest, rel, created)
+            state = {
+                "folder_id": new_fid,
+                "parent_id": target_folder_id,
+                "local_folder_id": dst_lf,
+                "rel_path": rel,
+                "name": name,
+            }
+            log_action(conn, bid, "copy", None, new_fid, before={"source_folder_id": fid}, after=state)
+        copied += 1
+    if created:
+        tags.recompute_importance(conn, created, services.folder_stores)
+        tags.sync_folder_tags(conn, created, services.folder_stores)
+    return {"batch_id": bid, "count": copied}
+
+
+def _copy_folder_rows(conn: Connection, src: sqlite3.Row, dest: _Dest, dst_rel: str, created: list[int]) -> int:
+    src_lf, src_rel = src["local_folder_id"], src["rel_path"]
+    folder_ids: dict[str, int] = {}
+    subfolders = conn.execute(
+        f"""
+        SELECT rel_path, name FROM folder
+        WHERE local_folder_id = ? AND (id = ? OR {_UNDER}) ORDER BY length(rel_path)
+        """,
+        (src_lf, src["id"], *_under(src_rel)),
+    ).fetchall()
+    for f in subfolders:
+        rel = dst_rel + f["rel_path"][len(src_rel) :]
+        parent = folder_ids.get(_parent_rel(rel), dest.folder_id)
+        name = PurePosixPath(rel).name
+        cur = conn.execute(
+            """
+            INSERT INTO folder (source, local_folder_id, parent_id, rel_path, name, name_key)
+            VALUES ('local', ?, ?, ?, ?, ?)
+            """,
+            (dest.local_folder_id, parent, rel, name, natural_key(name)),
+        )
+        folder_ids[rel] = int(cur.lastrowid or 0)
+    media = conn.execute(
+        f"SELECT id, rel_path FROM media WHERE local_folder_id = ? AND status != 'missing' AND {_UNDER}",
+        (src_lf, *_under(src_rel)),
+    ).fetchall()
+    for m in media:
+        rel = dst_rel + m["rel_path"][len(src_rel) :]
+        inner = _Dest(folder_ids[_parent_rel(rel)], dest.local_folder_id, dest.root)
+        created.append(_copy_media_row(conn, m["id"], inner, rel))
+    return folder_ids[dst_rel]
+
+
 def move_items(
     services: Services,
     media_ids: list[int],
@@ -401,6 +562,7 @@ def move_items(
     target = conn.execute("SELECT * FROM folder WHERE id = ?", (target_folder_id,)).fetchone()
     if not target:
         raise ValueError("target folder not found")
+    _check_target(conn, target, folder_ids)
     placement = {"local_folder_id": target["local_folder_id"]}
     moved = 0
     for mid in media_ids:
@@ -441,16 +603,16 @@ def move_items(
 def _subtree(conn: Connection, folder: sqlite3.Row) -> tuple[list[State], list[State]]:
     lf_id, rel = folder["local_folder_id"], folder["rel_path"]
     folders = conn.execute(
-        """
+        f"""
         SELECT id, parent_id, local_folder_id, rel_path, name, important FROM folder
-        WHERE local_folder_id = ? AND (id = ? OR rel_path LIKE ?)
+        WHERE local_folder_id = ? AND (id = ? OR {_UNDER})
         ORDER BY length(rel_path)
         """,
-        (lf_id, folder["id"], f"{rel}/%"),
+        (lf_id, folder["id"], *_under(rel)),
     ).fetchall()
     media = conn.execute(
-        "SELECT id, folder_id, status FROM media WHERE local_folder_id = ? AND rel_path LIKE ?",
-        (lf_id, f"{rel}/%"),
+        f"SELECT id, folder_id, status FROM media WHERE local_folder_id = ? AND {_UNDER}",
+        (lf_id, *_under(rel)),
     ).fetchall()
     return [dict(r) for r in folders], [dict(r) for r in media]
 
@@ -654,6 +816,20 @@ def _apply(services: Services, e: sqlite3.Row, *, undo: bool, pending: _Pending)
         else:
             before["trash_name"] = _send_to_trash(services, before)
             conn.execute("UPDATE action_log SET before_state = ? WHERE id = ?", (json.dumps(before), e["id"]))
+    elif action == "copy" and after:
+        if undo:
+            state = dict(after)
+            if "media_id" not in state:
+                row = conn.execute("SELECT * FROM folder WHERE id = ?", (after["folder_id"],)).fetchone()
+                if row is None:
+                    raise SkipEntryError("the copy is gone")
+                state["folders"], state["media"] = _subtree(conn, row)
+            elif conn.execute("SELECT status FROM media WHERE id = ?", (after["media_id"],)).fetchone() is None:
+                raise SkipEntryError("the copy is gone")
+            state["trash_name"] = _send_to_trash(services, state)
+            conn.execute("UPDATE action_log SET after_state = ? WHERE id = ?", (json.dumps(state), e["id"]))
+        else:
+            _restore_from_trash(services, after)
     elif action == "new_folder" and after:
         if undo:
             try:

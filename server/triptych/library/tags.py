@@ -5,6 +5,7 @@ from typing import Any
 
 from triptych.catalog.db import Connection, transaction
 from triptych.library.folder_store import FolderStore
+from triptych.library.search_compiler import compile_query
 
 
 def effective_tag_color(conn: Connection, tag_id: int) -> str | None:
@@ -334,6 +335,21 @@ def get_media_tags(conn: Connection, media_id: int) -> list[dict[str, Any]]:
     ]
 
 
+def selection_state(conn: Connection, media_ids: list[int]) -> tuple[list[int], list[int]]:
+    if not media_ids:
+        return [], []
+    placeholders = ",".join("?" for _ in media_ids)
+    rows = conn.execute(
+        f"""
+        SELECT tag_id, count(*) AS n FROM media_tag
+        WHERE media_id IN ({placeholders}) GROUP BY tag_id ORDER BY tag_id
+        """,
+        tuple(media_ids),
+    ).fetchall()
+    total = len(set(media_ids))
+    return [int(r["tag_id"]) for r in rows if r["n"] == total], [int(r["tag_id"]) for r in rows if r["n"] < total]
+
+
 def sync_folder_tags(
     conn: Connection,
     media_ids: list[int],
@@ -449,82 +465,95 @@ def toggle_tag(
     return True
 
 
+def _important_views(conn: Connection) -> list[tuple[str, str, list[Any]]]:
+    views: list[tuple[str, str, list[Any]]] = []
+    for r in conn.execute("SELECT name, filter_rule FROM saved_view WHERE important = 1 ORDER BY name"):
+        where, params = compile_query(r["filter_rule"], conn)
+        views.append((str(r["name"]), where, params))
+    return views
+
+
 def recompute_importance(
     conn: Connection,
     media_ids: list[int] | None = None,
     folder_stores: dict[int, FolderStore] | None = None,
 ) -> None:
-    filter_clause = ""
+    subset = ""
     params: list[Any] = []
     if media_ids:
-        placeholders = ",".join("?" for _ in media_ids)
-        filter_clause = f"WHERE m.id IN ({placeholders})"
+        subset = f"AND m.id IN ({','.join('?' for _ in media_ids)})"
         params.extend(media_ids)
 
-    # Effective importance:
-    # 1. Directly marked on file: m.important = 1
-    # 2. Marked on containing folder: f.important = 1
-    # 3. Any tag with implies_important = 1 or group with implies_important = 1
-    query = f"""
+    rows = conn.execute(
+        f"""
         SELECT m.id, m.important, m.local_folder_id, m.rel_path, m.content_hash,
-               f.important AS folder_important, f.name AS folder_name,
+               (
+                   SELECT f.rel_path FROM folder f
+                   WHERE f.important = 1 AND f.local_folder_id = m.local_folder_id
+                     AND (f.rel_path = '' OR substr(m.rel_path, 1, length(f.rel_path) + 1) = f.rel_path || '/')
+                   ORDER BY length(f.rel_path) DESC LIMIT 1
+               ) AS folder_path,
+               (
+                   SELECT f.name FROM folder f
+                   WHERE f.important = 1 AND f.local_folder_id = m.local_folder_id
+                     AND (f.rel_path = '' OR substr(m.rel_path, 1, length(f.rel_path) + 1) = f.rel_path || '/')
+                   ORDER BY length(f.rel_path) DESC LIMIT 1
+               ) AS folder_name,
                (
                    SELECT t.name FROM media_tag mt
                    JOIN tag t ON t.id = mt.tag_id
                    LEFT JOIN tag_group g ON g.id = t.group_id
                    WHERE mt.media_id = m.id AND (t.implies_important = 1 OR g.implies_important = 1)
-                   LIMIT 1
-               ) AS important_tag_name
+                   ORDER BY t.name LIMIT 1
+               ) AS tag_name
         FROM media m
-        LEFT JOIN folder f ON f.id = m.folder_id
-        {filter_clause}
-    """
-    rows = conn.execute(query, tuple(params)).fetchall()
-    updated: list[tuple[int, str | None, int]] = []
+        WHERE 1 = 1 {subset}
+        """,
+        tuple(params),
+    ).fetchall()
+
+    reasons: dict[int, str | None] = {}
     for r in rows:
-        mid = int(r["id"])
-        direct = bool(r["important"])
-        folder_imp = bool(r["folder_important"])
-        tag_imp = r["important_tag_name"]
-        if direct:
-            effective = 1
-            reason = "Important directly"
-        elif folder_imp:
-            effective = 1
-            reason = f"Important via folder {r['folder_name']}"
-        elif tag_imp:
-            effective = 1
-            reason = f"Important via tag {tag_imp}"
+        if r["important"]:
+            reasons[int(r["id"])] = "Important directly"
+        elif r["folder_path"] is not None:
+            reasons[int(r["id"])] = f"Important via folder {r['folder_path'] or r['folder_name']}"
+        elif r["tag_name"] is not None:
+            reasons[int(r["id"])] = f"Important via tag {r['tag_name']}"
         else:
-            effective = 0
-            reason = None
-        updated.append((effective, reason, mid))
+            reasons[int(r["id"])] = None
+
+    for name, where, view_params in _important_views(conn):
+        for v in conn.execute(f"SELECT m.id FROM media m WHERE ({where}) {subset}", (*view_params, *params)):
+            mid = int(v[0])
+            if mid in reasons and reasons[mid] is None:
+                reasons[mid] = f"Important via saved view {name}"
 
     with transaction(conn):
         conn.executemany(
             "UPDATE media SET important_effective = ?, important_reason = ? WHERE id = ?",
-            updated,
+            [(int(reason is not None), reason, mid) for mid, reason in reasons.items()],
         )
 
-    # Sync flags to local folder stores
-    if folder_stores:
-        for r in rows:
-            lf_id = r["local_folder_id"]
-            if lf_id and lf_id in folder_stores:
-                store = folder_stores[lf_id]
-                rel = r["rel_path"]
-                ch = r["content_hash"]
-                effective = 1 if (r["important"] or r["folder_important"] or r["important_tag_name"]) else 0
-                conn_store = store.connect()
-                try:
-                    with transaction(conn_store):
-                        conn_store.execute(
-                            "INSERT INTO file_flag (rel_path, content_hash, important) VALUES (?, ?, ?) "
-                            "ON CONFLICT(rel_path) DO UPDATE SET important = excluded.important",
-                            (rel, ch, effective),
-                        )
-                finally:
-                    conn_store.close()
+    if not folder_stores:
+        return
+    by_store: dict[int, list[tuple[str, str | None, int]]] = {}
+    for r in rows:
+        if r["local_folder_id"] in folder_stores:
+            by_store.setdefault(r["local_folder_id"], []).append(
+                (r["rel_path"], r["content_hash"], int(r["important"]))
+            )
+    for lf_id, flags in by_store.items():
+        conn_store = folder_stores[lf_id].connect()
+        try:
+            with transaction(conn_store):
+                conn_store.executemany(
+                    "INSERT INTO file_flag (rel_path, content_hash, important) VALUES (?, ?, ?) "
+                    "ON CONFLICT(rel_path) DO UPDATE SET important = excluded.important",
+                    flags,
+                )
+        finally:
+            conn_store.close()
 
 
 def set_media_important(

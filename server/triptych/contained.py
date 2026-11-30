@@ -197,6 +197,59 @@ def move_contained(src_root: SourceRoot, src_rel: str, dst_root: SourceRoot, dst
         os.close(src_dir_fd)
 
 
+def exists_contained(root: SourceRoot, rel: str) -> bool:
+    *dirs, name = _parts(rel)
+    current = open_contained_dir(root, "/".join(dirs))
+    try:
+        os.stat(name, dir_fd=current, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    finally:
+        os.close(current)
+    return True
+
+
+def _copy_tree_fds(src_dir_fd: int, name: str, dst_dir_fd: int, dst_name: str) -> None:
+    info = os.stat(name, dir_fd=src_dir_fd, follow_symlinks=False)
+    if stat.S_ISREG(info.st_mode):
+        _copy_between_fds(src_dir_fd, name, dst_dir_fd, dst_name)
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        return
+    os.mkdir(dst_name, info.st_mode & 0o777, dir_fd=dst_dir_fd)
+    src_fd = _open_at(name, _DIR_FLAGS, src_dir_fd)
+    try:
+        dst_fd = _open_at(dst_name, _DIR_FLAGS, dst_dir_fd)
+        try:
+            with os.scandir(src_fd) as entries:
+                names = sorted(e.name for e in entries)
+            for entry in names:
+                _copy_tree_fds(src_fd, entry, dst_fd, entry)
+        finally:
+            os.close(dst_fd)
+    finally:
+        os.close(src_fd)
+
+
+def copy_contained(src_root: SourceRoot, src_rel: str, dst_root: SourceRoot, dst_rel: str) -> None:
+    *src_dirs, src_name = _parts(src_rel)
+    *dst_dirs, dst_name = _parts(dst_rel)
+    src_dir_fd = open_contained_dir(src_root, "/".join(src_dirs))
+    try:
+        dst_dir_fd = open_contained_dir(dst_root, "/".join(dst_dirs))
+        try:
+            try:
+                os.stat(dst_name, dir_fd=dst_dir_fd, follow_symlinks=False)
+                raise FileExistsError(f"Destination already exists: {dst_rel}")
+            except FileNotFoundError:
+                pass
+            _copy_tree_fds(src_dir_fd, src_name, dst_dir_fd, dst_name)
+        finally:
+            os.close(dst_dir_fd)
+    finally:
+        os.close(src_dir_fd)
+
+
 def unlink_contained(root: SourceRoot, rel: str) -> None:
     *dirs, name = _parts(rel)
     current = open_contained_dir(root, "/".join(dirs))
@@ -217,7 +270,7 @@ def rmdir_contained(root: SourceRoot, rel: str) -> None:
 
 def trash_contained(root: SourceRoot, rel: str, trash_dir: Path) -> str:
     trash_dir.mkdir(parents=True, exist_ok=True)
-    trash_name = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}_{PurePosixPath(rel).name}"
+    trash_name = f"{int(time.time() * 1000)}_{uuid.uuid4().hex}"
     *dirs, name = _parts(rel)
     src_dir_fd = open_contained_dir(root, "/".join(dirs))
     try:

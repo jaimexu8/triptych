@@ -173,6 +173,16 @@ def get_media_tags(media_id: int, services: ServicesDep) -> dict[str, Any]:
     }
 
 
+class TagStateBody(BaseModel):
+    media_ids: list[int]
+
+
+@router.post("/tags/state")
+def tag_state(body: TagStateBody, services: ServicesDep) -> dict[str, list[int]]:
+    full, partial = tags.selection_state(services.catalog.conn(), body.media_ids)
+    return {"all": full, "some": partial}
+
+
 @router.post("/tags/bulk")
 def bulk_tag(body: BulkTagBody, services: ServicesDep) -> dict[str, Any]:
     tag_id = body.tag_id or (body.toggle_tag_ids[0] if body.toggle_tag_ids else None)

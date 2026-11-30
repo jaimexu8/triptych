@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from triptych.api.deps import RequireUnlocked, ServicesDep
 from triptych.catalog.db import transaction
-from triptych.library import actions
+from triptych.library import actions, tags
 
 router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
 
@@ -66,6 +66,12 @@ class SavedViewBody(BaseModel):
     desc: bool = False
     filter_rule: str | None = None
     query: str | None = None
+    important: bool = False
+
+
+class SavedViewUpdateBody(BaseModel):
+    name: str | None = None
+    important: bool | None = None
 
 
 @router.get("/history")
@@ -157,6 +163,18 @@ def move(body: MoveBody, services: ServicesDep) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.post("/actions/copy")
+def copy(body: MoveBody, services: ServicesDep) -> dict[str, Any]:
+    dest = body.target_folder_id if body.target_folder_id is not None else body.dest_folder_id
+    if dest is None:
+        raise HTTPException(status_code=400, detail="destination folder id is required")
+    try:
+        res = actions.copy_items(services, list(body.media_ids), list(body.folder_ids), dest)
+    except (ValueError, FileExistsError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"batch_id": res["batch_id"], "copied_count": res["count"]}
+
+
 @router.post("/files/trash")
 @router.post("/actions/trash")
 def trash(body: TrashBody, services: ServicesDep) -> dict[str, Any]:
@@ -197,7 +215,7 @@ def new_folder(body: NewFolderBody, services: ServicesDep) -> dict[str, Any]:
 def list_saved_views(services: ServicesDep) -> dict[str, Any]:
     rows = (
         services.catalog.conn()
-        .execute("SELECT id, name, sort, desc, filter_rule, created_at FROM saved_view ORDER BY name")
+        .execute("SELECT id, name, sort, desc, filter_rule, important, created_at FROM saved_view ORDER BY name")
         .fetchall()
     )
     views_list = [
@@ -208,6 +226,7 @@ def list_saved_views(services: ServicesDep) -> dict[str, Any]:
             "desc": bool(r["desc"]),
             "filter_rule": r["filter_rule"],
             "query": r["filter_rule"],
+            "important": bool(r["important"]),
             "icon": None,
             "sort_order": 0,
             "created_at": r["created_at"],
@@ -228,19 +247,36 @@ def create_saved_view(body: SavedViewBody, services: ServicesDep) -> dict[str, i
     with transaction(conn):
         cur = conn.execute(
             """
-            INSERT INTO saved_view (name, sort, desc, filter_rule, created_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO saved_view (name, sort, desc, filter_rule, important, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (body.name.strip(), body.sort, int(body.desc), rule, now),
+            (body.name.strip(), body.sort, int(body.desc), rule, int(body.important), now),
         )
         rowid = cur.lastrowid
         if rowid is None:
             raise RuntimeError("could not insert saved view")
-        return {"id": int(rowid)}
+    if body.important:
+        tags.recompute_importance(conn, None, services.folder_stores)
+    return {"id": int(rowid)}
+
+
+@router.put("/saved-views/{view_id}", status_code=204)
+def update_saved_view(view_id: int, body: SavedViewUpdateBody, services: ServicesDep) -> None:
+    conn = services.catalog.conn()
+    with transaction(conn):
+        if body.name is not None:
+            conn.execute("UPDATE saved_view SET name = ? WHERE id = ?", (body.name.strip(), view_id))
+        if body.important is not None:
+            conn.execute("UPDATE saved_view SET important = ? WHERE id = ?", (int(body.important), view_id))
+    if body.important is not None:
+        tags.recompute_importance(conn, None, services.folder_stores)
 
 
 @router.delete("/saved-views/{view_id}", status_code=204)
 def delete_saved_view(view_id: int, services: ServicesDep) -> None:
     conn = services.catalog.conn()
     with transaction(conn):
+        was_important = conn.execute("SELECT important FROM saved_view WHERE id = ?", (view_id,)).fetchone()
         conn.execute("DELETE FROM saved_view WHERE id = ?", (view_id,))
+    if was_important and was_important[0]:
+        tags.recompute_importance(conn, None, services.folder_stores)

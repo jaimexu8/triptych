@@ -98,6 +98,17 @@ def _parse_keys(keys: list[str]) -> tuple[set[int], set[int]]:
     return folders, media
 
 
+@router.post("/selection/resolve")
+def selection_resolve(body: SelectionBody, services: ServicesDep) -> dict[str, list[int]]:
+    q = _query(body.view)
+    folders, media = _parse_keys(body.keys)
+    try:
+        folder_ids, media_ids = browse.resolve(services.catalog.conn(), q, browse.Selection(body.all, folders, media))
+    except browse.UnknownFolderError as exc:
+        raise HTTPException(status_code=404, detail="no such folder") from exc
+    return {"media_ids": media_ids, "folder_ids": folder_ids}
+
+
 @router.post("/selection/summary")
 def selection_summary(body: SelectionBody, services: ServicesDep) -> dict[str, int]:
     q = _query(body.view)

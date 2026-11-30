@@ -8,6 +8,7 @@ import pytest
 from triptych.contained import (
     SourceRoot,
     UnsafePathError,
+    copy_contained,
     mkdir_contained,
     move_contained,
     open_contained,
@@ -118,6 +119,25 @@ def test_trash_and_restore_contained(tmp_path: Path) -> None:
     trash_name = trash_contained(sroot, "sub/a.jpg", trash_dir)
     assert not (root / "sub" / "a.jpg").exists()
     assert (trash_dir / trash_name).read_bytes() == b"inside"
+    assert "a.jpg" not in trash_name
     restore_trash_contained(trash_dir, trash_name, sroot, "sub/a.jpg")
     assert (root / "sub" / "a.jpg").read_bytes() == b"inside"
     assert not (trash_dir / trash_name).exists()
+
+
+def test_copy_tree_skips_symlinks_and_refuses_existing(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    (root / "album/inner").mkdir(parents=True)
+    (root / "album/a.jpg").write_bytes(b"a")
+    (root / "album/inner/b.jpg").write_bytes(b"b")
+    outside = tmp_path / "secret.txt"
+    outside.write_bytes(b"secret")
+    (root / "album/link.txt").symlink_to(outside)
+    sroot = SourceRoot.at(root)
+
+    copy_contained(sroot, "album", sroot, "album copy")
+    assert (root / "album copy/a.jpg").read_bytes() == b"a"
+    assert (root / "album copy/inner/b.jpg").read_bytes() == b"b"
+    assert not (root / "album copy/link.txt").exists()
+    with pytest.raises(FileExistsError):
+        copy_contained(sroot, "album/a.jpg", sroot, "album copy/a.jpg")

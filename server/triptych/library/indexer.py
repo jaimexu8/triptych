@@ -12,6 +12,7 @@ from typing import Literal
 
 from triptych.catalog.db import Catalog, Connection, DatabaseError, Row, natural_key, transaction
 from triptych.contained import SourceRoot, UnsafePathError, open_contained, open_contained_dir
+from triptych.library import tags
 from triptych.library.folder_store import STORE_DIR
 from triptych.media.formats import as_media_type, classify, ext_of
 from triptych.media.probe import ProbeError, content_hash, probe
@@ -20,6 +21,18 @@ log = logging.getLogger(__name__)
 
 BATCH = 500
 PROCESS_CHUNK = 25
+
+
+_RESTORABLE = """
+    SELECT media_id FROM action_log
+    WHERE action IN ('trash', 'copy') AND undone = (action = 'copy') AND media_id IS NOT NULL
+    UNION
+    SELECT json_extract(m.value, '$.id') FROM action_log, json_each(action_log.before_state, '$.media') m
+    WHERE action_log.action = 'trash' AND action_log.undone = 0 AND action_log.media_id IS NULL
+    UNION
+    SELECT json_extract(m.value, '$.id') FROM action_log, json_each(action_log.after_state, '$.media') m
+    WHERE action_log.action = 'copy' AND action_log.undone = 1 AND action_log.media_id IS NULL
+"""
 
 
 def now_ms() -> int:
@@ -293,18 +306,21 @@ class Indexer:
         ).fetchall()
         if not rows:
             return False
+        done: list[int] = []
         for row in rows:
             if not self._commands.empty():
                 break
-            self._process_one(conn, row)
+            done.append(self._process_one(conn, row))
+        if done:
+            tags.recompute_importance(conn, done)
         self._on_change()
         return True
 
-    def _process_one(self, conn: Connection, row: Row) -> None:
+    def _process_one(self, conn: Connection, row: Row) -> int:
         media_id, lf_id, media_type = int(row["id"]), int(row["local_folder_id"]), str(row["type"])
         root = self._roots.get(lf_id)
         if root is None:
-            return
+            return media_id
         try:
             with open_contained(root, row["rel_path"]) as opened:
                 size, mtime = opened.size, opened.mtime_ms
@@ -312,24 +328,24 @@ class Indexer:
                 digest = content_hash(opened)
         except FileNotFoundError:
             conn.execute("UPDATE media SET status = 'missing' WHERE id = ?", (media_id,))
-            return
+            return media_id
         except UnsafePathError as exc:
             conn.execute("UPDATE media SET status = 'error', error = ? WHERE id = ?", (f"refused: {exc}", media_id))
-            return
+            return media_id
         except ProbeError as exc:
             conn.execute("UPDATE media SET status = 'error', error = ? WHERE id = ?", (str(exc), media_id))
-            return
+            return media_id
         except OSError as exc:
             conn.execute(
                 "UPDATE media SET status = 'error', error = ? WHERE id = ?",
                 (f"unreadable file ({type(exc).__name__})", media_id),
             )
-            return
+            return media_id
         with transaction(conn):
             target = media_id
             moved = conn.execute(
                 "SELECT id FROM media WHERE local_folder_id = ? AND status = 'missing' AND content_hash = ? "
-                "AND size_bytes = ? AND id != ? ORDER BY id LIMIT 1",
+                f"AND size_bytes = ? AND id != ? AND id NOT IN ({_RESTORABLE}) ORDER BY id LIMIT 1",
                 (lf_id, digest, size, media_id),
             ).fetchone()
             if moved is not None:
@@ -353,18 +369,10 @@ class Indexer:
                 (info.width, info.height, info.duration_ms, info.taken_at, info.camera, digest, size, mtime, target),
             )
         self._on_indexed(target, media_type)
+        return target
 
     def _purge_missing(self, conn: Connection) -> None:
-        cur = conn.execute(
-            """
-            DELETE FROM media WHERE status = 'missing' AND id NOT IN (
-                SELECT media_id FROM action_log WHERE action = 'trash' AND undone = 0 AND media_id IS NOT NULL
-                UNION
-                SELECT json_extract(m.value, '$.id') FROM action_log, json_each(action_log.before_state, '$.media') m
-                WHERE action_log.action = 'trash' AND action_log.undone = 0 AND action_log.media_id IS NULL
-            )
-            """
-        )
+        cur = conn.execute(f"DELETE FROM media WHERE status = 'missing' AND id NOT IN ({_RESTORABLE})")
         if cur.rowcount:
             self._on_change()
 

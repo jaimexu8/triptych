@@ -26,6 +26,9 @@ from triptych.contained import (
     rmdir_contained,
     trash_contained,
 )
+from triptych.drive.outbox import enqueue, pending_id
+from triptych.drive.props import IMPORTANT_KEY, encode_tags
+from triptych.drive.shared import uids_for
 from triptych.library import tags
 from triptych.session import Services
 
@@ -59,7 +62,10 @@ def _serialized[**P, R](fn: Callable[Concatenate[Services, P], R]) -> Callable[C
     @functools.wraps(fn)
     def run(services: Services, *args: P.args, **kwargs: P.kwargs) -> R:
         with services.edits:
-            return fn(services, *args, **kwargs)
+            result = fn(services, *args, **kwargs)
+        if services.drive_poller is not None:
+            services.drive_poller.poke()
+        return result
 
     return run
 
@@ -214,7 +220,9 @@ def _media_state(row: sqlite3.Row) -> State:
     return {
         "media_id": row["id"],
         "folder_id": row["folder_id"],
+        "source": row["source"],
         "local_folder_id": row["local_folder_id"],
+        "drive_id": row["drive_file_id"],
         "rel_path": row["rel_path"],
         "name": row["name"],
     }
@@ -224,45 +232,112 @@ def _folder_state(row: sqlite3.Row) -> State:
     return {
         "folder_id": row["id"],
         "parent_id": row["parent_id"],
+        "source": row["source"],
         "local_folder_id": row["local_folder_id"],
+        "drive_id": row["drive_folder_id"],
         "rel_path": row["rel_path"],
         "name": row["name"],
     }
 
 
+def _on_drive(state: State) -> bool:
+    return state.get("source") == "drive"
+
+
+def _drive_folder_id(conn: Connection, folder_id: int | None) -> str:
+    row = conn.execute("SELECT drive_folder_id FROM folder WHERE id = ? AND source = 'drive'", (folder_id,)).fetchone()
+    if row is None or row["drive_folder_id"] is None:
+        raise ValueError("not a Google Drive folder")
+    return str(row["drive_folder_id"])
+
+
+def _drive_name_taken(
+    conn: Connection, folder_id: int, name: str, *, own_media: int | None = None, own_folder: int | None = None
+) -> bool:
+    media = conn.execute(
+        "SELECT 1 FROM media WHERE folder_id = ? AND name = ? AND status != 'missing' AND id IS NOT ?",
+        (folder_id, name, own_media),
+    ).fetchone()
+    folder = conn.execute(
+        "SELECT 1 FROM folder WHERE parent_id = ? AND name = ? AND id IS NOT ?", (folder_id, name, own_folder)
+    ).fetchone()
+    return media is not None or folder is not None
+
+
 def _relocate(services: Services, src: State, dst: State) -> None:
     conn = services.catalog.conn()
-    src_root = _root(services, src["local_folder_id"])
-    dst_root = _root(services, dst["local_folder_id"])
     is_folder = "media_id" not in src
-    move_contained(src_root, src["rel_path"], dst_root, dst["rel_path"])
+    drive_parent: str | None = None
+    if _on_drive(src):
+        drive_parent = _queue_drive_relocate(conn, src, dst, is_folder)
+    else:
+        move_contained(
+            _root(services, src["local_folder_id"]),
+            src["rel_path"],
+            _root(services, dst["local_folder_id"]),
+            dst["rel_path"],
+        )
+    source = src.get("source", "local")
     if is_folder:
         old, new = src["rel_path"], dst["rel_path"]
         conn.execute(
-            "UPDATE folder SET parent_id = ?, local_folder_id = ?, rel_path = ?, name = ?, name_key = ? WHERE id = ?",
-            (dst["parent_id"], dst["local_folder_id"], new, dst["name"], natural_key(dst["name"]), src["folder_id"]),
+            """
+            UPDATE folder SET parent_id = ?, local_folder_id = ?, rel_path = ?, name = ?, name_key = ?,
+                drive_parent_id = COALESCE(?, drive_parent_id)
+            WHERE id = ?
+            """,
+            (
+                dst["parent_id"],
+                dst["local_folder_id"],
+                new,
+                dst["name"],
+                natural_key(dst["name"]),
+                drive_parent,
+                src["folder_id"],
+            ),
         )
         for table in ("folder", "media"):
             conn.execute(
                 f"""
                 UPDATE {table} SET local_folder_id = ?, rel_path = ? || substr(rel_path, ?)
-                WHERE local_folder_id = ? AND {_UNDER}
+                WHERE source = ? AND local_folder_id IS ? AND {_UNDER}
                 """,
-                (dst["local_folder_id"], new, len(old) + 1, src["local_folder_id"], *_under(old)),
+                (dst["local_folder_id"], new, len(old) + 1, source, src["local_folder_id"], *_under(old)),
             )
     else:
         conn.execute(
-            "UPDATE media SET folder_id = ?, local_folder_id = ?, rel_path = ?, name = ?, name_key = ? WHERE id = ?",
+            """
+            UPDATE media SET folder_id = ?, local_folder_id = ?, rel_path = ?, name = ?, name_key = ?,
+                drive_parent_id = COALESCE(?, drive_parent_id)
+            WHERE id = ?
+            """,
             (
                 dst["folder_id"],
                 dst["local_folder_id"],
                 dst["rel_path"],
                 dst["name"],
                 natural_key(dst["name"]),
+                drive_parent,
                 src["media_id"],
             ),
         )
-    _relocate_store_rows(services, src, dst, subtree=is_folder)
+    if not _on_drive(src):
+        _relocate_store_rows(services, src, dst, subtree=is_folder)
+
+
+def _queue_drive_relocate(conn: Connection, src: State, dst: State, is_folder: bool) -> str:
+    parent_key = "parent_id" if is_folder else "folder_id"
+    new_parent = _drive_folder_id(conn, dst[parent_key])
+    own = {"own_folder": src["folder_id"]} if is_folder else {"own_media": src["media_id"]}
+    if _drive_name_taken(conn, dst[parent_key], dst["name"], **own):
+        raise FileExistsError(f"Destination already exists: {dst['name']}")
+    if dst["name"] != src["name"]:
+        enqueue(conn, "rename", target=src["drive_id"], name=dst["name"])
+    if dst[parent_key] != src[parent_key]:
+        enqueue(
+            conn, "move", target=src["drive_id"], parent=new_parent, old_parent=_drive_folder_id(conn, src[parent_key])
+        )
+    return new_parent
 
 
 @_serialized
@@ -288,7 +363,9 @@ def create_folder(
     state: State = {
         "folder_id": None,
         "parent_id": parent["id"],
+        "source": parent["source"],
         "local_folder_id": parent["local_folder_id"],
+        "drive_id": pending_id() if parent["source"] == "drive" else None,
         "rel_path": _child_rel(parent["rel_path"], clean),
         "name": clean,
     }
@@ -298,17 +375,31 @@ def create_folder(
     return {"batch_id": bid, "folder_id": state["folder_id"], "rel_path": state["rel_path"], "name": clean}
 
 
-def _make_folder(services: Services, state: State) -> int:
+def _make_folder(services: Services, state: State, *, recreate: bool = False) -> int:
     conn = services.catalog.conn()
-    mkdir_contained(_root(services, state["local_folder_id"]), state["rel_path"])
+    drive_parent: str | None = None
+    if _on_drive(state):
+        drive_parent = _drive_folder_id(conn, state["parent_id"])
+        if _drive_name_taken(conn, state["parent_id"], state["name"]):
+            raise FileExistsError(f"Destination already exists: {state['name']}")
+        if recreate:
+            enqueue(conn, "untrash", target=state["drive_id"])
+        else:
+            enqueue(conn, "new_folder", created=state["drive_id"], parent=drive_parent, name=state["name"])
+    else:
+        mkdir_contained(_root(services, state["local_folder_id"]), state["rel_path"])
     cur = conn.execute(
         """
-        INSERT INTO folder (id, source, local_folder_id, parent_id, rel_path, name, name_key)
-        VALUES (?, 'local', ?, ?, ?, ?, ?)
+        INSERT INTO folder (id, source, local_folder_id, drive_folder_id, drive_parent_id, parent_id, rel_path,
+                            name, name_key)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             state["folder_id"],
+            state.get("source", "local"),
             state["local_folder_id"],
+            state.get("drive_id"),
+            drive_parent,
             state["parent_id"],
             state["rel_path"],
             state["name"],
@@ -382,6 +473,12 @@ def _format_pattern(pattern: str, index: int, name: str, ext: str, mtime: int) -
     return res
 
 
+def _exists(services: Services, row: sqlite3.Row, name: str, rel: str) -> bool:
+    if row["source"] == "drive":
+        return _drive_name_taken(services.catalog.conn(), row["folder_id"], name)
+    return exists_contained(_root(services, row["local_folder_id"]), rel)
+
+
 def preview_batch_rename(
     services: Services, media_ids: list[int], pattern: str, start: int = 1, step: int = 1
 ) -> list[dict[str, Any]]:
@@ -390,7 +487,8 @@ def preview_batch_rename(
     conn = services.catalog.conn()
     placeholders = ",".join("?" for _ in media_ids)
     rows = conn.execute(
-        f"SELECT id, name, ext, mtime, local_folder_id, rel_path FROM media WHERE id IN ({placeholders})",
+        f"SELECT id, name, ext, mtime, source, folder_id, local_folder_id, rel_path FROM media "
+        f"WHERE id IN ({placeholders})",
         tuple(media_ids),
     ).fetchall()
     order = {mid: i for i, mid in reversed(list(enumerate(media_ids)))}
@@ -408,7 +506,7 @@ def preview_batch_rename(
             error = "Not a valid name"
         elif target in claimed:
             error = "Another file in this batch gets the same name"
-        elif target not in sources and exists_contained(_root(services, r["local_folder_id"]), target[1]):
+        elif target not in sources and _exists(services, r, new_name, target[1]):
             error = "A file with this name already exists"
         elif target in sources and target != (r["local_folder_id"], r["rel_path"]):
             error = "Another file in this batch has this name now"
@@ -439,60 +537,87 @@ def batch_rename(
     ]
 
 
-def _check_target(conn: Connection, target: sqlite3.Row, folder_ids: list[int]) -> None:
+def _check_target(conn: Connection, target: sqlite3.Row, media_ids: list[int], folder_ids: list[int]) -> None:
+    for table, ids in (("media", media_ids), ("folder", folder_ids)):
+        for item in ids:
+            row = conn.execute(f"SELECT source FROM {table} WHERE id = ?", (item,)).fetchone()
+            if row is not None and row["source"] != target["source"]:
+                raise ValueError("Moving between Google Drive and local folders isn't supported yet")
     for fid in folder_ids:
-        row = conn.execute("SELECT local_folder_id, rel_path FROM folder WHERE id = ?", (fid,)).fetchone()
-        if row is None or row["local_folder_id"] != target["local_folder_id"]:
+        row = conn.execute("SELECT source, local_folder_id, rel_path FROM folder WHERE id = ?", (fid,)).fetchone()
+        if row is None or row["source"] != target["source"] or row["local_folder_id"] != target["local_folder_id"]:
             continue
         rel = row["rel_path"]
         if target["rel_path"] == rel or target["rel_path"].startswith(f"{rel}/"):
             raise ValueError("a folder cannot go inside itself")
 
 
-def _free_name(root: SourceRoot, parent_rel: str, name: str, is_dir: bool) -> str:
-    if not exists_contained(root, _child_rel(parent_rel, name)):
+def _free_name(taken: Callable[[str], bool], name: str, is_dir: bool) -> str:
+    if not taken(name):
         return name
     path = PurePosixPath(name)
     stem, suffix = (name, "") if is_dir or not path.suffix else (path.stem, path.suffix)
     n = 1
     while True:
         candidate = f"{stem} copy{suffix}" if n == 1 else f"{stem} copy {n}{suffix}"
-        if not exists_contained(root, _child_rel(parent_rel, candidate)):
+        if not taken(candidate):
             return candidate
         n += 1
 
 
 _MEDIA_COPY_COLUMNS = (
     "source, local_folder_id, folder_id, rel_path, name, name_key, content_hash, type, ext, width, height, "
-    "duration_ms, size_bytes, mtime, taken_at, camera, status, error"
+    "duration_ms, size_bytes, mtime, taken_at, camera, status, error, drive_file_id, drive_parent_id, "
+    "sync_state, has_drive_thumb"
 )
 
 
 @dataclass(frozen=True)
 class _Dest:
     folder_id: int
-    local_folder_id: int
-    root: SourceRoot
+    local_folder_id: int | None
+    root: SourceRoot | None
+    drive_id: str | None
 
 
-def _copy_media_row(conn: Connection, src_id: int, dest: _Dest, rel: str) -> int:
+def _copy_media_row(conn: Connection, src_id: int, dest: _Dest, rel: str) -> tuple[int, str | None]:
     name = PurePosixPath(rel).name
-    with open_contained(dest.root, rel) as opened:
-        mtime = opened.mtime_ms
+    mtime: int | None = None
+    new_drive: str | None = None
+    if dest.root is not None:
+        with open_contained(dest.root, rel) as opened:
+            mtime = opened.mtime_ms
+    else:
+        new_drive = pending_id()
     cur = conn.execute(
         f"""
         INSERT INTO media ({_MEDIA_COPY_COLUMNS})
         SELECT source, ?, ?, ?, ?, ?, content_hash, type, ext, width, height,
-               duration_ms, size_bytes, ?, taken_at, camera, status, error
+               duration_ms, size_bytes, COALESCE(?, mtime), taken_at, camera, status, error, ?, ?,
+               CASE WHEN ? IS NULL THEN sync_state ELSE 'cloud' END, has_drive_thumb
         FROM media WHERE id = ?
         """,
-        (dest.local_folder_id, dest.folder_id, rel, name, natural_key(name), mtime, src_id),
+        (
+            dest.local_folder_id,
+            dest.folder_id,
+            rel,
+            name,
+            natural_key(name),
+            mtime,
+            new_drive,
+            dest.drive_id,
+            new_drive,
+            src_id,
+        ),
     )
     new_id = int(cur.lastrowid or 0)
     conn.execute(
         "INSERT INTO media_tag (media_id, tag_id) SELECT ?, tag_id FROM media_tag WHERE media_id = ?", (new_id, src_id)
     )
-    return new_id
+    if new_drive is not None:
+        source = conn.execute("SELECT drive_file_id FROM media WHERE id = ?", (src_id,)).fetchone()
+        enqueue(conn, "copy", created=new_drive, source=source["drive_file_id"], parent=dest.drive_id, name=name)
+    return new_id, new_drive
 
 
 @_serialized
@@ -508,24 +633,34 @@ def copy_items(
     target = conn.execute("SELECT * FROM folder WHERE id = ?", (target_folder_id,)).fetchone()
     if not target:
         raise ValueError("target folder not found")
-    _check_target(conn, target, folder_ids)
+    _check_target(conn, target, media_ids, folder_ids)
+    on_drive = target["source"] == "drive"
     dst_lf = target["local_folder_id"]
-    dst_root = _root(services, dst_lf)
-    dest = _Dest(target_folder_id, dst_lf, dst_root)
+    dst_root = None if on_drive else _root(services, dst_lf)
+    dest = _Dest(target_folder_id, dst_lf, dst_root, target["drive_folder_id"] if on_drive else None)
+
+    def taken(name: str) -> bool:
+        if dst_root is None:
+            return _drive_name_taken(conn, target_folder_id, name)
+        return exists_contained(dst_root, _child_rel(target["rel_path"], name))
+
     created: list[int] = []
     copied = 0
     for mid in media_ids:
         row = conn.execute("SELECT * FROM media WHERE id = ?", (mid,)).fetchone()
         if not row or row["status"] == "missing":
             continue
-        name = _free_name(dst_root, target["rel_path"], row["name"], is_dir=False)
+        name = _free_name(taken, row["name"], is_dir=False)
         rel = _child_rel(target["rel_path"], name)
         with transaction(conn):
-            copy_contained(_root(services, row["local_folder_id"]), row["rel_path"], dst_root, rel)
-            new_id = _copy_media_row(conn, mid, dest, rel)
+            if dst_root is not None:
+                copy_contained(_root(services, row["local_folder_id"]), row["rel_path"], dst_root, rel)
+            new_id, new_drive = _copy_media_row(conn, mid, dest, rel)
             state = {
                 "media_id": new_id,
+                "source": target["source"],
                 "local_folder_id": dst_lf,
+                "drive_id": new_drive,
                 "rel_path": rel,
                 "name": name,
                 "status": row["status"],
@@ -537,15 +672,18 @@ def copy_items(
         row = conn.execute("SELECT * FROM folder WHERE id = ?", (fid,)).fetchone()
         if not row:
             continue
-        name = _free_name(dst_root, target["rel_path"], row["name"], is_dir=True)
+        name = _free_name(taken, row["name"], is_dir=True)
         rel = _child_rel(target["rel_path"], name)
         with transaction(conn):
-            copy_contained(_root(services, row["local_folder_id"]), row["rel_path"], dst_root, rel)
-            new_fid = _copy_folder_rows(conn, row, dest, rel, created)
+            if dst_root is not None:
+                copy_contained(_root(services, row["local_folder_id"]), row["rel_path"], dst_root, rel)
+            new_fid, new_drive = _copy_folder_rows(conn, row, dest, rel, created)
             state = {
                 "folder_id": new_fid,
                 "parent_id": target_folder_id,
+                "source": target["source"],
                 "local_folder_id": dst_lf,
+                "drive_id": new_drive,
                 "rel_path": rel,
                 "name": name,
             }
@@ -557,36 +695,53 @@ def copy_items(
     return {"batch_id": bid, "count": copied}
 
 
-def _copy_folder_rows(conn: Connection, src: sqlite3.Row, dest: _Dest, dst_rel: str, created: list[int]) -> int:
-    src_lf, src_rel = src["local_folder_id"], src["rel_path"]
-    folder_ids: dict[str, int] = {}
+def _copy_folder_rows(
+    conn: Connection, src: sqlite3.Row, dest: _Dest, dst_rel: str, created: list[int]
+) -> tuple[int, str | None]:
+    src_rel = src["rel_path"]
+    folder_ids: dict[str, tuple[int, str | None]] = {}
     subfolders = conn.execute(
         f"""
         SELECT rel_path, name FROM folder
-        WHERE local_folder_id = ? AND (id = ? OR {_UNDER}) ORDER BY length(rel_path)
+        WHERE source = ? AND local_folder_id IS ? AND (id = ? OR {_UNDER}) ORDER BY length(rel_path)
         """,
-        (src_lf, src["id"], *_under(src_rel)),
+        (src["source"], src["local_folder_id"], src["id"], *_under(src_rel)),
     ).fetchall()
     for f in subfolders:
         rel = dst_rel + f["rel_path"][len(src_rel) :]
-        parent = folder_ids.get(_parent_rel(rel), dest.folder_id)
+        parent_id, parent_drive = folder_ids.get(_parent_rel(rel), (dest.folder_id, dest.drive_id))
         name = PurePosixPath(rel).name
+        new_drive = pending_id() if dest.root is None else None
         cur = conn.execute(
             """
-            INSERT INTO folder (source, local_folder_id, parent_id, rel_path, name, name_key)
-            VALUES ('local', ?, ?, ?, ?, ?)
+            INSERT INTO folder (source, local_folder_id, drive_folder_id, drive_parent_id, parent_id, rel_path,
+                                name, name_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (dest.local_folder_id, parent, rel, name, natural_key(name)),
+            (
+                "drive" if new_drive else "local",
+                dest.local_folder_id,
+                new_drive,
+                parent_drive if new_drive else None,
+                parent_id,
+                rel,
+                name,
+                natural_key(name),
+            ),
         )
-        folder_ids[rel] = int(cur.lastrowid or 0)
+        if new_drive is not None:
+            enqueue(conn, "new_folder", created=new_drive, parent=parent_drive, name=name)
+        folder_ids[rel] = (int(cur.lastrowid or 0), new_drive)
     media = conn.execute(
-        f"SELECT id, rel_path FROM media WHERE local_folder_id = ? AND status != 'missing' AND {_UNDER}",
-        (src_lf, *_under(src_rel)),
+        f"SELECT id, rel_path FROM media WHERE source = ? AND local_folder_id IS ? "
+        f"AND status != 'missing' AND {_UNDER}",
+        (src["source"], src["local_folder_id"], *_under(src_rel)),
     ).fetchall()
     for m in media:
         rel = dst_rel + m["rel_path"][len(src_rel) :]
-        inner = _Dest(folder_ids[_parent_rel(rel)], dest.local_folder_id, dest.root)
-        created.append(_copy_media_row(conn, m["id"], inner, rel))
+        folder_id, folder_drive = folder_ids[_parent_rel(rel)]
+        inner = _Dest(folder_id, dest.local_folder_id, dest.root, folder_drive)
+        created.append(_copy_media_row(conn, m["id"], inner, rel)[0])
     return folder_ids[dst_rel]
 
 
@@ -603,7 +758,7 @@ def move_items(
     target = conn.execute("SELECT * FROM folder WHERE id = ?", (target_folder_id,)).fetchone()
     if not target:
         raise ValueError("target folder not found")
-    _check_target(conn, target, folder_ids)
+    _check_target(conn, target, media_ids, folder_ids)
     placement = {"local_folder_id": target["local_folder_id"]}
     moved = 0
     for mid in media_ids:
@@ -642,18 +797,19 @@ def move_items(
 
 
 def _subtree(conn: Connection, folder: sqlite3.Row) -> tuple[list[State], list[State]]:
-    lf_id, rel = folder["local_folder_id"], folder["rel_path"]
+    scope = (folder["source"], folder["local_folder_id"])
+    rel = folder["rel_path"]
     folders = conn.execute(
         f"""
-        SELECT id, parent_id, local_folder_id, rel_path, name, important FROM folder
-        WHERE local_folder_id = ? AND (id = ? OR {_UNDER})
+        SELECT id, parent_id, source, local_folder_id, drive_folder_id, drive_parent_id, rel_path, name, important
+        FROM folder WHERE source = ? AND local_folder_id IS ? AND (id = ? OR {_UNDER})
         ORDER BY length(rel_path)
         """,
-        (lf_id, folder["id"], *_under(rel)),
+        (*scope, folder["id"], *_under(rel)),
     ).fetchall()
     media = conn.execute(
-        f"SELECT id, folder_id, status FROM media WHERE local_folder_id = ? AND {_UNDER}",
-        (lf_id, *_under(rel)),
+        f"SELECT id, folder_id, status FROM media WHERE source = ? AND local_folder_id IS ? AND {_UNDER}",
+        (*scope, *_under(rel)),
     ).fetchall()
     return [dict(r) for r in folders], [dict(r) for r in media]
 
@@ -667,9 +823,13 @@ def _trash_dir(services: Services, local_folder_id: int) -> Path:
 
 def _send_to_trash(services: Services, state: State) -> str:
     conn = services.catalog.conn()
-    name = trash_contained(
-        _root(services, state["local_folder_id"]), state["rel_path"], _trash_dir(services, state["local_folder_id"])
-    )
+    if _on_drive(state):
+        enqueue(conn, "trash", target=state["drive_id"])
+        name = ""
+    else:
+        name = trash_contained(
+            _root(services, state["local_folder_id"]), state["rel_path"], _trash_dir(services, state["local_folder_id"])
+        )
     if "media_id" in state:
         conn.execute("UPDATE media SET status = 'missing' WHERE id = ?", (state["media_id"],))
     else:
@@ -681,24 +841,31 @@ def _send_to_trash(services: Services, state: State) -> str:
 
 def _restore_from_trash(services: Services, state: State) -> None:
     conn = services.catalog.conn()
-    restore_trash_contained(
-        _trash_dir(services, state["local_folder_id"]),
-        state["trash_name"],
-        _root(services, state["local_folder_id"]),
-        state["rel_path"],
-    )
+    if _on_drive(state):
+        enqueue(conn, "untrash", target=state["drive_id"])
+    else:
+        restore_trash_contained(
+            _trash_dir(services, state["local_folder_id"]),
+            state["trash_name"],
+            _root(services, state["local_folder_id"]),
+            state["rel_path"],
+        )
     if "media_id" in state:
         conn.execute("UPDATE media SET status = ? WHERE id = ?", (state["status"], state["media_id"]))
         return
     conn.executemany(
         """
-        INSERT INTO folder (id, source, local_folder_id, parent_id, rel_path, name, name_key, important)
-        VALUES (?, 'local', ?, ?, ?, ?, ?, ?)
+        INSERT INTO folder (id, source, local_folder_id, drive_folder_id, drive_parent_id, parent_id, rel_path, name,
+                            name_key, important)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
             (
                 f["id"],
+                f.get("source", "local"),
                 f["local_folder_id"],
+                f.get("drive_folder_id"),
+                f.get("drive_parent_id"),
                 f["parent_id"],
                 f["rel_path"],
                 f["name"],
@@ -788,6 +955,13 @@ def change_tags(services: Services, media_ids: list[int], tag_id: int, mode: Tag
                 before={"media_id": mid, "tag_ids": before[mid]},
                 after={"media_id": mid, "tag_ids": after[mid]},
             )
+            row = conn.execute("SELECT source, drive_file_id FROM media WHERE id = ?", (mid,)).fetchone()
+            if row and row["source"] == "drive" and row["drive_file_id"]:
+                before_uids = uids_for(conn, before[mid])
+                after_uids = uids_for(conn, after[mid])
+                current_props = encode_tags(before_uids, {})
+                props_diff = encode_tags(after_uids, current_props)
+                enqueue(conn, "props", target=row["drive_file_id"], properties=props_diff)
     return {"batch_id": bid, "assigned": assigned}
 
 
@@ -828,6 +1002,26 @@ def set_importance(
                 before={key: i, "important": not important},
                 after={key: i, "important": important},
             )
+            if kind == "media":
+                row = conn.execute("SELECT source, drive_file_id FROM media WHERE id = ?", (i,)).fetchone()
+                if row and row["source"] == "drive" and row["drive_file_id"]:
+                    enqueue(
+                        conn,
+                        "props",
+                        target=row["drive_file_id"],
+                        properties={IMPORTANT_KEY: "1" if important else None},
+                    )
+            else:
+                row = conn.execute("SELECT source, drive_folder_id FROM folder WHERE id = ?", (i,)).fetchone()
+                if row and row["source"] == "drive" and row["drive_folder_id"]:
+                    enqueue(
+                        conn,
+                        "props",
+                        target=row["drive_folder_id"],
+                        properties={IMPORTANT_KEY: "1" if important else None},
+                    )
+    if services.warmer is not None:
+        services.warmer.warm_all()
     return {"batch_id": bid}
 
 
@@ -876,25 +1070,59 @@ def _apply(services: Services, e: sqlite3.Row, *, undo: bool, pending: _Pending)
             _restore_from_trash(services, after)
     elif action == "new_folder" and after:
         if undo:
-            try:
-                rmdir_contained(_root(services, after["local_folder_id"]), after["rel_path"])
-            except OSError as exc:
-                raise SkipEntryError("the folder is no longer empty") from exc
+            if _on_drive(after):
+                if conn.execute(
+                    "SELECT 1 FROM media WHERE folder_id = ? AND status != 'missing'", (after["folder_id"],)
+                ).fetchone():
+                    raise SkipEntryError("the folder is no longer empty")
+                enqueue(conn, "trash", target=after["drive_id"])
+            else:
+                try:
+                    rmdir_contained(_root(services, after["local_folder_id"]), after["rel_path"])
+                except OSError as exc:
+                    raise SkipEntryError("the folder is no longer empty") from exc
             conn.execute("DELETE FROM folder WHERE id = ?", (after["folder_id"],))
         else:
-            _make_folder(services, after)
+            _make_folder(services, after, recreate=True)
     elif action == "tag" and target:
         _set_tags(conn, target["media_id"], target["tag_ids"])
         pending.media.add(int(target["media_id"]))
+        row = conn.execute("SELECT source, drive_file_id FROM media WHERE id = ?", (target["media_id"],)).fetchone()
+        if row and row["source"] == "drive" and row["drive_file_id"]:
+            before_ids: list[int] = [int(t) for t in current.get("tag_ids", [])] if current else []
+            after_ids: list[int] = [int(t) for t in target.get("tag_ids", [])]
+            before_uids = uids_for(conn, before_ids)
+            after_uids = uids_for(conn, after_ids)
+            current_props = encode_tags(before_uids, {})
+            props_diff = encode_tags(after_uids, current_props)
+            enqueue(conn, "props", target=row["drive_file_id"], properties=props_diff)
     elif action == "important" and target:
         if "media_id" in target:
             conn.execute("UPDATE media SET important = ? WHERE id = ?", (int(target["important"]), target["media_id"]))
             pending.media.add(int(target["media_id"]))
+            row = conn.execute("SELECT source, drive_file_id FROM media WHERE id = ?", (target["media_id"],)).fetchone()
+            if row and row["source"] == "drive" and row["drive_file_id"]:
+                enqueue(
+                    conn,
+                    "props",
+                    target=row["drive_file_id"],
+                    properties={IMPORTANT_KEY: "1" if target["important"] else None},
+                )
         else:
             conn.execute(
                 "UPDATE folder SET important = ? WHERE id = ?", (int(target["important"]), target["folder_id"])
             )
             pending.all_media = True
+            row = conn.execute(
+                "SELECT source, drive_folder_id FROM folder WHERE id = ?", (target["folder_id"],)
+            ).fetchone()
+            if row and row["source"] == "drive" and row["drive_folder_id"]:
+                enqueue(
+                    conn,
+                    "props",
+                    target=row["drive_folder_id"],
+                    properties={IMPORTANT_KEY: "1" if target["important"] else None},
+                )
     else:
         raise SkipEntryError(f"cannot {'undo' if undo else 'redo'} {action}")
 
@@ -924,8 +1152,12 @@ def _run_batch(services: Services, batch_id: str, *, undo: bool) -> dict[str, An
 
     if pending.all_media:
         tags.recompute_importance(conn, None, services.folder_stores)
+        if services.warmer is not None:
+            services.warmer.warm_all()
     elif pending.media:
         tags.recompute_importance(conn, sorted(pending.media), services.folder_stores)
+        if services.warmer is not None:
+            services.warmer.warm_all()
     if pending.media:
         tags.sync_folder_tags(conn, sorted(pending.media), services.folder_stores)
     with transaction(conn):

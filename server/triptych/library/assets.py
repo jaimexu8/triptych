@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import logging
 import time
@@ -11,6 +12,8 @@ from typing import Literal
 from triptych.blobs import BlobStore
 from triptych.catalog.db import Catalog, Row, transaction
 from triptych.contained import OpenedFile, SourceRoot, UnsafePathError, open_contained, open_contained_fd
+from triptych.drive.client import DriveClient, DriveError
+from triptych.drive.reader import DriveReader
 from triptych.jobs import ExpectedJobError, Priority, WorkQueue
 from triptych.media import imaging, video
 
@@ -45,7 +48,11 @@ class Assets:
         roots: dict[int, SourceRoot],
         reel_settings: Callable[[], ReelSettings],
         on_change: Callable[[], None],
+        drive: DriveClient | None = None,
+        drive_reader: DriveReader | None = None,
     ) -> None:
+        self._drive = drive
+        self._drive_reader = drive_reader
         self._catalog = catalog
         self._blobs = blobs
         self._work = work
@@ -76,6 +83,21 @@ class Assets:
             return {"clip_ms": settings.clip_ms, "max_clips": settings.max_clips}
         return {}
 
+    def has(self, media_id: int, kind: AssetKind) -> bool:
+        row = (
+            self._catalog.conn()
+            .execute(
+                "SELECT a.blob_id, a.meta FROM asset a JOIN media m ON m.id = a.media_id "
+                "WHERE a.media_id = ? AND a.kind = ? AND a.source_mtime = m.mtime AND a.source_size = m.size_bytes",
+                (media_id, kind),
+            )
+            .fetchone()
+        )
+        if row is None:
+            return False
+        meta: dict[str, object] = json.loads(row["meta"]) if row["meta"] else {}
+        return not any(meta.get(k) != v for k, v in self._fresh_meta(kind).items())
+
     def get(self, media_id: int, kind: AssetKind) -> Asset | None:
         row = (
             self._catalog.conn()
@@ -104,6 +126,10 @@ class Assets:
             return True
         source = self._source(media_id)
         if source is None:
+            if kind == "thumb" and self._drive_thumbnail(media_id):
+                return True
+            if kind in ("thumb", "display") and self._drive_image(media_id, kind):
+                return True
             raise NotGeneratedError("media is not available locally")
         root, rel, row = source
 
@@ -137,13 +163,67 @@ class Assets:
             raise NotGeneratedError(f"source refused ({type(exc).__name__})") from exc
         except (imaging.ImageUnreadableError, video.VideoError) as exc:
             if kind == "thumb":
-                with transaction(self._catalog.conn()) as conn:
-                    conn.execute(
-                        "UPDATE media SET status = 'error', error = ? WHERE id = ? AND status = 'ok'",
-                        (f"cannot render preview ({type(exc).__name__})", media_id),
-                    )
-                self._on_change()
+                self._mark_unreadable(media_id, exc)
             raise NotGeneratedError(str(exc)) from exc
+        self._store(media_id, kind, data, meta, (mtime, size))
+        return True
+
+    def _drive_thumbnail(self, media_id: int) -> bool:
+        row = (
+            self._catalog.conn()
+            .execute(
+                "SELECT drive_file_id, has_drive_thumb, mtime, size_bytes FROM media WHERE id = ? AND source = 'drive'",
+                (media_id,),
+            )
+            .fetchone()
+        )
+        if row is None or self._drive is None or not row["has_drive_thumb"]:
+            return False
+        try:
+            data = self._drive.thumbnail(row["drive_file_id"])
+        except DriveError as exc:
+            raise NotGeneratedError(f"drive thumbnail unavailable ({type(exc).__name__})") from exc
+        if data is None:
+            return False
+        self._store(media_id, "thumb", data, {}, (int(row["mtime"]), int(row["size_bytes"])))
+        return True
+
+    def _drive_image(self, media_id: int, kind: AssetKind) -> bool:
+        row = (
+            self._catalog.conn()
+            .execute(
+                "SELECT drive_file_id, type, mtime, size_bytes FROM media WHERE id = ? AND source = 'drive'",
+                (media_id,),
+            )
+            .fetchone()
+        )
+        if row is None or self._drive_reader is None or row["type"] != "image":
+            return False
+        try:
+            data = self._drive_reader.read_all(row["drive_file_id"], int(row["size_bytes"]))
+        except DriveError as exc:
+            raise NotGeneratedError(f"drive file unavailable ({type(exc).__name__})") from exc
+        try:
+            rendered = imaging.thumbnail_from_bytes(data) if kind == "thumb" else imaging.display_copy(io.BytesIO(data))
+        except imaging.ImageUnreadableError as exc:
+            if kind == "thumb":
+                self._mark_unreadable(media_id, exc)
+            raise NotGeneratedError(str(exc)) from exc
+        self._store(media_id, kind, rendered, {}, (int(row["mtime"]), int(row["size_bytes"])))
+        return True
+
+    def _mark_unreadable(self, media_id: int, exc: Exception) -> None:
+        with transaction(self._catalog.conn()) as conn:
+            conn.execute(
+                "UPDATE media SET status = 'error', error = ? WHERE id = ? AND status = 'ok'",
+                (f"cannot render preview ({type(exc).__name__})", media_id),
+            )
+        self._on_change()
+
+    def _store(
+        self, media_id: int, kind: AssetKind, data: bytes, meta: dict[str, object], source: tuple[int, int]
+    ) -> None:
+        mtime, size = source
         blob_id = self._blobs.put(data)
         conn = self._catalog.conn()
         with transaction(conn):
@@ -159,7 +239,7 @@ class Assets:
         if old is not None:
             self._blobs.delete(old["blob_id"])
         self._on_change()
-        return True
+        self.evict()
 
     def sweep_orphans(self) -> int:
         referenced = {r[0] for r in self._catalog.conn().execute("SELECT blob_id FROM asset")}
@@ -168,3 +248,43 @@ class Assets:
             self._blobs.delete(blob_id)
             removed += 1
         return removed
+
+    def evict(self, cap_bytes: int = 2 * (1 << 30)) -> int:
+        conn = self._catalog.conn()
+        total_row = conn.execute(
+            """
+            SELECT COALESCE(sum(a.bytes), 0)
+            FROM asset a
+            JOIN media m ON m.id = a.media_id
+            WHERE m.important_effective = 0
+            """
+        ).fetchone()
+        total = int(total_row[0]) if total_row else 0
+        if total <= cap_bytes:
+            return 0
+        excess = total - cap_bytes
+        evict_rows = conn.execute(
+            """
+            SELECT a.id, a.blob_id, a.bytes
+            FROM asset a
+            JOIN media m ON m.id = a.media_id
+            WHERE m.important_effective = 0
+            ORDER BY a.created_at ASC
+            """
+        ).fetchall()
+        removed = 0
+        freed = 0
+        with transaction(conn):
+            for r in evict_rows:
+                if freed >= excess:
+                    break
+                conn.execute("DELETE FROM asset WHERE id = ?", (r["id"],))
+                self._blobs.delete(r["blob_id"])
+                freed += int(r["bytes"])
+                removed += 1
+        if removed:
+            self._on_change()
+        return removed
+
+    def free_unprotected(self) -> int:
+        return self.evict(cap_bytes=0)

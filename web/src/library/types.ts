@@ -48,6 +48,18 @@ export type Item = FolderItem | MediaItem;
 export interface Crumb {
   id: number;
   name: string;
+  source: "local" | "drive";
+}
+
+export interface DriveStatus {
+  connected: boolean;
+  account: string | null;
+  root_folder_id: number | null;
+  indexed: boolean;
+  synced_at: number | null;
+  last_error: string | null;
+  waiting: number;
+  failed: number;
 }
 
 export interface BrowsePage {
@@ -134,6 +146,7 @@ export interface Settings {
   auto_advance_tag: boolean;
   hotkeys: Record<string, string>;
   recent_move_targets: number[];
+  drive_poll_seconds: number;
 }
 
 export interface Tag {
@@ -185,6 +198,7 @@ export interface FolderEntry {
   name: string;
   rel_path: string;
   parent_id: number | null;
+  source: "local" | "drive";
   local_folder_id: number;
   host_path: string;
 }

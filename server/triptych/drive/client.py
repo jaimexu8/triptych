@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+from typing import Protocol
+
+from triptych.drive.model import ChangesPage, DriveFile, FilesPage
+
+
+class DriveError(Exception):
+    pass
+
+
+class DriveOfflineError(DriveError):
+    pass
+
+
+class DriveRateLimitedError(DriveError):
+    pass
+
+
+class ChangesTokenExpiredError(DriveError):
+    pass
+
+
+class DriveNotFoundError(DriveError):
+    pass
+
+
+RETRYABLE: tuple[type[DriveError], ...] = (DriveOfflineError, DriveRateLimitedError)
+
+
+class DriveClient(Protocol):
+    def account(self) -> str: ...
+
+    def root_id(self) -> str: ...
+
+    def start_page_token(self) -> str: ...
+
+    def list_files(self, page_token: str | None) -> FilesPage: ...
+
+    def changes(self, page_token: str) -> ChangesPage: ...
+
+    def thumbnail(self, file_id: str) -> bytes | None: ...
+
+    def download(self, file_id: str, start: int, end: int) -> bytes: ...
+
+    def get(self, file_id: str) -> DriveFile: ...
+
+    def rename(self, file_id: str, name: str) -> DriveFile: ...
+
+    def move(self, file_id: str, new_parent: str, old_parent: str | None) -> DriveFile: ...
+
+    def set_trashed(self, file_id: str, trashed: bool) -> DriveFile: ...
+
+    def create_folder(self, name: str, parent: str) -> DriveFile: ...
+
+    def copy(self, file_id: str, parent: str, name: str) -> DriveFile: ...
+
+    def set_properties(self, file_id: str, properties: dict[str, str | None]) -> DriveFile: ...
+
+    def read_appdata(self, name: str) -> bytes | None: ...
+
+    def write_appdata(self, name: str, data: bytes) -> None: ...

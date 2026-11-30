@@ -16,10 +16,16 @@ from triptych.catalog.files import catalog_path
 from triptych.catalog.migrations import migrate
 from triptych.config import Config, OutsideMountError, normalize_host_path
 from triptych.contained import SourceRoot, UnsafePathError, open_contained_dir
+from triptych.drive.client import DriveClient
+from triptych.drive.fake import FakeDrive
+from triptych.drive.outbox import Outbox
+from triptych.drive.reader import DriveReader
+from triptych.drive.sync import DrivePoller, DriveSync
 from triptych.jobs import Priority, WorkQueue
 from triptych.library.assets import Assets, ReelSettings
 from triptych.library.folder_store import FolderStore, FolderUnavailableError, locate, open_vault, salt_id
 from triptych.library.indexer import Indexer, ScanFolder, now_ms
+from triptych.library.warmer import Warmer
 from triptych.library.watcher import Watcher
 from triptych.vault import FIXED_MTIME, SecretKey, VaultFile, WrongPassphraseError
 
@@ -76,17 +82,28 @@ class Services:
     folder_stores: dict[int, FolderStore]
     settings: dict[str, Any] = field(default_factory=dict[str, Any])
     edits: threading.RLock = field(default_factory=threading.RLock)
+    drive: DriveClient | None = None
+    drive_reader: DriveReader | None = None
+    drive_sync: DriveSync | None = None
+    drive_outbox: Outbox | None = None
+    drive_poller: DrivePoller | None = None
+    blobs: BlobStore | None = None
+    warmer: Warmer | None = None
 
     def reel_settings(self) -> ReelSettings:
         return ReelSettings(int(self.settings["reel_clip_ms"]), int(self.settings["reel_max_clips"]))
 
     def close(self) -> None:
+        if self.drive_poller is not None:
+            self.drive_poller.stop()
         if self.watcher is not None:
             self.watcher.stop()
         self.indexer.stop()
         self.work.stop()
         self.catalog.close()
         self.thumbs.close()
+        if self.blobs is not None:
+            self.blobs.close()
         for store in self.folder_stores.values():
             store.close()
         self.key.wipe()
@@ -98,8 +115,14 @@ class AppState:
         config: Config,
         clock: Callable[[], float] = time.monotonic,
         start_background: bool = True,
+        drive: DriveClient | None = None,
     ) -> None:
         self.config = config
+        self._drive = drive
+        if drive is None and config.fake_drive is not None:
+            fake = FakeDrive()
+            fake.seed(config.fake_drive)
+            self._drive = fake
         self._clock = clock
         self._start_background = start_background
         self._lock = threading.RLock()
@@ -200,11 +223,14 @@ class AppState:
         roots, stores = self._open_sources(catalog, passphrase)
         work = WorkQueue(config.workers if self._start_background else 0)
         thumbs = BlobStore(config.thumbs_dir, key.derive("thumbs"))
+        reader = DriveReader(self._drive) if self._drive is not None else None
         assets = Assets(
             catalog,
             thumbs,
             work=work,
             roots=roots,
+            drive=self._drive,
+            drive_reader=reader,
             reel_settings=lambda: self.services().reel_settings(),
             on_change=self.bump,
         )
@@ -217,7 +243,31 @@ class AppState:
 
         indexer = Indexer(catalog, roots, self.bump, on_indexed)
         watcher = Watcher({k: r.path for k, r in roots.items()}, indexer.post) if self._start_background else None
-        services = Services(key, catalog, thumbs, work, assets, indexer, watcher, roots, stores, current_settings)
+        blobs = BlobStore(config.blobs_dir, key.derive("blobs"))
+        warmer = Warmer(catalog, assets, self.bump)
+        services = Services(
+            key,
+            catalog,
+            thumbs,
+            work,
+            assets,
+            indexer,
+            watcher,
+            roots,
+            stores,
+            current_settings,
+            blobs=blobs,
+            warmer=warmer,
+        )
+        if self._drive is not None:
+            services.drive = self._drive
+            services.drive_reader = reader
+            services.drive_sync = DriveSync(catalog, self._drive, self.bump)
+            services.drive_outbox = Outbox(catalog, self._drive, self.bump, services.drive_sync.refresh_one)
+            if self._start_background:
+                services.drive_poller = DrivePoller(
+                    services.drive_sync, services.drive_outbox, lambda: float(services.settings["drive_poll_seconds"])
+                )
         if not self._history_started:
             _clear_history(catalog)
             self._history_started = True
@@ -227,6 +277,9 @@ class AppState:
             indexer.start()
             if watcher is not None:
                 watcher.start()
+            if services.drive_poller is not None:
+                services.drive_poller.start()
+            warmer.warm_all()
         for lf_id in roots:
             indexer.post(ScanFolder(lf_id))
         self._queue_missing_thumbs(services)
@@ -237,7 +290,7 @@ class AppState:
             services.catalog.conn()
             .execute(
                 "SELECT m.id, m.type FROM media m LEFT JOIN asset a ON a.media_id = m.id AND a.kind = 'thumb' "
-                "WHERE m.status = 'ok' AND m.type IN ('image', 'video') AND a.id IS NULL"
+                "WHERE m.status = 'ok' AND m.source = 'local' AND m.type IN ('image', 'video') AND a.id IS NULL"
             )
             .fetchall()
         )

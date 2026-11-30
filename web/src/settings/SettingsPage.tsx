@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, getJson, send } from "../api";
 import { formatCount, formatDate } from "../library/format";
 import type { Settings, Source } from "../library/types";
+import { GoogleDriveSection } from "./GoogleDriveSection";
 import { HotkeysSection } from "./HotkeysSection";
 import { TagsSection } from "./TagsSection";
 
@@ -287,6 +288,8 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onTag
         </p>
         {sourceMessage && <p>{sourceMessage}</p>}
       </section>
+
+      <GoogleDriveSection settings={settings} onChange={onChange} />
 
       <section aria-labelledby="previews">
         <h2 id="previews">Previews</h2>

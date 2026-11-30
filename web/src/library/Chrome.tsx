@@ -4,6 +4,7 @@ import { FilterPanel } from "./FilterPanel";
 import {
   SORT_LABELS,
   type Crumb,
+  type DriveStatus,
   type PinnedTag,
   type SavedView,
   type SortField,
@@ -73,6 +74,7 @@ function FolderButton({
 interface SidebarProps extends DropTarget {
   nav: Nav;
   sources: Source[];
+  drive: DriveStatus | null;
   rootFolderId: number | null;
   savedViews: SavedView[];
   tags: Tag[];
@@ -89,6 +91,7 @@ interface SidebarProps extends DropTarget {
 export function Sidebar({
   nav,
   sources,
+  drive,
   rootFolderId,
   savedViews,
   tags,
@@ -133,6 +136,28 @@ export function Sidebar({
             {s.path.split("/").filter(Boolean).pop() ?? s.path}
           </FolderButton>
         ),
+      )}
+      {drive?.connected && (
+        <>
+          <div className="group">Google Drive</div>
+          {drive.root_folder_id === null ? (
+            <span className="indent muted">{drive.last_error ? "Can't reach Drive" : "Reading Drive…"}</span>
+          ) : (
+            <FolderButton
+              folderId={drive.root_folder_id}
+              target={target}
+              className="indent"
+              title={drive.account ?? undefined}
+              aria-current={current("folder", drive.root_folder_id)}
+              onClick={() => {
+                onNavigate({ view: "folder", folderId: drive.root_folder_id, flat: false });
+              }}
+            >
+              My Drive
+            </FolderButton>
+          )}
+          <div className="group" />
+        </>
       )}
       <button
         aria-current={current("all")}
@@ -280,6 +305,7 @@ export function TopBar(props: TopBarProps) {
   const [sortOpen, setSortOpen] = useState(false);
   const browsing = nav.view !== "settings";
   const target = { dragType: props.dragType, onDropOnFolder: props.onDropOnFolder };
+  const onDrive = nav.view === "folder" && crumbs[0]?.source === "drive";
 
   return (
     <header className="topbar">
@@ -294,10 +320,11 @@ export function TopBar(props: TopBarProps) {
       <div className="crumbs" aria-label="Path">
         <button
           onClick={() => {
-            props.onNavigate({ view: nav.view === "folder" ? "sources" : nav.view, folderId: null, flat: nav.flat });
+            if (onDrive && crumbs[0]) props.onNavigate({ view: "folder", folderId: crumbs[0].id, flat: false });
+            else props.onNavigate({ view: nav.view === "folder" ? "sources" : nav.view, folderId: null, flat: nav.flat });
           }}
         >
-          {TITLES[nav.view]}
+          {onDrive ? "Google Drive" : TITLES[nav.view]}
         </button>
         {nav.view === "folder" &&
           crumbs.map((c) => (
@@ -443,10 +470,11 @@ interface StatusBarProps {
   selected: number;
   selectedBytes: number;
   status: Status | null;
+  drive: DriveStatus | null;
   onShowErrors: () => void;
 }
 
-export function StatusBar({ total, selected, selectedBytes, status, onShowErrors }: StatusBarProps) {
+export function StatusBar({ total, selected, selectedBytes, status, drive, onShowErrors }: StatusBarProps) {
   let work = "";
   if (status) {
     if (status.scanning > 0) work = "Looking for files…";
@@ -471,6 +499,20 @@ export function StatusBar({ total, selected, selectedBytes, status, onShowErrors
         </button>
       )}
       {work && <span>{work}</span>}
+      {drive?.connected && drive.last_error && (
+        <span className="warning">
+          Google Drive offline{drive.waiting > 0 ? `, ${formatCount(drive.waiting)} waiting` : ""}
+        </span>
+      )}
+      {drive?.connected && !drive.last_error && drive.waiting > 0 && (
+        <span>Syncing, {formatCount(drive.waiting)} waiting</span>
+      )}
+      {drive?.connected && drive.failed > 0 && (
+        <span className="warning" title="Drive's version was kept">
+          {formatCount(drive.failed)} change{drive.failed === 1 ? "" : "s"} not applied on Drive
+        </span>
+      )}
+      {drive?.connected && !drive.indexed && !drive.last_error && <span>Reading Google Drive…</span>}
     </footer>
   );
 }

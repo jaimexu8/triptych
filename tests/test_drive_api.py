@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+from collections.abc import Generator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import PASSPHRASE, FakeClock
+from triptych.api.app import create_app
+from triptych.config import Config
+from triptych.drive.fake import FakeDrive
+from triptych.jobs import Priority
+from triptych.library.assets import NotGeneratedError
+from triptych.session import AppState
+
+
+@pytest.fixture
+def drive(library: Path) -> FakeDrive:
+    fake = FakeDrive(page_size=7)
+    fake.seed(library)
+    return fake
+
+
+@pytest.fixture
+def api(config: Config, clock: FakeClock, drive: FakeDrive) -> Generator[tuple[TestClient, AppState]]:
+    state = AppState(config, clock=clock, start_background=False, drive=drive)
+    with TestClient(create_app(config, state), base_url="http://127.0.0.1") as c:
+        assert c.get("/api/enter", params={"t": "test-token"}, follow_redirects=False).status_code == 303
+        assert c.post("/api/setup", json={"passphrase": PASSPHRASE}).status_code == 204
+        yield c, state
+    state.lock()
+
+
+def test_drive_status_and_first_sync(api: tuple[TestClient, AppState]) -> None:
+    client, _ = api
+    before = client.get("/api/drive").json()
+    assert before["connected"] is True
+    assert before["indexed"] is False
+    after = client.post("/api/drive/sync").json()
+    assert after["indexed"] is True
+    assert after["account"] == "fake@example.com"
+    assert after["root_folder_id"] is not None
+    assert after["last_error"] is None
+
+
+def test_drive_folders_browse_flat_and_thumbnails(api: tuple[TestClient, AppState]) -> None:
+    client, state = api
+    root = client.post("/api/drive/sync").json()["root_folder_id"]
+    top = client.get("/api/browse", params={"view": "folder", "folder_id": root}).json()
+    names = [i["name"] for i in top["items"]]
+    assert {"Family", "Paris", "Trips", "square.png"} <= set(names)
+    square = next(i for i in top["items"] if i["name"] == "square.png")
+    assert square["location"] == "cloud"
+    assert square["has_thumb"] is False
+
+    flat = client.get("/api/browse", params={"view": "folder", "folder_id": root, "flat": True}).json()
+    assert flat["total"] == flat["media"] > len([i for i in top["items"] if i["kind"] == "media"])
+    everything = client.get("/api/browse", params={"view": "all", "search": "beach_12"}).json()
+    assert [i["name"] for i in everything["items"]] == ["beach_12.jpg"]
+
+    client.post("/api/thumbs/request", json={"ids": [square["id"]]})
+    state.services().work.drain()
+    thumb = client.get(f"/api/media/{square['id']}/thumb")
+    assert thumb.status_code == 200
+    assert thumb.content[:3] == b"\xff\xd8\xff"
+
+
+def test_drive_folder_importance_covers_its_files(api: tuple[TestClient, AppState]) -> None:
+    client, state = api
+    root = client.post("/api/drive/sync").json()["root_folder_id"]
+    top = client.get("/api/browse", params={"view": "folder", "folder_id": root}).json()
+    trips = next(i["id"] for i in top["items"] if i["name"] == "Trips")
+    client.post("/api/folders/important", json={"folder_ids": [trips], "important": True})
+    row = (
+        state.services()
+        .catalog.conn()
+        .execute("SELECT important_effective FROM media WHERE source = 'drive' AND rel_path = 'Trips/2023/beach_1.jpg'")
+        .fetchone()
+    )
+    assert row[0] == 1
+
+
+def drive_media(client: TestClient, root: int, *path: str) -> dict[str, object]:
+    folder = root
+    for name in path[:-1]:
+        page = client.get("/api/browse", params={"view": "folder", "folder_id": folder}).json()
+        folder = next(i["id"] for i in page["items"] if i["name"] == name)
+    page = client.get("/api/browse", params={"view": "folder", "folder_id": folder}).json()
+    return next(i for i in page["items"] if i["name"] == path[-1])
+
+
+def test_drive_files_stream_with_ranges(api: tuple[TestClient, AppState], library: Path) -> None:
+    client, _ = api
+    root = client.post("/api/drive/sync").json()["root_folder_id"]
+    eiffel = drive_media(client, root, "Paris", "eiffel.png")
+    content = (library / "Paris/eiffel.png").read_bytes()
+
+    part = client.get(f"/api/media/{eiffel['id']}/file", headers={"Range": "bytes=10-99"})
+    assert part.status_code == 206
+    assert part.headers["content-range"] == f"bytes 10-99/{len(content)}"
+    assert part.headers["cache-control"] == "no-store"
+    assert part.content == content[10:100]
+    whole = client.get(f"/api/media/{eiffel['id']}/file")
+    assert whole.status_code == 200
+    assert whole.content == content
+
+
+def test_drive_images_get_display_copies_and_missing_thumbnails(api: tuple[TestClient, AppState]) -> None:
+    client, state = api
+    root = client.post("/api/drive/sync").json()["root_folder_id"]
+    eiffel = drive_media(client, root, "Paris", "eiffel.png")
+    state.services().assets.ensure(int(str(eiffel["id"])), "display", Priority.INTERACTIVE)
+    state.services().work.drain()
+    display = client.get(f"/api/media/{eiffel['id']}/display")
+    assert display.status_code == 200
+    assert display.content[:3] == b"\xff\xd8\xff"
+
+    night = drive_media(client, root, "Paris", "night.heic")
+    client.post("/api/thumbs/request", json={"ids": [night["id"]]})
+    state.services().work.drain()
+    thumb = client.get(f"/api/media/{night['id']}/thumb")
+    assert thumb.status_code == 200
+    assert thumb.content[:3] == b"\xff\xd8\xff"
+
+
+def test_drive_files_fail_cleanly_offline(api: tuple[TestClient, AppState], drive: FakeDrive) -> None:
+    client, _ = api
+    root = client.post("/api/drive/sync").json()["root_folder_id"]
+    square = drive_media(client, root, "square.png")
+    drive.offline = True
+    assert client.get(f"/api/media/{square['id']}/file").status_code == 503
+
+
+def test_an_unreadable_drive_image_is_marked_like_a_local_one(api: tuple[TestClient, AppState]) -> None:
+    client, state = api
+    root = client.post("/api/drive/sync").json()["root_folder_id"]
+    broken = drive_media(client, root, "broken.jpg")
+    future = state.services().assets.ensure(int(str(broken["id"])), "thumb", Priority.INTERACTIVE)
+    state.services().work.drain()
+    with pytest.raises(NotGeneratedError):
+        future.result()
+    errors = client.get("/api/errors").json()["errors"]
+    assert any(e["path"].endswith("broken.jpg") for e in errors)

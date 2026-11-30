@@ -7,6 +7,7 @@ services:
       TRIPTYCH_DEV_PASSPHRASE: ${TRIPTYCH_DEV_PASSPHRASE:-triptych-dev}
       TRIPTYCH_FIXTURE_LIBRARY: ${TRIPTYCH_FIXTURE_DIR:-}
       TRIPTYCH_FIXTURE_TARGET: ${TRIPTYCH_FIXTURE_TARGET:-}
+      TRIPTYCH_FAKE_DRIVE: ${TRIPTYCH_FIXTURE_TARGET:-}
     volumes:
       - ./server:/app/server
       - ./web/src:/app/web/src

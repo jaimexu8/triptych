@@ -54,6 +54,4 @@ def display_copy(src: BinaryIO) -> bytes:
 
 
 def thumbnail_from_bytes(data: bytes) -> bytes:
-    with Image.open(io.BytesIO(data)) as img:
-        img.thumbnail((THUMB_EDGE, THUMB_EDGE), Image.Resampling.LANCZOS)
-        return _encode_jpeg(img, 82)
+    return thumbnail(io.BytesIO(data))

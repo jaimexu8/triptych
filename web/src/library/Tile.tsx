@@ -7,6 +7,9 @@ import { BROWSER_VIDEO, fileUrl, thumbUrl } from "./media";
 import type { Item, MediaItem, ReelInfo } from "./types";
 
 export const HOVER_DELAY_MS = 400;
+
+const LOCATION_LABELS = { local: "On this computer", cloud: "Cloud only", cached: "Cached", pinned: "Synced" } as const;
+const LOCATION_ICONS = { local: "", cloud: "☁", cached: "◐", pinned: "●" } as const;
 const REEL_POLL_MS = 700;
 
 interface TileProps extends ItemHandlers {
@@ -81,6 +84,11 @@ function TileImpl(props: TileProps) {
         )}
         {item.kind === "media" && item.type === "video" && item.duration_ms !== null && (
           <span className="badge duration">{formatDuration(item.duration_ms)}</span>
+        )}
+        {item.kind === "media" && item.location !== "local" && (
+          <span className="badge location" title={LOCATION_LABELS[item.location]} aria-label={LOCATION_LABELS[item.location]}>
+            {LOCATION_ICONS[item.location]}
+          </span>
         )}
         {item.kind === "media" && item.status === "error" && (
           <span className="badge error" title={item.error ?? "Unreadable file"}>

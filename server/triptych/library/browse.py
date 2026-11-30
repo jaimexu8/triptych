@@ -100,7 +100,7 @@ def folder_order(sort: SortField, desc: bool) -> str:
 
 
 def _folder_row(conn: Connection, folder_id: int) -> Row:
-    row = conn.execute("SELECT id, local_folder_id, rel_path FROM folder WHERE id = ?", (folder_id,)).fetchone()
+    row = conn.execute("SELECT id, source, local_folder_id, rel_path FROM folder WHERE id = ?", (folder_id,)).fetchone()
     if row is None:
         raise UnknownFolderError(folder_id)
     return row
@@ -125,12 +125,16 @@ def _media_where(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, .
             base = (f"{visible} AND m.folder_id = ?", (q.folder_id,))
         else:
             rel = folder["rel_path"]
+            if folder["source"] == "drive":
+                scope: tuple[str, tuple[object, ...]] = ("m.source = 'drive'", ())
+            else:
+                scope = ("m.local_folder_id = ?", (folder["local_folder_id"],))
             if not rel:
-                base = (f"{visible} AND m.local_folder_id = ?", (folder["local_folder_id"],))
+                base = (f"{visible} AND {scope[0]}", scope[1])
             else:
                 base = (
-                    f"{visible} AND m.local_folder_id = ? AND m.rel_path >= ? AND m.rel_path < ?",
-                    (folder["local_folder_id"], rel + "/", rel + "0"),
+                    f"{visible} AND {scope[0]} AND m.rel_path >= ? AND m.rel_path < ?",
+                    (*scope[1], rel + "/", rel + "0"),
                 )
 
     if base is None:
@@ -320,10 +324,10 @@ def breadcrumb(conn: Connection, folder_id: int) -> list[dict[str, object]]:
     chain: list[dict[str, object]] = []
     current: int | None = folder_id
     while current is not None:
-        row = conn.execute("SELECT id, name, parent_id FROM folder WHERE id = ?", (current,)).fetchone()
+        row = conn.execute("SELECT id, name, parent_id, source FROM folder WHERE id = ?", (current,)).fetchone()
         if row is None:
             raise UnknownFolderError(folder_id)
-        chain.append({"id": row["id"], "name": row["name"]})
+        chain.append({"id": row["id"], "name": row["name"], "source": row["source"]})
         current = row["parent_id"]
     return list(reversed(chain))
 

@@ -1289,3 +1289,7 @@ table.hotkeys td {
   padding: 4px 8px;
   border-bottom: 1px solid var(--border);
 }
+
+.statusbar .warning {
+  color: var(--warning);
+}

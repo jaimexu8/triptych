@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from triptych.api.deps import RequireUnlocked, ServicesDep
 from triptych.catalog.db import transaction
 from triptych.contained import UnsafePathError
+from triptych.drive.shared import queue_definitions
 from triptych.library import actions, tags
 
 router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
@@ -176,14 +177,15 @@ def create_saved_view(body: SavedViewBody, services: ServicesDep) -> dict[str, i
     with transaction(conn):
         cur = conn.execute(
             """
-            INSERT INTO saved_view (name, sort, desc, filter_rule, important, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO saved_view (uid, name, sort, desc, filter_rule, important, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (body.name.strip(), body.sort, int(body.desc), body.query, int(body.important), now),
+            (tags.new_uid(), body.name.strip(), body.sort, int(body.desc), body.query, int(body.important), now),
         )
         rowid = cur.lastrowid
         if rowid is None:
             raise RuntimeError("could not insert saved view")
+        queue_definitions(conn)
     if body.important:
         tags.recompute_importance(conn, None, services.folder_stores)
     return {"id": int(rowid)}
@@ -197,6 +199,7 @@ def update_saved_view(view_id: int, body: SavedViewUpdateBody, services: Service
             conn.execute("UPDATE saved_view SET name = ? WHERE id = ?", (body.name.strip(), view_id))
         if body.important is not None:
             conn.execute("UPDATE saved_view SET important = ? WHERE id = ?", (int(body.important), view_id))
+        queue_definitions(conn)
     if body.important is not None:
         tags.recompute_importance(conn, None, services.folder_stores)
 
@@ -207,5 +210,6 @@ def delete_saved_view(view_id: int, services: ServicesDep) -> None:
     with transaction(conn):
         was_important = conn.execute("SELECT important FROM saved_view WHERE id = ?", (view_id,)).fetchone()
         conn.execute("DELETE FROM saved_view WHERE id = ?", (view_id,))
+        queue_definitions(conn)
     if was_important and was_important[0]:
         tags.recompute_importance(conn, None, services.folder_stores)

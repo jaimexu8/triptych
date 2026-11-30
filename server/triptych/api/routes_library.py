@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import concurrent.futures
+import itertools
 import os
+from collections.abc import Iterator
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -9,9 +11,10 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from triptych.api.deps import ServicesDep, StateDep
-from triptych.api.http import NO_STORE, bytes_response, fd_response
+from triptych.api.http import NO_STORE, bytes_response, fd_response, range_response
 from triptych.catalog.db import Row, transaction
 from triptych.contained import OpenedFile, SourceRoot, UnsafePathError, open_contained_fd
+from triptych.drive.client import DriveError
 from triptych.jobs import Priority
 from triptych.library import browse
 from triptych.library.assets import AssetKind, NotGeneratedError
@@ -250,9 +253,39 @@ def request_thumbs(body: ThumbRequest, services: ServicesDep) -> None:
             services.assets.ensure(media_id, "thumb", Priority.INTERACTIVE)
 
 
+def _drive_response(services: Services, row: Row, request: Request) -> Response:
+    blob_id = row["blob_id"]
+    blobs = services.blobs
+    if blob_id is not None and blobs is not None:
+        size = int(row["size_bytes"])
+
+        def blob_body(start: int, end: int) -> Iterator[bytes]:
+            yield blobs.read_range(str(blob_id), start, end - start + 1)
+
+        return range_response(request, size, MIME.get(row["ext"], "application/octet-stream"), blob_body)
+
+    reader = services.drive_reader
+    if reader is None:
+        raise HTTPException(status_code=404, detail="media is not available")
+    file_id = str(row["drive_file_id"])
+    size = int(row["size_bytes"])
+
+    def body(start: int, end: int) -> Iterator[bytes]:
+        pieces = reader.read(file_id, start, end)
+        try:
+            first = next(pieces, b"")
+        except DriveError as exc:
+            raise HTTPException(status_code=503, detail="Google Drive can't be reached") from exc
+        return itertools.chain([first], pieces)
+
+    return range_response(request, size, MIME.get(row["ext"], "application/octet-stream"), body)
+
+
 @router.get("/media/{media_id}/file")
 def media_file(media_id: int, request: Request, services: ServicesDep) -> Response:
     row = _media_row(services, media_id)
+    if row["source"] == "drive":
+        return _drive_response(services, row, request)
     _, _, opened = _open_local(services, row)
     return fd_response(request, opened, MIME.get(row["ext"], "application/octet-stream"))
 
@@ -307,9 +340,11 @@ def list_folders(services: ServicesDep) -> dict[str, object]:
     rows = (
         services.catalog.conn()
         .execute(
-            "SELECT f.id, f.name, f.rel_path, f.parent_id, f.local_folder_id, lf.host_path "
-            "FROM folder f JOIN local_folder lf ON lf.id = f.local_folder_id "
-            "ORDER BY lf.host_path, f.rel_path"
+            "SELECT f.id, f.name, f.rel_path, f.parent_id, f.source, f.local_folder_id, "
+            "COALESCE(lf.host_path, 'My Drive') AS host_path "
+            "FROM folder f LEFT JOIN local_folder lf ON lf.id = f.local_folder_id "
+            "WHERE f.source = 'drive' OR lf.id IS NOT NULL "
+            "ORDER BY f.source DESC, lf.host_path, f.rel_path"
         )
         .fetchall()
     )
@@ -317,9 +352,10 @@ def list_folders(services: ServicesDep) -> dict[str, object]:
         "folders": [
             {
                 "id": r["id"],
-                "name": r["name"] or (r["host_path"].split("/")[-1] if r["host_path"] else "Folder"),
+                "name": r["name"] or r["host_path"].split("/")[-1],
                 "rel_path": r["rel_path"],
                 "parent_id": r["parent_id"],
+                "source": r["source"],
                 "local_folder_id": r["local_folder_id"],
                 "host_path": r["host_path"],
             }
@@ -370,11 +406,11 @@ def index_errors(
     rows = (
         services.catalog.conn()
         .execute(
-            "SELECT m.id, m.rel_path, m.error, lf.host_path FROM media m "
-            "JOIN local_folder lf ON lf.id = m.local_folder_id "
-            "WHERE m.status = 'error' ORDER BY m.local_folder_id, m.rel_path LIMIT ?",
+            "SELECT m.id, m.rel_path, m.error, COALESCE(lf.host_path, 'My Drive') AS base FROM media m "
+            "LEFT JOIN local_folder lf ON lf.id = m.local_folder_id "
+            "WHERE m.status = 'error' ORDER BY m.source DESC, m.local_folder_id, m.rel_path LIMIT ?",
             (limit,),
         )
         .fetchall()
     )
-    return {"errors": [{"id": r["id"], "path": f"{r['host_path']}/{r['rel_path']}", "error": r["error"]} for r in rows]}
+    return {"errors": [{"id": r["id"], "path": f"{r['base']}/{r['rel_path']}", "error": r["error"]} for r in rows]}

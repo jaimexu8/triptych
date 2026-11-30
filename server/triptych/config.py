@@ -47,6 +47,7 @@ class Config:
     web_dist: Path | None = None
     dev_passphrase: str | None = None
     fixture_library: str | None = None
+    fake_drive: Path | None = None
     mounts: tuple[tuple[str, str], ...] = ()
     kdf: KdfParams = field(default_factory=KdfParams)
     workers: int = 2
@@ -62,6 +63,10 @@ class Config:
     @property
     def thumbs_dir(self) -> Path:
         return self.data_dir / "thumbs"
+
+    @property
+    def blobs_dir(self) -> Path:
+        return self.data_dir / "vault"
 
     @property
     def backups_dir(self) -> Path:
@@ -96,6 +101,7 @@ class Config:
         env = os.environ
         mode: Mode = "dev" if env.get("TRIPTYCH_MODE") == "dev" else "normal"
         web_dist = env.get("TRIPTYCH_WEB_DIST")
+        fake_drive = env.get("TRIPTYCH_FAKE_DRIVE") if mode == "dev" else None
         token = env.get("TRIPTYCH_TOKEN")
         if not token:
             raise SystemExit("TRIPTYCH_TOKEN is required; start Triptych with the launcher")
@@ -109,5 +115,6 @@ class Config:
             web_dist=Path(web_dist) if web_dist else None,
             dev_passphrase=env.get("TRIPTYCH_DEV_PASSPHRASE") if mode == "dev" else None,
             fixture_library=env.get("TRIPTYCH_FIXTURE_LIBRARY") or None,
+            fake_drive=Path(fake_drive) if fake_drive else None,
             mounts=mounts,
         )

@@ -6,9 +6,9 @@ Everything durable is encrypted using SQLCipher and AES-GCM vault files unlocked
 
 ---
 
-## Current Status: Milestone 2 ("Tags and Filters")
+## Current Status: Milestone 2 ("Tags and Filters") done
 
-Milestone 2 expands the foundational library viewer into a triage and organization tool:
+Milestones 1 and 2 are done; milestone 3 (Google Drive) is next. Milestone 2 turns the library viewer into a triage and organization tool:
 
 - **Search Language & Query Parser**:
   - Expressive query grammar with support for boolean combinators (`AND`, `OR`, `NOT`, `-`), grouping parentheses, and field filters.
@@ -22,16 +22,22 @@ Milestone 2 expands the foundational library viewer into a triage and organizati
   - Custom tag colors and tag rules (tags can imply item importance).
 
 - **Importance Marks**:
-  - Mark media as Important (★) directly, via tag inheritance, group rules, or parent folders.
+  - Mark files or folders as Important (★) directly, through a tag or group rule, a parent folder (covering subfolders and files added later), or a saved view.
   - Derivation reason tracking (`"Directly marked"`, `"Important via tag <name>"`, etc.).
 
 - **Contained File Operations**:
-  - All file mutations (Inline Rename, Batch Rename with patterns like `{name}_{n:03}`, Move, Trash, and New Folder) use descriptor-based directory traversal (`O_NOFOLLOW` / `fstat`) via `contained.py` to prevent symlink and traversal attacks.
+  - All file mutations (Inline Rename, Batch Rename with patterns like `{name}_{n:03}`, Move, Copy, Trash, and New Folder) use descriptor-based directory traversal (`O_NOFOLLOW` / `fstat`) via `contained.py` to prevent symlink and traversal attacks.
   - File watcher race conditions are eliminated through atomic catalog transactions.
 
 - **Action History & Full Undo / Redo**:
   - Every user action is recorded in a transactional action log (`action_log`).
-  - Full undo (`Ctrl+Z` / `Cmd+Z`) and redo (`Ctrl+Y` / `Cmd+Shift+Z`) support across tagging, importance toggles, moves, renames, batch renames, folder creation, and trashing.
+  - Full undo (`Ctrl+Z` / `Cmd+Z`) and redo (`Ctrl+Y` / `Cmd+Shift+Z`) support across tagging, importance toggles, moves, copies, renames, batch renames, folder creation, and trashing. A file changed elsewhere is skipped with the reason shown.
+  - History lasts until you quit (it survives auto-lock) and is listed in the History panel.
+
+- **Explorer Actions**:
+  - Cut, copy and paste (`Ctrl/Cmd+X`, `C`, `V`), drag and drop onto folders in the grid, breadcrumb or sidebar (hold Alt to copy), and a right-click menu.
+  - Select all works on the whole view, including items not yet loaded. Trashing 10 or more items asks once.
+  - Every hotkey can be changed in Settings › Hotkeys; press `?` for the cheat sheet.
 
 - **Filter Panel & Saved Views**:
   - Filter drawer with visual query builder for tags, importance, media type, orientation, dimensions, duration, and file size.
@@ -40,14 +46,13 @@ Milestone 2 expands the foundational library viewer into a triage and organizati
 - **Hardened Docker Sandbox**:
   - Default filesystem mount restricted to `$HOME/Downloads` (plus fixture library in dev mode).
   - Local folder management is handled via the Settings GUI rather than open CLI mounts.
-  - Removed obsolete `/private/tmp` warnings and suppressed expected empty thumbnail/reel notices.
 
 ---
 
 ## Architecture & Technology Stack
 
 - **Backend**: Python 3.12, FastAPI, Uvicorn, SQLCipher (encrypted database), cryptography (Argon2id KDF + AES-GCM), PyAV/FFmpeg (contained descriptor probing and rendering).
-- **Frontend**: React 19, TypeScript, Tailwind CSS, Vite.
+- **Frontend**: React 19, TypeScript, plain CSS, Vite. Browser tests use Playwright.
 - **Runtime**: Docker Compose containerization running with unprivileged user permissions and narrowed directory mounts.
 
 ---
@@ -74,8 +79,11 @@ Milestone 2 expands the foundational library viewer into a triage and organizati
 # Run fast code checks (< 2 minutes: ruff, pyright strict, eslint, tsc, pytest, vitest)
 make check
 
-# Run full validation (make check + slow media tests + vite build + docker image build)
+# Run full validation (make check + vite build + browser tests + slow media tests + docker image build)
 make full
+
+# Run only the browser tests (Playwright drives your installed Google Chrome)
+make e2e
 
 # Verify confidentiality at rest (no plaintext leakage in catalog, cache, or logs)
 uv run pytest -q tests/test_at_rest.py

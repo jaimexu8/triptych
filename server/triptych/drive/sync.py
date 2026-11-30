@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from triptych.catalog.db import Catalog, Connection, natural_key, transaction
+from triptych.drive.client import ChangesTokenExpiredError, DriveClient, DriveError
+from triptych.drive.model import DriveFile
+from triptych.media.formats import ext_of
+
+log = logging.getLogger(__name__)
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    full: bool
+    changed: int
+
+
+class DriveSync:
+    def __init__(self, catalog: Catalog, client: DriveClient, on_change: Callable[[], None]) -> None:
+        self._catalog = catalog
+        self._client = client
+        self._on_change = on_change
+        self._lock = threading.Lock()
+
+    def _state(self, conn: Connection) -> tuple[str | None, str | None]:
+        row = conn.execute("SELECT changes_token, root_folder_id FROM drive_state WHERE id = 1").fetchone()
+        return row["changes_token"], row["root_folder_id"]
+
+    def run_once(self) -> SyncResult:
+        with self._lock:
+            conn = self._catalog.conn()
+            token, _ = self._state(conn)
+            try:
+                result = self._full_index(conn) if token is None else self._catch_up(conn, token)
+            except ChangesTokenExpiredError:
+                log.info("drive changes token expired; re-indexing")
+                result = self._full_index(conn)
+            except DriveError as exc:
+                with transaction(conn):
+                    conn.execute("UPDATE drive_state SET last_error = ? WHERE id = 1", (type(exc).__name__,))
+                raise
+            with transaction(conn):
+                conn.execute("UPDATE drive_state SET synced_at = ?, last_error = NULL WHERE id = 1", (_now_ms(),))
+            return result
+
+    def _full_index(self, conn: Connection) -> SyncResult:
+        token = self._client.start_page_token()
+        root = self._client.root_id()
+        scan = _now_ms()
+        with transaction(conn):
+            self._ensure_root(conn, root, scan)
+            conn.execute(
+                "UPDATE drive_state SET account = ?, root_folder_id = ? WHERE id = 1", (self._client.account(), root)
+            )
+        page_token: str | None = None
+        changed = 0
+        while True:
+            page = self._client.list_files(page_token)
+            with transaction(conn):
+                for file in page.files:
+                    self._upsert(conn, file, scan)
+            changed += len(page.files)
+            if page.files:
+                self._on_change()
+            page_token = page.next_page_token
+            if page_token is None:
+                break
+        with transaction(conn):
+            conn.execute("DELETE FROM folder WHERE source = 'drive' AND seen_scan != ?", (scan,))
+            conn.execute(
+                "UPDATE media SET status = 'missing' WHERE source = 'drive' AND seen_scan != ? AND status != 'missing'",
+                (scan,),
+            )
+            self._resolve_tree(conn, root)
+            conn.execute("UPDATE drive_state SET changes_token = ?, indexed_at = ? WHERE id = 1", (token, _now_ms()))
+        self._on_change()
+        return SyncResult(full=True, changed=changed)
+
+    def _catch_up(self, conn: Connection, token: str) -> SyncResult:
+        _, root = self._state(conn)
+        if root is None:
+            return self._full_index(conn)
+        changed = 0
+        page_token = token
+        scan = _now_ms()
+        while True:
+            page = self._client.changes(page_token)
+            with transaction(conn):
+                for change in page.changes:
+                    if change.removed or change.file is None or change.file.trashed:
+                        self._remove(conn, change.file_id)
+                    else:
+                        self._upsert(conn, change.file, scan)
+                changed += len(page.changes)
+                if page.changes:
+                    self._resolve_tree(conn, root)
+                if page.new_start_page_token is not None:
+                    conn.execute("UPDATE drive_state SET changes_token = ? WHERE id = 1", (page.new_start_page_token,))
+            if page.new_start_page_token is not None or page.next_page_token is None:
+                break
+            page_token = page.next_page_token
+        if changed:
+            self._on_change()
+        return SyncResult(full=False, changed=changed)
+
+    def _ensure_root(self, conn: Connection, root: str, scan: int) -> None:
+        conn.execute(
+            """
+            INSERT INTO folder (source, drive_folder_id, parent_id, rel_path, name, name_key, seen_scan)
+            VALUES ('drive', ?, NULL, '', 'My Drive', ?, ?)
+            ON CONFLICT (drive_folder_id) DO UPDATE SET seen_scan = excluded.seen_scan
+            """,
+            (root, natural_key("My Drive"), scan),
+        )
+
+    def _upsert(self, conn: Connection, file: DriveFile, scan: int) -> None:
+        if file.is_folder:
+            conn.execute(
+                """
+                INSERT INTO folder (source, drive_folder_id, drive_parent_id, rel_path, name, name_key, seen_scan)
+                VALUES ('drive', ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (drive_folder_id) DO UPDATE SET
+                    drive_parent_id = excluded.drive_parent_id, name = excluded.name,
+                    name_key = excluded.name_key, seen_scan = excluded.seen_scan
+                """,
+                (file.id, file.parent, file.name, file.name, natural_key(file.name), scan),
+            )
+            return
+        media_type = file.media_type
+        if media_type is None:
+            self._remove(conn, file.id)
+            return
+        conn.execute(
+            """
+            INSERT INTO media (source, drive_file_id, drive_parent_id, sync_state, rel_path, name, name_key,
+                               content_hash, type, ext, width, height, duration_ms, size_bytes, mtime,
+                               taken_at, camera, status, has_drive_thumb, seen_scan)
+            VALUES ('drive', ?, ?, 'cloud', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?)
+            ON CONFLICT (drive_file_id) DO UPDATE SET
+                drive_parent_id = excluded.drive_parent_id, name = excluded.name, name_key = excluded.name_key,
+                content_hash = excluded.content_hash, type = excluded.type, ext = excluded.ext,
+                width = excluded.width, height = excluded.height, duration_ms = excluded.duration_ms,
+                size_bytes = excluded.size_bytes, mtime = excluded.mtime, taken_at = excluded.taken_at,
+                camera = excluded.camera, status = 'ok', has_drive_thumb = excluded.has_drive_thumb,
+                seen_scan = excluded.seen_scan
+            """,
+            (
+                file.id,
+                file.parent,
+                file.name,
+                file.name,
+                natural_key(file.name),
+                file.md5,
+                media_type,
+                ext_of(file.name),
+                file.width,
+                file.height,
+                file.duration_ms,
+                file.size,
+                file.modified_ms,
+                file.taken_ms,
+                file.camera,
+                int(file.has_thumbnail),
+                scan,
+            ),
+        )
+
+    def _remove(self, conn: Connection, file_id: str) -> None:
+        conn.execute("DELETE FROM folder WHERE source = 'drive' AND drive_folder_id = ?", (file_id,))
+        conn.execute(
+            "UPDATE media SET status = 'missing' WHERE source = 'drive' AND drive_file_id = ? AND status != 'missing'",
+            (file_id,),
+        )
+
+    def _resolve_tree(self, conn: Connection, root: str) -> None:
+        rows = conn.execute(
+            "SELECT id, drive_folder_id, drive_parent_id, parent_id, rel_path, name FROM folder WHERE source = 'drive'"
+        ).fetchall()
+        by_drive = {r["drive_folder_id"]: r for r in rows}
+        paths: dict[str, str | None] = {root: ""}
+
+        def path_of(drive_id: str) -> str | None:
+            chain: list[str] = []
+            current: str | None = drive_id
+            while current is not None and current not in paths:
+                if current in chain or current not in by_drive:
+                    current = None
+                    break
+                chain.append(current)
+                current = by_drive[current]["drive_parent_id"]
+            base = paths.get(current) if current is not None else None
+            for node in reversed(chain):
+                base = (
+                    None
+                    if base is None
+                    else (by_drive[node]["name"] if base == "" else f"{base}/{by_drive[node]['name']}")
+                )
+                paths[node] = base
+            return paths[drive_id]
+
+        updates: list[tuple[int | None, str, int]] = []
+        gone: list[int] = []
+        for r in rows:
+            if r["drive_folder_id"] == root:
+                continue
+            path = path_of(r["drive_folder_id"])
+            parent = by_drive.get(r["drive_parent_id"])
+            if path is None or parent is None:
+                gone.append(int(r["id"]))
+            elif r["rel_path"] != path or r["parent_id"] != parent["id"]:
+                updates.append((int(parent["id"]), path, int(r["id"])))
+        conn.executemany("UPDATE folder SET parent_id = ?, rel_path = ? WHERE id = ?", updates)
+        conn.executemany("DELETE FROM folder WHERE id = ?", [(i,) for i in gone])
+        conn.execute(
+            """
+            UPDATE media SET
+                folder_id = (
+                    SELECT f.id FROM folder f WHERE f.source = 'drive' AND f.drive_folder_id = media.drive_parent_id
+                ),
+                rel_path = COALESCE(
+                    (SELECT CASE f.rel_path WHEN '' THEN media.name ELSE f.rel_path || '/' || media.name END
+                     FROM folder f WHERE f.source = 'drive' AND f.drive_folder_id = media.drive_parent_id),
+                    media.name)
+            WHERE source = 'drive' AND status != 'missing'
+            """
+        )
+        conn.execute(
+            "UPDATE media SET status = 'missing' WHERE source = 'drive' AND status != 'missing' AND folder_id IS NULL"
+        )
+
+
+class DrivePoller:
+    def __init__(self, sync: DriveSync, interval_s: Callable[[], float]) -> None:
+        self._sync = sync
+        self._interval_s = interval_s
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="drive-sync", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def poke(self) -> None:
+        self._wake.set()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=10)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self._sync.run_once()
+            except DriveError as exc:
+                log.warning("drive sync failed: %s", type(exc).__name__)
+            except RuntimeError:
+                return
+            self._wake.wait(self._interval_s())
+            self._wake.clear()

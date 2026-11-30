@@ -548,13 +548,13 @@ def recompute_importance(
         SELECT m.id, m.important, m.local_folder_id, m.rel_path, m.content_hash,
                (
                    SELECT f.rel_path FROM folder f
-                   WHERE f.important = 1 AND f.local_folder_id = m.local_folder_id
+                   WHERE f.important = 1 AND f.source = m.source AND f.local_folder_id IS m.local_folder_id
                      AND (f.rel_path = '' OR substr(m.rel_path, 1, length(f.rel_path) + 1) = f.rel_path || '/')
                    ORDER BY length(f.rel_path) DESC LIMIT 1
                ) AS folder_path,
                (
                    SELECT f.name FROM folder f
-                   WHERE f.important = 1 AND f.local_folder_id = m.local_folder_id
+                   WHERE f.important = 1 AND f.source = m.source AND f.local_folder_id IS m.local_folder_id
                      AND (f.rel_path = '' OR substr(m.rel_path, 1, length(f.rel_path) + 1) = f.rel_path || '/')
                    ORDER BY length(f.rel_path) DESC LIMIT 1
                ) AS folder_name,

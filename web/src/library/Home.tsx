@@ -36,6 +36,7 @@ import { type UndoResult, undoMessage } from "./undo";
 import type {
   ActionBatch,
   BrowseParams,
+  DriveStatus,
   Item,
   PinnedTag,
   SavedView,
@@ -112,6 +113,7 @@ export function Home({ onLock }: { onLock: () => void }) {
   const [pendingKey, setPendingKey] = useState<string | null>(remembered?.focusKey ?? null);
   const [status, setStatus] = useState<Status | null>(null);
   const [sources, setSources] = useState<Source[]>([]);
+  const [drive, setDrive] = useState<DriveStatus | null>(null);
   const [summary, setSummary] = useState({ count: 0, bytes: 0 });
   const [settingsAnchor, setSettingsAnchor] = useState<string | null>(null);
 
@@ -170,6 +172,7 @@ export function Home({ onLock }: { onLock: () => void }) {
     void getJson<{ sources: Source[] }>("/api/sources").then((r) => {
       setSources(r.sources);
     });
+    void getJson<DriveStatus>("/api/drive").then(setDrive);
     loadTagsAndViews();
     checkHistory();
   }, [loadTagsAndViews, checkHistory]);
@@ -219,6 +222,9 @@ export function Home({ onLock }: { onLock: () => void }) {
         setStatus(next);
         if (generation.current !== -1 && next.generation !== generation.current) {
           list.refresh();
+          void getJson<DriveStatus>("/api/drive").then((d) => {
+            if (!cancelled) setDrive(d);
+          });
           if (next.scanning > 0 || next.pending > 0) {
             void getJson<{ sources: Source[] }>("/api/sources").then((r) => {
               if (!cancelled) setSources(r.sources);
@@ -1142,6 +1148,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         <Sidebar
           nav={nav}
           sources={sources}
+          drive={drive}
           rootFolderId={rootFolderId}
           savedViews={savedViews}
           tags={tags}
@@ -1286,6 +1293,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         selected={selectedCount}
         selectedBytes={selectedCount > 0 ? summary.bytes : 0}
         status={status}
+        drive={drive}
         onShowErrors={() => {
           setSettingsAnchor("errors");
           navigate({ view: "settings", folderId: null, flat: false });

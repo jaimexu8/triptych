@@ -29,6 +29,7 @@ def main() -> None:
                 "TRIPTYCH_WEB_DIST": str(args.web_dist.resolve()),
                 "TRIPTYCH_DEV_PASSPHRASE": secrets.token_urlsafe(16),
                 "TRIPTYCH_FIXTURE_LIBRARY": str(library),
+                "TRIPTYCH_FAKE_DRIVE": str(library),
                 "TRIPTYCH_MOUNTS": f"{work}={work}",
             }
         )

@@ -48,6 +48,16 @@ export type Item = FolderItem | MediaItem;
 export interface Crumb {
   id: number;
   name: string;
+  source: "local" | "drive";
+}
+
+export interface DriveStatus {
+  connected: boolean;
+  account: string | null;
+  root_folder_id: number | null;
+  indexed: boolean;
+  synced_at: number | null;
+  last_error: string | null;
 }
 
 export interface BrowsePage {

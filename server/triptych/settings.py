@@ -43,6 +43,7 @@ SPECS: dict[str, Spec] = {
     "auto_advance_move": Spec(True, bool),
     "auto_advance_tag": Spec(False, bool),
     "hotkeys": Spec({}, dict, item=str),
+    "drive_poll_seconds": Spec(60, int, 15, 3600),
     "recent_move_targets": Spec([], list, item=int),
 }
 

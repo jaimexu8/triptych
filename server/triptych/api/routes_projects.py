@@ -65,6 +65,49 @@ class UpdatePanelBody(BaseModel):
     out_point: float | None = None
     loop: bool | None = None
     unmuted: bool | None = None
+    locked: bool | None = None
+    rule: str | None = None
+    pick_order: str | None = None
+    manual_pick: bool | None = None
+
+
+class AutoPlacePreviewBody(BaseModel):
+    slide_id: int
+    panel_rules: dict[int, dict[str, Any]] | None = None
+    library_filter: str | None = None
+    shared_pools: bool = True
+    no_repeats: bool = True
+
+
+class AutoPlaceBody(BaseModel):
+    slide_id: int
+    scope: str = "current"  # "current" | "append_n" | "append_until_exhausted"
+    count: int = 1
+    no_repeats: bool = True
+    shared_pools: bool = True
+    keep_manual_picks: bool = True
+    library_filter: str | None = None
+    seed: int | None = None
+    panel_rules: dict[int, dict[str, Any]] | None = None
+
+
+class ReshuffleBody(BaseModel):
+    slide_id: int | None = None
+    keep_manual_picks: bool = True
+    library_filter: str | None = None
+
+
+class SwapPanelBody(BaseModel):
+    library_filter: str | None = None
+
+
+class AutoFillPanelBody(BaseModel):
+    rule: str | None = None
+    library_filter: str | None = None
+
+
+class AutoFillEmptyBody(BaseModel):
+    library_filter: str | None = None
 
 
 class FillSlideBody(BaseModel):
@@ -326,3 +369,138 @@ def remove_from_tray_endpoint(
         proj = projects.remove_from_tray(conn, project_id, tray_id)
         st.bump()
         return proj
+
+
+@router.post("/{project_id}/auto-place/preview")
+def auto_place_preview_endpoint(
+    project_id: int,
+    body: AutoPlacePreviewBody,
+    services: ServicesDep,
+) -> dict[str, Any]:
+    conn = services.catalog.conn()
+    try:
+        return projects.preview_auto_place(
+            conn,
+            project_id,
+            body.slide_id,
+            panel_rules=body.panel_rules,
+            library_filter=body.library_filter,
+            shared_pools=body.shared_pools,
+            no_repeats=body.no_repeats,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{project_id}/auto-place")
+def auto_place_endpoint(
+    project_id: int,
+    body: AutoPlaceBody,
+    services: ServicesDep,
+    st: StateDep,
+) -> dict[str, Any]:
+    with services.edits:
+        conn = services.catalog.conn()
+        try:
+            proj, warnings, added = projects.auto_place(
+                conn,
+                project_id,
+                body.slide_id,
+                scope=body.scope,
+                count=body.count,
+                no_repeats=body.no_repeats,
+                shared_pools=body.shared_pools,
+                keep_manual_picks=body.keep_manual_picks,
+                library_filter=body.library_filter,
+                seed=body.seed,
+                panel_rules=body.panel_rules,
+            )
+            st.bump()
+            return {"project": proj, "warnings": warnings, "slides_added": added}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{project_id}/panels/{panel_id}/swap")
+def swap_panel_endpoint(
+    project_id: int,
+    panel_id: int,
+    body: SwapPanelBody,
+    services: ServicesDep,
+    st: StateDep,
+) -> dict[str, Any]:
+    with services.edits:
+        conn = services.catalog.conn()
+        try:
+            proj, next_mid = projects.swap_panel_media(
+                conn,
+                project_id,
+                panel_id,
+                library_filter=body.library_filter,
+            )
+            st.bump()
+            return {"project": proj, "swapped_media_id": next_mid}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{project_id}/reshuffle")
+def reshuffle_endpoint(
+    project_id: int,
+    body: ReshuffleBody,
+    services: ServicesDep,
+    st: StateDep,
+) -> dict[str, Any]:
+    with services.edits:
+        conn = services.catalog.conn()
+        proj = projects.reshuffle_project(
+            conn,
+            project_id,
+            slide_id=body.slide_id,
+            keep_manual_picks=body.keep_manual_picks,
+            library_filter=body.library_filter,
+        )
+        st.bump()
+        return {"project": proj}
+
+
+@router.post("/{project_id}/panels/{panel_id}/auto-fill")
+def auto_fill_panel_endpoint(
+    project_id: int,
+    panel_id: int,
+    body: AutoFillPanelBody,
+    services: ServicesDep,
+    st: StateDep,
+) -> dict[str, Any]:
+    with services.edits:
+        conn = services.catalog.conn()
+        try:
+            proj = projects.auto_fill_panel(
+                conn,
+                project_id,
+                panel_id,
+                rule=body.rule,
+                library_filter=body.library_filter,
+            )
+            st.bump()
+            return {"project": proj}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{project_id}/auto-fill-empty")
+def auto_fill_empty_endpoint(
+    project_id: int,
+    body: AutoFillEmptyBody,
+    services: ServicesDep,
+    st: StateDep,
+) -> dict[str, Any]:
+    with services.edits:
+        conn = services.catalog.conn()
+        proj, filled = projects.auto_fill_empty_panels(
+            conn,
+            project_id,
+            library_filter=body.library_filter,
+        )
+        st.bump()
+        return {"project": proj, "filled_count": filled}

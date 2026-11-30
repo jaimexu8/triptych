@@ -49,3 +49,42 @@ test("Projects view creates project, edits layout, plays in fullscreen, and adds
 
   await expect(page.locator(".toast").filter({ hasText: /Added 1 item to My Vacation Slideshow/ })).toBeVisible();
 });
+
+test("Auto-placement dialog configures panel rules, runs placement, swaps, and reshuffles", async ({ page }) => {
+  await page.goto(ENTER);
+
+  // 1. Navigate to Projects view and create a project
+  const sidebar = page.getByRole("navigation", { name: "Library" });
+  await sidebar.getByRole("button", { name: "Projects" }).click();
+  await page.getByRole("button", { name: "+ New Project" }).click();
+  const nameInput = page.getByLabel("Project Name");
+  await nameInput.fill("Auto Place Demo");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+
+  // 2. Open Auto-Place Dialog
+  await expect(page.getByText("Auto Place Demo", { exact: true })).toBeVisible();
+  const autoPlaceBtn = page.getByRole("button", { name: "⚡ Auto-Place" });
+  await expect(autoPlaceBtn).toBeVisible();
+  await autoPlaceBtn.click();
+
+  // 3. Auto-Place modal appears
+  await expect(page.getByRole("heading", { name: "⚡ Auto-Placement" })).toBeVisible();
+  await expect(page.getByText("Maximum full slides possible:")).toBeVisible();
+
+  // 4. Run Auto-Placement
+  const runBtn = page.getByRole("button", { name: "Run Auto-Placement" });
+  await runBtn.click();
+  await expect(page.getByRole("heading", { name: "⚡ Auto-Placement" })).not.toBeVisible();
+
+  // 5. Test Swap button on a panel
+  const swapBtn = page.locator(".btn-swap").first();
+  await expect(swapBtn).toBeVisible();
+  await swapBtn.click();
+  await expect(page.locator(".toast").filter({ hasText: /Swapped panel media/ })).toBeVisible();
+
+  // 6. Test Reshuffle button in header
+  const reshuffleBtn = page.getByRole("button", { name: "🎲 Reshuffle" });
+  await expect(reshuffleBtn).toBeVisible();
+  await reshuffleBtn.click();
+  await expect(page.locator(".toast").filter({ hasText: /Reshuffled unlocked panels/ })).toBeVisible();
+});

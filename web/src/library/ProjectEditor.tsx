@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { getJson, send } from "../api";
 import { ProjectPlayer } from "./ProjectPlayer";
 import type { Nav } from "./Chrome";
-import type { Project, ProjectPanel, ProjectSlide } from "./types";
+import type { AutoPlacePreview, Project, ProjectPanel, ProjectSlide } from "./types";
 
 interface Props {
   projectId: number;
@@ -26,6 +26,27 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
   const [playing, setPlaying] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selectedPanelId, setSelectedPanelId] = useState<number | null>(null);
+
+  // Auto-placement modal & state
+  const [autoPlaceOpen, setAutoPlaceOpen] = useState(false);
+  const [autoPlaceScope, setAutoPlaceScope] = useState<"current" | "append_n" | "append_until_exhausted">("current");
+  const [appendCount, setAppendCount] = useState(3);
+  const [noRepeats, setNoRepeats] = useState(true);
+  const [sharedPools, setSharedPools] = useState(true);
+  const [keepManualPicks, setKeepManualPicks] = useState(true);
+  const [inheritLibraryFilter, setInheritLibraryFilter] = useState(false);
+  const [libraryFilter, setLibraryFilter] = useState("");
+  const [panelRulesDraft, setPanelRulesDraft] = useState<
+    Record<number, { rule: string; pick_order: "random" | "name" | "date" | "duration" }>
+  >({});
+  const [previewData, setPreviewData] = useState<AutoPlacePreview | null>(null);
+  const [autoPlaceRunning, setAutoPlaceRunning] = useState(false);
+
+  // Single panel rule edit modal
+  const [editingPanel, setEditingPanel] = useState<ProjectPanel | null>(null);
+  const [singleRule, setSingleRule] = useState("");
+  const [singlePickOrder, setSinglePickOrder] = useState<"random" | "name" | "date" | "duration">("random");
+  const [singleLocked, setSingleLocked] = useState(false);
 
   // Form states for project settings
   const [name, setName] = useState("");
@@ -161,7 +182,7 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
     const mMatch = /^m:(\d+)$/.exec(mediaKey);
     if (mMatch) {
       const mediaId = Number(mMatch[1]);
-      void updatePanel(panelId, { media_id: mediaId });
+      void updatePanel(panelId, { media_id: mediaId, manual_pick: true });
     }
   };
 
@@ -174,9 +195,157 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
     }
   };
 
+  // Auto-placement actions
+  const openAutoPlace = () => {
+    if (!currentSlide) return;
+    const draft: Record<number, { rule: string; pick_order: "random" | "name" | "date" | "duration" }> = {};
+    for (const pa of currentSlide.panels) {
+      draft[pa.panel_index] = {
+        rule: pa.rule ?? "",
+        pick_order: pa.pick_order,
+      };
+    }
+    setPanelRulesDraft(draft);
+    setAutoPlaceOpen(true);
+    void fetchPreview(draft, noRepeats, sharedPools, inheritLibraryFilter ? libraryFilter : "");
+  };
+
+  const fetchPreview = async (
+    draft: Record<number, { rule: string; pick_order: "random" | "name" | "date" | "duration" }>,
+    nr: boolean,
+    sp: boolean,
+    filt: string,
+  ) => {
+    if (!currentSlide) return;
+    try {
+      const res = await send<AutoPlacePreview>("POST", `/api/projects/${String(projectId)}/auto-place/preview`, {
+        slide_id: currentSlide.id,
+        panel_rules: draft,
+        shared_pools: sp,
+        no_repeats: nr,
+        library_filter: filt.trim() || undefined,
+      });
+      setPreviewData(res);
+    } catch {
+      // preview error ignored
+    }
+  };
+
+  const runAutoPlace = async () => {
+    if (!currentSlide) return;
+    setAutoPlaceRunning(true);
+    try {
+      const res = await send<{ project: Project; warnings: string[]; slides_added: number }>(
+        "POST",
+        `/api/projects/${String(projectId)}/auto-place`,
+        {
+          slide_id: currentSlide.id,
+          scope: autoPlaceScope,
+          count: appendCount,
+          no_repeats: noRepeats,
+          shared_pools: sharedPools,
+          keep_manual_picks: keepManualPicks,
+          library_filter: inheritLibraryFilter && libraryFilter.trim() ? libraryFilter.trim() : undefined,
+          panel_rules: panelRulesDraft,
+        },
+      );
+      setProject(res.project);
+      setAutoPlaceOpen(false);
+      if (res.warnings.length > 0) {
+        onToast(`Auto-placed with ${String(res.warnings.length)} warning(s)`);
+      } else {
+        onToast(res.slides_added > 0 ? `Auto-placed ${String(res.slides_added)} slides` : "Auto-placed slide");
+      }
+    } catch {
+      onToast("Failed to run auto-placement");
+    } finally {
+      setAutoPlaceRunning(false);
+    }
+  };
+
+  const swapPanel = async (panelId: number) => {
+    try {
+      const res = await send<{ project: Project; swapped_media_id: number | null }>(
+        "POST",
+        `/api/projects/${String(projectId)}/panels/${String(panelId)}/swap`,
+        {},
+      );
+      setProject(res.project);
+      onToast("Swapped panel media");
+    } catch {
+      onToast("Failed to swap media");
+    }
+  };
+
+  const reshuffle = async () => {
+    try {
+      const res = await send<{ project: Project }>("POST", `/api/projects/${String(projectId)}/reshuffle`, {
+        slide_id: currentSlide?.id,
+        keep_manual_picks: keepManualPicks,
+      });
+      setProject(res.project);
+      onToast("Reshuffled unlocked panels");
+    } catch {
+      onToast("Failed to reshuffle");
+    }
+  };
+
+  const autoFillPanel = async (panelId: number) => {
+    try {
+      const res = await send<{ project: Project }>(
+        "POST",
+        `/api/projects/${String(projectId)}/panels/${String(panelId)}/auto-fill`,
+        {},
+      );
+      setProject(res.project);
+      onToast("Auto-filled panel");
+    } catch {
+      onToast("Failed to auto-fill panel");
+    }
+  };
+
+  const autoFillEmpty = async () => {
+    try {
+      const res = await send<{ project: Project; filled_count: number }>(
+        "POST",
+        `/api/projects/${String(projectId)}/auto-fill-empty`,
+        {},
+      );
+      setProject(res.project);
+      onToast(`Auto-filled ${String(res.filled_count)} empty panels`);
+    } catch {
+      onToast("Failed to auto-fill empty panels");
+    }
+  };
+
+  const openPanelRuleModal = (panel: ProjectPanel) => {
+    setEditingPanel(panel);
+    setSingleRule(panel.rule ?? "");
+    setSinglePickOrder(panel.pick_order);
+    setSingleLocked(panel.locked);
+  };
+
+  const saveSinglePanelRule = async (e: React.SyntheticEvent) => {
+    e.preventDefault();
+    if (!editingPanel) return;
+    try {
+      await updatePanel(editingPanel.id, {
+        rule: singleRule.trim() || null,
+        pick_order: singlePickOrder,
+        locked: singleLocked,
+      });
+      setEditingPanel(null);
+      onToast("Saved panel rule");
+    } catch {
+      onToast("Failed to save panel rule");
+    }
+  };
+
   if (loading || !project) {
     return <div style={{ padding: 40, textAlign: "center", color: "var(--color-text-muted)" }}>Loading project…</div>;
   }
+
+  const hasEmptyPanels = project.slides.some((s) => s.panels.some((pa) => !pa.media || pa.source_deleted));
 
   return (
     <div className="project-editor" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
@@ -213,7 +382,7 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
           </span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {/* Preset Layout Picker */}
           <div style={{ display: "flex", gap: 4, background: "rgba(0,0,0,0.3)", padding: 3, borderRadius: 6 }}>
             {PRESETS.map((pr) => (
@@ -234,6 +403,61 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
               </button>
             ))}
           </div>
+
+          {/* Auto-Placement Action Buttons */}
+          <button
+            className="btn-autoplace"
+            onClick={openAutoPlace}
+            style={{
+              padding: "6px 12px",
+              background: "rgba(79, 140, 246, 0.15)",
+              border: "1px solid var(--color-accent, #4f8cf6)",
+              color: "#7cb3ff",
+              borderRadius: 4,
+              cursor: "pointer",
+              fontSize: 13,
+              fontWeight: 500,
+            }}
+            title="Auto-place media using panel rules"
+          >
+            ⚡ Auto-Place
+          </button>
+
+          <button
+            className="btn-reshuffle"
+            onClick={() => void reshuffle()}
+            style={{
+              padding: "6px 12px",
+              background: "transparent",
+              border: "1px solid var(--color-border, #444)",
+              color: "inherit",
+              borderRadius: 4,
+              cursor: "pointer",
+              fontSize: 13,
+            }}
+            title="Reshuffle unlocked panels with new random matches"
+          >
+            🎲 Reshuffle
+          </button>
+
+          {hasEmptyPanels && (
+            <button
+              className="btn-autofill-empty"
+              onClick={() => void autoFillEmpty()}
+              style={{
+                padding: "6px 12px",
+                background: "rgba(255, 170, 0, 0.15)",
+                border: "1px solid #fa0",
+                color: "#ffc04d",
+                borderRadius: 4,
+                cursor: "pointer",
+                fontSize: 13,
+              }}
+              title="Auto-fill all empty or deleted panels across project"
+            >
+              🪄 Auto-Fill Empty
+            </button>
+          )}
 
           <button
             onClick={() => {
@@ -376,11 +600,59 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
                             right: 6,
                             display: "flex",
                             gap: 4,
-                            background: "rgba(0,0,0,0.65)",
+                            background: "rgba(0,0,0,0.75)",
                             padding: "3px 6px",
                             borderRadius: 4,
+                            zIndex: 10,
                           }}
                         >
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void updatePanel(panel.id, { locked: !panel.locked });
+                            }}
+                            title={panel.locked ? "Locked: preserved across auto-place & reshuffle" : "Unlocked: click to lock"}
+                            style={{
+                              background: panel.locked ? "rgba(255,180,0,0.25)" : "transparent",
+                              color: panel.locked ? "#ffcc00" : "#fff",
+                              border: "none",
+                              cursor: "pointer",
+                              fontSize: 11,
+                              borderRadius: 2,
+                              padding: "2px 4px",
+                            }}
+                          >
+                            {panel.locked ? "🔒" : "🔓"}
+                          </button>
+                          <button
+                            className="btn-swap"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void swapPanel(panel.id);
+                            }}
+                            title="Swap with next matching media"
+                            style={{ background: "transparent", border: "none", color: "#fff", cursor: "pointer", fontSize: 11 }}
+                          >
+                            🔄 Swap
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openPanelRuleModal(panel);
+                            }}
+                            title={panel.rule ? `Rule: ${panel.rule}` : "Set rule"}
+                            style={{
+                              background: panel.rule ? "rgba(79,140,246,0.3)" : "transparent",
+                              color: panel.rule ? "#7cb3ff" : "#fff",
+                              border: "none",
+                              cursor: "pointer",
+                              fontSize: 11,
+                              borderRadius: 2,
+                              padding: "2px 4px",
+                            }}
+                          >
+                            ⚙ Rule
+                          </button>
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
@@ -414,16 +686,111 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
                             ×
                           </button>
                         </div>
+
+                        {/* Rule Badge (Bottom Left) */}
+                        {panel.rule && (
+                          <div
+                            style={{
+                              position: "absolute",
+                              bottom: 6,
+                              left: 6,
+                              background: "rgba(0,0,0,0.7)",
+                              color: "#7cb3ff",
+                              fontSize: 10,
+                              padding: "2px 6px",
+                              borderRadius: 3,
+                              pointerEvents: "none",
+                              maxWidth: "80%",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {panel.rule}
+                          </div>
+                        )}
                       </div>
                     ) : panel.source_deleted ? (
                       <div style={{ textAlign: "center", color: "#f66", padding: 8 }}>
                         <div style={{ fontSize: 18, marginBottom: 4 }}>⚠️</div>
-                        <div style={{ fontSize: 12, fontWeight: 500 }}>Source deleted</div>
+                        <div style={{ fontSize: 12, fontWeight: 500, marginBottom: 6 }}>Source deleted</div>
+                        <div style={{ display: "flex", gap: 6, justifyContent: "center" }}>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void autoFillPanel(panel.id);
+                            }}
+                            style={{
+                              padding: "3px 8px",
+                              background: "var(--color-accent, #4f8cf6)",
+                              color: "#fff",
+                              border: "none",
+                              borderRadius: 4,
+                              fontSize: 11,
+                              cursor: "pointer",
+                            }}
+                          >
+                            🪄 Auto-Fill
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openPanelRuleModal(panel);
+                            }}
+                            style={{
+                              padding: "3px 8px",
+                              background: "transparent",
+                              color: "inherit",
+                              border: "1px solid var(--color-border, #444)",
+                              borderRadius: 4,
+                              fontSize: 11,
+                              cursor: "pointer",
+                            }}
+                          >
+                            ⚙ Rule
+                          </button>
+                        </div>
                       </div>
                     ) : (
                       <div style={{ textAlign: "center", color: "var(--color-text-muted)", padding: 8 }}>
                         <div style={{ fontSize: 20, marginBottom: 4 }}>+</div>
-                        <div style={{ fontSize: 11 }}>Drag media here</div>
+                        <div style={{ fontSize: 11, marginBottom: 6 }}>Drag media here</div>
+                        <div style={{ display: "flex", gap: 6, justifyContent: "center" }}>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void autoFillPanel(panel.id);
+                            }}
+                            style={{
+                              padding: "3px 8px",
+                              background: "rgba(255,255,255,0.08)",
+                              color: "inherit",
+                              border: "1px solid var(--color-border, #444)",
+                              borderRadius: 4,
+                              fontSize: 11,
+                              cursor: "pointer",
+                            }}
+                          >
+                            🪄 Auto-Fill
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openPanelRuleModal(panel);
+                            }}
+                            style={{
+                              padding: "3px 8px",
+                              background: "transparent",
+                              color: "inherit",
+                              border: "1px solid var(--color-border, #444)",
+                              borderRadius: 4,
+                              fontSize: 11,
+                              cursor: "pointer",
+                            }}
+                          >
+                            ⚙ Rule
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -592,6 +959,450 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
           </div>
         )}
       </footer>
+
+      {/* Auto-Placement Dialog Modal */}
+      {autoPlaceOpen && currentSlide && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            setAutoPlaceOpen(false);
+          }}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.65)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+          }}
+        >
+          <div
+            className="modal"
+            onClick={(e) => {
+              e.stopPropagation();
+            }}
+            style={{
+              background: "var(--color-bg-surface, #24242c)",
+              padding: 24,
+              borderRadius: 8,
+              width: 580,
+              maxWidth: "92vw",
+              maxHeight: "90vh",
+              overflowY: "auto",
+              border: "1px solid var(--color-border, #444)",
+            }}
+          >
+            <h3 style={{ margin: "0 0 14px 0", display: "flex", alignItems: "center", gap: 8 }}>
+              ⚡ Auto-Placement
+            </h3>
+
+            {/* Panel Rules Configuration */}
+            <div style={{ marginBottom: 18 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8, color: "var(--color-text-muted)" }}>
+                Per-Panel Tag Rules & Pick Order:
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {currentSlide.panels.map((pa) => {
+                  const idx = pa.panel_index;
+                  const currentDraft = panelRulesDraft[idx] ?? { rule: "", pick_order: "random" };
+                  const match = previewData?.panel_matches.find((m) => m.panel_index === idx);
+
+                  return (
+                    <div
+                      key={pa.id}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        background: "rgba(0,0,0,0.2)",
+                        padding: "8px 10px",
+                        borderRadius: 6,
+                        border: "1px solid var(--color-border, #333)",
+                      }}
+                    >
+                      <span style={{ fontSize: 12, fontWeight: 600, width: 60 }}>Panel {idx + 1}:</span>
+                      <input
+                        type="text"
+                        placeholder="e.g. is:portrait tag:sunset"
+                        value={currentDraft.rule}
+                        onChange={(e) => {
+                          const newDraft = {
+                            ...panelRulesDraft,
+                            [idx]: { ...currentDraft, rule: e.target.value },
+                          };
+                          setPanelRulesDraft(newDraft);
+                          void fetchPreview(newDraft, noRepeats, sharedPools, inheritLibraryFilter ? libraryFilter : "");
+                        }}
+                        style={{
+                          flex: 1,
+                          padding: "5px 8px",
+                          background: "var(--color-bg)",
+                          border: "1px solid var(--color-border, #444)",
+                          color: "inherit",
+                          borderRadius: 4,
+                          fontSize: 12,
+                        }}
+                      />
+                      <select
+                        value={currentDraft.pick_order}
+                        onChange={(e) => {
+                          const newDraft = {
+                            ...panelRulesDraft,
+                            [idx]: {
+                              ...currentDraft,
+                              pick_order: e.target.value as "random" | "name" | "date" | "duration",
+                            },
+                          };
+                          setPanelRulesDraft(newDraft);
+                          void fetchPreview(newDraft, noRepeats, sharedPools, inheritLibraryFilter ? libraryFilter : "");
+                        }}
+                        style={{
+                          padding: "5px 6px",
+                          background: "var(--color-bg)",
+                          border: "1px solid var(--color-border, #444)",
+                          color: "inherit",
+                          borderRadius: 4,
+                          fontSize: 12,
+                        }}
+                      >
+                        <option value="random">Random (seeded)</option>
+                        <option value="name">By name</option>
+                        <option value="date">By date</option>
+                        <option value="duration">By duration</option>
+                      </select>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          color: match && match.match_count > 0 ? "var(--color-text-muted)" : "#f66",
+                          minWidth: 64,
+                          textAlign: "right",
+                        }}
+                      >
+                        {match !== undefined ? `${String(match.match_count)} match` : "…"}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Run Settings */}
+            <div style={{ marginBottom: 18 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8, color: "var(--color-text-muted)" }}>
+                Run Settings:
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 12 }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                  <input
+                    type="radio"
+                    name="scope"
+                    checked={autoPlaceScope === "current"}
+                    onChange={() => {
+                      setAutoPlaceScope("current");
+                    }}
+                  />
+                  Fill current slide
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                  <input
+                    type="radio"
+                    name="scope"
+                    checked={autoPlaceScope === "append_n"}
+                    onChange={() => {
+                      setAutoPlaceScope("append_n");
+                    }}
+                  />
+                  Append
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={appendCount}
+                    onChange={(e) => {
+                      setAppendCount(Math.max(1, Number(e.target.value)));
+                    }}
+                    style={{
+                      width: 50,
+                      padding: "2px 6px",
+                      background: "var(--color-bg)",
+                      border: "1px solid var(--color-border, #444)",
+                      color: "inherit",
+                      borderRadius: 4,
+                      fontSize: 12,
+                    }}
+                  />
+                  slide(s)
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                  <input
+                    type="radio"
+                    name="scope"
+                    checked={autoPlaceScope === "append_until_exhausted"}
+                    onChange={() => {
+                      setAutoPlaceScope("append_until_exhausted");
+                    }}
+                  />
+                  Append slides until any panel rule has no matches left
+                </label>
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={noRepeats}
+                    onChange={(e) => {
+                      setNoRepeats(e.target.checked);
+                      void fetchPreview(panelRulesDraft, e.target.checked, sharedPools, inheritLibraryFilter ? libraryFilter : "");
+                    }}
+                  />
+                  No repeats (file appears at most once per project)
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={sharedPools}
+                    onChange={(e) => {
+                      setSharedPools(e.target.checked);
+                      void fetchPreview(panelRulesDraft, noRepeats, e.target.checked, inheritLibraryFilter ? libraryFilter : "");
+                    }}
+                  />
+                  Shared pools (panels with same rule draw from one pool)
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={keepManualPicks}
+                    onChange={(e) => {
+                      setKeepManualPicks(e.target.checked);
+                    }}
+                  />
+                  Keep manual picks & locked panels
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={inheritLibraryFilter}
+                    onChange={(e) => {
+                      setInheritLibraryFilter(e.target.checked);
+                      void fetchPreview(panelRulesDraft, noRepeats, sharedPools, e.target.checked ? libraryFilter : "");
+                    }}
+                  />
+                  Inherit library filter
+                </label>
+                {inheritLibraryFilter && (
+                  <input
+                    type="text"
+                    placeholder="Additional filter e.g. type:image modified<30d"
+                    value={libraryFilter}
+                    onChange={(e) => {
+                      setLibraryFilter(e.target.value);
+                      void fetchPreview(panelRulesDraft, noRepeats, sharedPools, e.target.value);
+                    }}
+                    style={{
+                      marginTop: 4,
+                      padding: "5px 8px",
+                      background: "var(--color-bg)",
+                      border: "1px solid var(--color-border, #444)",
+                      color: "inherit",
+                      borderRadius: 4,
+                      fontSize: 12,
+                    }}
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* Preview Summary */}
+            {previewData && (
+              <div
+                style={{
+                  padding: "10px 14px",
+                  background: "rgba(0,0,0,0.3)",
+                  borderRadius: 6,
+                  marginBottom: 18,
+                  fontSize: 12,
+                }}
+              >
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                  Maximum full slides possible:{" "}
+                  <span style={{ color: "var(--color-accent, #4f8cf6)" }}>{previewData.max_full_slides}</span>
+                </div>
+                {previewData.warnings.map((w) => (
+                  <div key={w} style={{ color: "#f88", marginTop: 2 }}>
+                    ⚠️ {w}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Modal Actions */}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoPlaceOpen(false);
+                }}
+                style={{
+                  padding: "8px 14px",
+                  background: "transparent",
+                  border: "1px solid var(--color-border, #444)",
+                  color: "inherit",
+                  borderRadius: 4,
+                  cursor: "pointer",
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-run-autoplace"
+                disabled={autoPlaceRunning}
+                onClick={() => void runAutoPlace()}
+                style={{
+                  padding: "8px 18px",
+                  background: "var(--color-accent, #4f8cf6)",
+                  color: "#fff",
+                  border: "none",
+                  borderRadius: 4,
+                  cursor: "pointer",
+                  fontWeight: 500,
+                }}
+              >
+                {autoPlaceRunning ? "Running…" : "Run Auto-Placement"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Single Panel Rule Modal */}
+      {editingPanel && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            setEditingPanel(null);
+          }}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.6)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+          }}
+        >
+          <div
+            className="modal"
+            onClick={(e) => {
+              e.stopPropagation();
+            }}
+            style={{
+              background: "var(--color-bg-surface, #24242c)",
+              padding: 22,
+              borderRadius: 8,
+              width: 440,
+              maxWidth: "90vw",
+              border: "1px solid var(--color-border, #444)",
+            }}
+          >
+            <h4 style={{ margin: "0 0 14px 0" }}>Panel {editingPanel.panel_index + 1} Rule</h4>
+            <form onSubmit={(e) => void saveSinglePanelRule(e)}>
+              <div style={{ marginBottom: 12 }}>
+                <label style={{ display: "block", fontSize: 13, marginBottom: 4 }}>Tag Rule</label>
+                <input
+                  type="text"
+                  placeholder="e.g. is:portrait tag:sunset"
+                  value={singleRule}
+                  onChange={(e) => {
+                    setSingleRule(e.target.value);
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "6px 10px",
+                    background: "var(--color-bg)",
+                    border: "1px solid var(--color-border, #444)",
+                    color: "inherit",
+                    borderRadius: 4,
+                    fontSize: 13,
+                  }}
+                />
+              </div>
+
+              <div style={{ marginBottom: 14 }}>
+                <label style={{ display: "block", fontSize: 13, marginBottom: 4 }}>Pick Order</label>
+                <select
+                  value={singlePickOrder}
+                  onChange={(e) => {
+                    setSinglePickOrder(e.target.value as "random" | "name" | "date" | "duration");
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "6px 10px",
+                    background: "var(--color-bg)",
+                    border: "1px solid var(--color-border, #444)",
+                    color: "inherit",
+                    borderRadius: 4,
+                    fontSize: 13,
+                  }}
+                >
+                  <option value="random">Random (seeded)</option>
+                  <option value="name">By name</option>
+                  <option value="date">By date</option>
+                  <option value="duration">By duration</option>
+                </select>
+              </div>
+
+              <div style={{ marginBottom: 18 }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={singleLocked}
+                    onChange={(e) => {
+                      setSingleLocked(e.target.checked);
+                    }}
+                  />
+                  Lock panel (prevent replacement during auto-placement & reshuffle)
+                </label>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingPanel(null);
+                  }}
+                  style={{
+                    padding: "6px 12px",
+                    background: "transparent",
+                    border: "1px solid var(--color-border, #444)",
+                    color: "inherit",
+                    borderRadius: 4,
+                    cursor: "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  style={{
+                    padding: "6px 14px",
+                    background: "var(--color-accent, #4f8cf6)",
+                    color: "#fff",
+                    border: "none",
+                    borderRadius: 4,
+                    cursor: "pointer",
+                  }}
+                >
+                  Save
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Project Settings Modal */}
       {settingsOpen && (

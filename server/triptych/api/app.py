@@ -18,6 +18,7 @@ from triptych.api import (
     routes_drive,
     routes_duplicates,
     routes_library,
+    routes_projects,
     routes_settings,
     routes_tags,
 )
@@ -142,6 +143,7 @@ def create_app(config: Config, state: AppState | None = None) -> FastAPI:
     app.include_router(routes_drive.router)
     app.include_router(routes_duplicates.router)
     app.include_router(routes_archives.router)
+    app.include_router(routes_projects.router)
 
     if config.web_dist is not None:
         _mount_spa(app, config.web_dist)

@@ -14,12 +14,13 @@ import {
   type TagGroup,
 } from "./types";
 
-export type Place = "sources" | "folder" | "all" | "recent" | "important" | "settings" | "duplicates";
+export type Place = "sources" | "folder" | "all" | "recent" | "important" | "settings" | "duplicates" | "projects" | "project_editor";
 
 export interface Nav {
   view: Place;
   folderId: number | null;
   flat: boolean;
+  projectId?: number | null;
 }
 
 interface DropTarget {
@@ -191,6 +192,14 @@ export function Sidebar({
       >
         Duplicates
       </button>
+      <button
+        aria-current={current("projects") ?? current("project_editor")}
+        onClick={() => {
+          onNavigate({ view: "projects", folderId: null, flat: false });
+        }}
+      >
+        Projects
+      </button>
 
       {savedViews.length > 0 && (
         <>
@@ -307,6 +316,8 @@ const TITLES: Record<Place, string> = {
   important: "Important",
   settings: "Settings",
   duplicates: "Duplicates",
+  projects: "Projects",
+  project_editor: "Project Editor",
 };
 
 export function TopBar(props: TopBarProps) {
@@ -560,6 +571,7 @@ interface HotbarProps {
   canExtract?: boolean;
   onTrash: () => void;
   onProject: () => void;
+  openProjectName?: string | null | undefined;
   onUndo: () => void;
   onRedo: () => void;
 }
@@ -691,9 +703,10 @@ export function Hotbar(props: HotbarProps) {
 
       <button
         onClick={props.onProject}
-        title="Add to project (P)"
+        disabled={!props.hasSelection}
+        title={props.openProjectName ? `Add to ${props.openProjectName} (P)` : "Add to open project (P)"}
       >
-        Project<kbd>P</kbd>
+        {props.openProjectName ? `+ ${props.openProjectName}` : "Project"}<kbd>P</kbd>
       </button>
 
       <span className="spacer" />

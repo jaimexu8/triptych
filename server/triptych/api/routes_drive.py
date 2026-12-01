@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import html
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
 from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
+from triptych.api.http import NO_STORE
 from triptych.drive.cache import free_space, get_storage_stats, update_storage_config
 from triptych.drive.client import DriveError
-from triptych.session import Services
+from triptych.drive.oauth import OAuthError
+from triptych.session import LockedError, Services
 
 router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
+callback_router = APIRouter(prefix="/api")
 
 
 def _status(services: Services) -> dict[str, Any]:
@@ -24,11 +29,16 @@ def _status(services: Services) -> dict[str, Any]:
         else None
     )
     waiting, failed = services.drive_outbox.counts() if services.drive_outbox is not None else (0, 0)
+    account = (
+        state["account"]
+        if state and state["account"]
+        else (services.drive.account() if services.drive is not None else None)
+    )
     return {
         "connected": services.drive is not None,
         "waiting": waiting,
         "failed": failed,
-        "account": state["account"] if state else None,
+        "account": account,
         "root_folder_id": root["id"] if root else None,
         "indexed": state["indexed_at"] is not None if state else False,
         "synced_at": state["synced_at"] if state else None,
@@ -80,3 +90,67 @@ def put_drive_storage(body: StorageUpdateBody, services: ServicesDep, st: StateD
 @router.post("/drive/free-space")
 def post_drive_free_space(services: ServicesDep, st: StateDep) -> dict[str, int]:
     return free_space(services, on_change=st.bump)
+
+
+class OAuthStartBody(BaseModel):
+    client_json: str | None = None
+    client_id: str | None = None
+    client_secret: str | None = None
+
+
+@router.post("/drive/oauth/start")
+def drive_oauth_start(body: OAuthStartBody, request: Request, st: StateDep) -> dict[str, str]:
+    raw: str | dict[str, Any]
+    if body.client_json and body.client_json.strip():
+        raw = body.client_json.strip()
+    elif body.client_id and body.client_secret:
+        raw = {"client_id": body.client_id, "client_secret": body.client_secret}
+    else:
+        raise HTTPException(status_code=400, detail="provide OAuth client JSON or client_id and client_secret")
+    base = str(request.base_url).rstrip("/")
+    redirect_uri = f"{base}/api/drive/oauth/callback"
+    try:
+        auth_url = st.start_drive_oauth(raw, redirect_uri)
+    except OAuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"auth_url": auth_url}
+
+
+@callback_router.get("/drive/oauth/callback")
+def drive_oauth_callback(
+    st: StateDep,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+) -> Response:
+    if error:
+        safe = html.escape(error)
+        return HTMLResponse(
+            f"<!doctype html><title>Google Drive</title><p>Sign-in cancelled: {safe}</p>"
+            '<p><a href="/">Return to Triptych</a></p>',
+            status_code=400,
+            headers=NO_STORE,
+        )
+    if not code or not state:
+        return HTMLResponse(
+            "<!doctype html><title>Google Drive</title><p>Missing authorization code or state.</p>"
+            '<p><a href="/">Return to Triptych</a></p>',
+            status_code=400,
+            headers=NO_STORE,
+        )
+    try:
+        st.complete_drive_oauth(state, code)
+    except (LockedError, OAuthError, DriveError) as exc:
+        safe = html.escape(str(exc) or "Could not complete Google Drive sign-in.")
+        return HTMLResponse(
+            f'<!doctype html><title>Google Drive</title><p>{safe}</p><p><a href="/">Return to Triptych</a></p>',
+            status_code=400,
+            headers=NO_STORE,
+        )
+    return RedirectResponse("/?drive=connected", status_code=303, headers=NO_STORE)
+
+
+@router.post("/drive/disconnect")
+def drive_disconnect(services: ServicesDep, st: StateDep) -> dict[str, Any]:
+    st.disconnect_drive()
+    return _status(services)

@@ -42,6 +42,9 @@ export function GoogleDriveSection({
   const [storage, setStorage] = useState<DriveStorage | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [freeing, setFreeing] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [clientJson, setClientJson] = useState("");
   const [message, setMessage] = useState<string | null>(null);
 
   const refresh = () => {
@@ -101,12 +104,85 @@ export function GoogleDriveSection({
     }
   };
 
+  const onConnect = async () => {
+    if (!clientJson.trim()) {
+      setMessage("Paste or choose your Google OAuth Desktop client JSON first.");
+      return;
+    }
+    setConnecting(true);
+    setMessage(null);
+    try {
+      const res = await send<{ auth_url: string }>("POST", "/api/drive/oauth/start", { client_json: clientJson });
+      window.location.assign(res.auth_url);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Could not start Google Drive sign-in.");
+      setConnecting(false);
+    }
+  };
+
+  const onPickClientFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    file
+      .text()
+      .then((text) => {
+        setClientJson(text);
+        setMessage(null);
+      })
+      .catch(() => {
+        setMessage("Could not read the selected file.");
+      });
+  };
+
+  const onDisconnect = async () => {
+    setDisconnecting(true);
+    setMessage(null);
+    try {
+      const res = await send<DriveStatus>("POST", "/api/drive/disconnect");
+      setStatus(res);
+      setStorage(null);
+      setMessage("Signed out of Google Drive.");
+    } catch {
+      setMessage("Could not sign out of Google Drive.");
+    } finally {
+      setDisconnecting(false);
+    }
+  };
+
   return (
     <section aria-labelledby="drive">
       <h2 id="drive">Google Drive</h2>
 
       {!status?.connected ? (
-        <p className="muted">Google Drive is not connected.</p>
+        <div>
+          <p className="muted">
+            Google Drive is not connected. Load a Desktop OAuth client JSON from Google Cloud Console to sign in.
+          </p>
+          <div className="setting-row">
+            <label className="label" htmlFor="drive-oauth-file">
+              OAuth client JSON file
+              <small>Downloaded from Google Cloud Console (Desktop app client ID).</small>
+            </label>
+            <input id="drive-oauth-file" type="file" accept=".json,application/json" onChange={onPickClientFile} />
+          </div>
+          <div style={{ marginTop: 8 }}>
+            <textarea
+              aria-label="OAuth client JSON"
+              rows={4}
+              style={{ width: "100%", fontFamily: "monospace", fontSize: 12 }}
+              placeholder='{"installed":{"client_id":"...","client_secret":"..."}}'
+              value={clientJson}
+              onChange={(e) => {
+                setClientJson(e.target.value);
+              }}
+            />
+          </div>
+          <div style={{ marginTop: 8 }}>
+            <button onClick={() => void onConnect()} disabled={connecting || !clientJson.trim()}>
+              {connecting ? "Redirecting to Google…" : "Connect Google Drive"}
+            </button>
+          </div>
+        </div>
       ) : (
         <>
           <div className="setting-row">
@@ -120,9 +196,14 @@ export function GoogleDriveSection({
                 {status.last_error ? ` · Error: ${status.last_error}` : ""}
               </small>
             </span>
-            <button onClick={() => void onSync()} disabled={syncing}>
-              {syncing ? "Syncing…" : "Sync now"}
-            </button>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button onClick={() => void onSync()} disabled={syncing}>
+                {syncing ? "Syncing…" : "Sync now"}
+              </button>
+              <button className="danger" onClick={() => void onDisconnect()} disabled={disconnecting}>
+                {disconnecting ? "Signing out…" : "Sign out"}
+              </button>
+            </div>
           </div>
 
           {storage && (

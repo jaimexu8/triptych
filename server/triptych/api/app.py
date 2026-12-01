@@ -74,7 +74,7 @@ def create_app(config: Config, state: AppState | None = None) -> FastAPI:
     @app.middleware("http")
     async def guard(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         path = request.url.path
-        if path == "/api/enter":
+        if path in ("/api/enter", "/api/drive/oauth/callback"):
             return await call_next(request)
         if not _authorized(request, config.token):
             return Response(status_code=403, headers=NO_STORE)
@@ -146,6 +146,7 @@ def create_app(config: Config, state: AppState | None = None) -> FastAPI:
     app.include_router(routes_tags.router)
     app.include_router(routes_actions.router)
     app.include_router(routes_drive.router)
+    app.include_router(routes_drive.callback_router)
     app.include_router(routes_duplicates.router)
     app.include_router(routes_archives.router)
     app.include_router(routes_projects.router)

@@ -1416,7 +1416,6 @@ export function Home({ onLock }: { onLock: () => void }) {
         status={status}
         drive={drive}
         onShowErrors={() => {
-          setSettingsAnchor("errors");
           navigate({ view: "settings", folderId: null, flat: false });
           setSettingsAnchor("errors");
         }}

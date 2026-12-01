@@ -8,9 +8,9 @@ test("My Drive browses without downloading and shows Drive thumbnails", async ({
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
   const eiffel = page.getByRole("gridcell", { name: /eiffel\.png/ });
   await expect(eiffel.getByLabel("Cloud only")).toBeVisible();
-  await expect(eiffel.locator("img")).toBeVisible();
-  const loaded = await eiffel.locator("img").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0);
-  expect(loaded).toBe(true);
+  const thumb = eiffel.locator("img");
+  await expect(thumb).toBeVisible();
+  await expect.poll(() => thumb.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
 });
 
 test("a Drive image opens full size in the viewer", async ({ page, enter }) => {
@@ -50,18 +50,29 @@ test("renaming and moving a Drive file updates at once and syncs in the backgrou
 
 test("tagging and starring Drive items syncs and updates the view", async ({ page, enter }) => {
   await enter();
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "My Drive" }).click();
+  const sidebar = page.getByRole("navigation", { name: "Library" });
+  await sidebar.getByRole("button", { name: "Settings" }).click();
+  await page.getByLabel("New tag name").fill("Postcard");
+  await page.getByRole("button", { name: "Add tag" }).click();
+  await page.getByRole("region", { name: "Tags" }).getByRole("button", { name: /^Postcard/ }).click();
+  await page.getByLabel("Favorite slot").selectOption("2");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toHaveText("Saved tag Postcard");
+
+  await sidebar.getByRole("button", { name: "My Drive" }).click();
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
-  const eiffel = page.getByRole("gridcell", { name: /eiffel\.png/ });
-  await eiffel.click();
+  await page.getByRole("gridcell", { name: /eiffel\.png/ }).click();
   await page.keyboard.press("i");
   const starButton = page.getByRole("button", { name: "★I" });
   await expect(starButton).toHaveAttribute("aria-pressed", "true");
-  await page.keyboard.press("1");
+  const chip = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /Postcard/ });
+  await page.keyboard.press("2");
+  await expect(page.locator(".toast").filter({ hasText: "Tagged Postcard" })).toBeVisible();
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText(/waiting/)).toHaveCount(0, { timeout: 10_000 });
 
-  // Untag and unstar to restore state for other tests
-  await page.keyboard.press("1");
+  await page.keyboard.press("2");
+  await expect(chip).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByText(/waiting/)).toHaveCount(0, { timeout: 10_000 });
   await page.keyboard.press("i");
   await expect(starButton).toHaveAttribute("aria-pressed", "false");

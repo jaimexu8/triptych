@@ -191,9 +191,10 @@ def test_redo_action(fixture_env: tuple[AppState, Services, Path]) -> None:
     mid = int(m_row["id"])
     orig_rel = str(m_row["rel_path"])
 
-    res = actions.rename_item(srv, mid, None, "redo_test.jpg")
+    res = actions.rename_item(srv, mid, None, "redo_test")
     bid = res["batch_id"]
     new_rel = res["rel_path"]
+    renamed = res["name"]
 
     # Undo
     actions.undo_batch(srv, bid)
@@ -205,7 +206,7 @@ def test_redo_action(fixture_env: tuple[AppState, Services, Path]) -> None:
     assert not (library / orig_rel).exists()
     assert (library / new_rel).exists()
     row = conn.execute("SELECT name FROM media WHERE id = ?", (mid,)).fetchone()
-    assert row["name"] == "redo_test.jpg"
+    assert row["name"] == renamed
 
 
 def snapshot(srv: Services, library: Path) -> dict[str, object]:

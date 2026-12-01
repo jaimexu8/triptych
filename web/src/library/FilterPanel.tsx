@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { send } from "../api";
+import { appendClause, hasClause, toggleClause } from "./filterQuery";
 import type { Tag, TagGroup } from "./types";
 
 interface Props {
@@ -50,38 +51,24 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
     onSearch(val.trim());
   };
 
-  const appendClause = (clause: string) => {
-    const current = draft.trim();
-    const next = current ? `${current} ${clause}` : clause;
-    commitDraft(next);
+  const addClause = (clause: string) => {
+    commitDraft(appendClause(draft, clause));
   };
 
-  const removeClause = (clause: string) => {
-    const next = draft
-      .replace(new RegExp(`\\b${clause}\\b`, "g"), "")
-      .replace(/\s+/g, " ")
-      .trim();
-    commitDraft(next);
-  };
-
-  const toggleClause = (clause: string) => {
-    if (draft.includes(clause)) {
-      removeClause(clause);
-    } else {
-      appendClause(clause);
-    }
+  const toggle = (clause: string) => {
+    commitDraft(toggleClause(draft, clause));
   };
 
   const addTagRule = () => {
     if (ruleKind === "has_tag" && selectedTagId !== "") {
       const t = tags.find((it) => it.id === selectedTagId);
-      if (t) appendClause(`tag:"${t.name}"`);
+      if (t) addClause(`tag:"${t.name}"`);
     } else if (ruleKind === "not_tag" && selectedTagId !== "") {
       const t = tags.find((it) => it.id === selectedTagId);
-      if (t) appendClause(`-tag:"${t.name}"`);
+      if (t) addClause(`-tag:"${t.name}"`);
     } else if (ruleKind === "has_group" && selectedGroupId !== "") {
       const g = tagGroups.find((it) => it.id === selectedGroupId);
-      if (g) appendClause(`group:"${g.name}"`);
+      if (g) addClause(`group:"${g.name}"`);
     }
   };
 
@@ -112,7 +99,7 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
         ref={inputRef}
         type="text"
         className="search-input"
-        placeholder="Search or filter (e.g. tag:portrait size:>10MB)…"
+        placeholder="Search or filter (e.g. tag:portrait size>10MB)…"
         value={draft}
         onChange={(e) => {
           setDraft(e.target.value);
@@ -158,48 +145,48 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
               <button
                 type="button"
                 className="tag-badge"
-                aria-pressed={draft.includes("is:important")}
-                onClick={() => { toggleClause("is:important"); }}
+                aria-pressed={hasClause(draft, "is:important")}
+                onClick={() => { toggle("is:important"); }}
               >
                 ★ Important
               </button>
               <button
                 type="button"
                 className="tag-badge"
-                aria-pressed={draft.includes("is:untagged")}
-                onClick={() => { toggleClause("is:untagged"); }}
+                aria-pressed={hasClause(draft, "is:untagged")}
+                onClick={() => { toggle("is:untagged"); }}
               >
                 Untagged
               </button>
               <button
                 type="button"
                 className="tag-badge"
-                aria-pressed={draft.includes("type:image")}
-                onClick={() => { toggleClause("type:image"); }}
+                aria-pressed={hasClause(draft, "type:image")}
+                onClick={() => { toggle("type:image"); }}
               >
                 Images
               </button>
               <button
                 type="button"
                 className="tag-badge"
-                aria-pressed={draft.includes("type:video")}
-                onClick={() => { toggleClause("type:video"); }}
+                aria-pressed={hasClause(draft, "type:video")}
+                onClick={() => { toggle("type:video"); }}
               >
                 Videos
               </button>
               <button
                 type="button"
                 className="tag-badge"
-                aria-pressed={draft.includes("aspect:portrait")}
-                onClick={() => { toggleClause("aspect:portrait"); }}
+                aria-pressed={hasClause(draft, "is:portrait")}
+                onClick={() => { toggle("is:portrait"); }}
               >
                 Portrait
               </button>
               <button
                 type="button"
                 className="tag-badge"
-                aria-pressed={draft.includes("aspect:landscape")}
-                onClick={() => { toggleClause("aspect:landscape"); }}
+                aria-pressed={hasClause(draft, "is:landscape")}
+                onClick={() => { toggle("is:landscape"); }}
               >
                 Landscape
               </button>

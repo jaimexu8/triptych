@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -85,6 +85,11 @@ def create_app(config: Config, state: AppState | None = None) -> FastAPI:
         if not path.startswith("/api/"):
             response.headers["Content-Security-Policy"] = CSP
         return response
+
+    @app.exception_handler(FileNotFoundError)
+    async def not_found(_: Request, exc: FileNotFoundError) -> Response:
+        detail = str(exc) if exc.errno is None else "not found"
+        return JSONResponse({"detail": detail}, status_code=404, headers=NO_STORE)
 
     @app.get("/api/enter")
     def enter(t: str = "") -> Response:

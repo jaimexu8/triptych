@@ -20,7 +20,7 @@ function media(item: Item): MediaItem | null {
   return item.kind === "media" ? item : null;
 }
 
-export const COLUMNS: Column[] = [
+const COLUMNS: Column[] = [
   {
     id: "name",
     label: "Name",

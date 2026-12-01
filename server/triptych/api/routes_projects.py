@@ -1,129 +1,188 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal, Self
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
-from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
+from triptych.api.deps import RequireUnlocked, ServicesDep
 from triptych.jobs import Priority
-from triptych.library import exporter, projects
+from triptych.library import auto_place, exporter, projects
+from triptych.library.projects import Fit, LayoutPreset, PickOrder, Rect
 
 router = APIRouter(prefix="/api/projects", dependencies=[RequireUnlocked])
 
+_EDGE_TOLERANCE = 1e-6
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Color = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
+CanvasSide = Annotated[int, Field(ge=16, le=8192)]
+Spacing = Annotated[int, Field(ge=0, le=1000)]
+Seconds = Annotated[float, Field(gt=0, le=3600)]
+Crossfade = Annotated[float, Field(ge=0, le=1)]
+Unit = Annotated[float, Field(ge=0, le=1)]
+RuleText = Annotated[str, StringConstraints(max_length=2000)]
+Id = Annotated[int, Field(ge=1)]
+MediaIds = Annotated[list[Id], Field(max_length=10_000)]
+
+
+class RectBody(BaseModel):
+    x: Unit
+    y: Unit
+    w: Annotated[float, Field(gt=0, le=1)]
+    h: Annotated[float, Field(gt=0, le=1)]
+
+    @model_validator(mode="after")
+    def _inside_canvas(self) -> Self:
+        if self.x + self.w > 1 + _EDGE_TOLERANCE or self.y + self.h > 1 + _EDGE_TOLERANCE:
+            raise ValueError("panel extends past the canvas")
+        return self
+
+    def rect(self) -> Rect:
+        return {"x": self.x, "y": self.y, "w": self.w, "h": self.h}
+
+
+CustomLayout = Annotated[list[RectBody], Field(min_length=1, max_length=16)]
+
+
+def _rects(layout: list[RectBody] | None) -> list[Rect] | None:
+    return [r.rect() for r in layout] if layout is not None else None
+
+
+class LayoutBody(BaseModel):
+    layout_preset: LayoutPreset | None = None
+    custom_layout: CustomLayout | None = None
+
+    @model_validator(mode="after")
+    def _custom_needs_rects(self) -> Self:
+        if self.layout_preset == "custom" and self.custom_layout is None:
+            raise ValueError("custom layout_preset requires custom_layout")
+        return self
+
 
 class CreateProjectBody(BaseModel):
-    name: str = Field(..., min_length=1)
-    width: int = 1920
-    height: int = 1080
-    bg_color: str = "#000000"
-    gap: int = 8
-    margin: int = 16
-    default_fit: str = "cover"
-    default_image_duration: float = 5.0
-    crossfade: float = 0.0
+    name: Name
+    width: CanvasSide = 1920
+    height: CanvasSide = 1080
+    bg_color: Color = "#000000"
+    gap: Spacing = 8
+    margin: Spacing = 16
+    default_fit: Fit = "cover"
+    default_image_duration: Seconds = 5.0
+    crossfade: Crossfade = 0.0
 
 
 class UpdateProjectBody(BaseModel):
-    name: str | None = None
-    width: int | None = None
-    height: int | None = None
-    bg_color: str | None = None
-    gap: int | None = None
-    margin: int | None = None
-    default_fit: str | None = None
-    default_image_duration: float | None = None
-    crossfade: float | None = None
+    name: Name | None = None
+    width: CanvasSide | None = None
+    height: CanvasSide | None = None
+    bg_color: Color | None = None
+    gap: Spacing | None = None
+    margin: Spacing | None = None
+    default_fit: Fit | None = None
+    default_image_duration: Seconds | None = None
+    crossfade: Crossfade | None = None
 
 
 class DuplicateProjectBody(BaseModel):
-    name: str | None = None
+    name: Name | None = None
 
 
-class AddSlideBody(BaseModel):
-    layout_preset: str = "row-3"
-    custom_layout: list[dict[str, float]] | None = None
-    position: int | None = None
+class AddSlideBody(LayoutBody):
+    layout_preset: LayoutPreset | None = "row-3"
+    position: Annotated[int, Field(ge=0)] | None = None
 
 
-class ChangeSlideLayoutBody(BaseModel):
-    layout_preset: str | None = None
-    custom_layout: list[dict[str, float]] | None = None
-    duration_override: float | None = None
+class ChangeSlideBody(LayoutBody):
+    duration_override: Seconds | None = None
 
 
 class ReorderSlidesBody(BaseModel):
-    slide_ids: list[int]
+    slide_ids: Annotated[list[Id], Field(min_length=1)]
 
 
 class UpdatePanelBody(BaseModel):
-    media_id: int | None = None
+    media_id: Id | None = None
     clear_media: bool = False
-    fit: str | None = None
-    focal_x: float | None = None
-    focal_y: float | None = None
-    in_point: float | None = None
-    out_point: float | None = None
+    fit: Fit | None = None
+    focal_x: Unit | None = None
+    focal_y: Unit | None = None
+    in_point: Annotated[float, Field(ge=0)] | None = None
+    out_point: Annotated[float, Field(ge=0)] | None = None
     loop: bool | None = None
     unmuted: bool | None = None
     locked: bool | None = None
-    rule: str | None = None
-    pick_order: str | None = None
+    rule: RuleText | None = None
+    pick_order: PickOrder | None = None
     manual_pick: bool | None = None
 
 
+class PanelRuleBody(BaseModel):
+    rule: RuleText | None = None
+    pick_order: PickOrder = "random"
+
+
+PanelRules = dict[Annotated[int, Field(ge=0)], PanelRuleBody]
+
+
+def _panel_rules(rules: PanelRules | None) -> dict[int, auto_place.PanelRule] | None:
+    if rules is None:
+        return None
+    return {idx: auto_place.PanelRule(r.rule, r.pick_order) for idx, r in rules.items()}
+
+
 class AutoPlacePreviewBody(BaseModel):
-    slide_id: int
-    panel_rules: dict[int, dict[str, Any]] | None = None
-    library_filter: str | None = None
+    slide_id: Id
+    panel_rules: PanelRules | None = None
+    library_filter: RuleText | None = None
     shared_pools: bool = True
     no_repeats: bool = True
 
 
 class AutoPlaceBody(BaseModel):
-    slide_id: int
-    scope: str = "current"  # "current" | "append_n" | "append_until_exhausted"
-    count: int = 1
+    slide_id: Id
+    scope: Literal["current", "append_n", "append_until_exhausted"] = "current"
+    count: Annotated[int, Field(ge=1, le=auto_place.MAX_APPEND_SLIDES)] = 1
     no_repeats: bool = True
     shared_pools: bool = True
     keep_manual_picks: bool = True
-    library_filter: str | None = None
-    seed: int | None = None
-    panel_rules: dict[int, dict[str, Any]] | None = None
+    library_filter: RuleText | None = None
+    seed: Annotated[int, Field(ge=0, lt=auto_place.SEED_LIMIT)] | None = None
+    panel_rules: PanelRules | None = None
 
 
 class ReshuffleBody(BaseModel):
-    slide_id: int | None = None
+    slide_id: Id | None = None
     keep_manual_picks: bool = True
-    library_filter: str | None = None
+    library_filter: RuleText | None = None
 
 
 class SwapPanelBody(BaseModel):
-    library_filter: str | None = None
+    library_filter: RuleText | None = None
 
 
 class AutoFillPanelBody(BaseModel):
-    rule: str | None = None
-    library_filter: str | None = None
+    rule: RuleText | None = None
+    library_filter: RuleText | None = None
 
 
 class AutoFillEmptyBody(BaseModel):
-    library_filter: str | None = None
+    library_filter: RuleText | None = None
 
 
 class FillSlideBody(BaseModel):
-    media_ids: list[int]
+    media_ids: MediaIds
 
 
 class AddMediaBody(BaseModel):
-    media_ids: list[int]
+    media_ids: MediaIds
 
 
 class SaveCustomLayoutBody(BaseModel):
-    name: str = Field(..., min_length=1)
-    panels: list[dict[str, float]]
+    name: Name
+    panels: CustomLayout
 
 
 class StartExportBody(BaseModel):
@@ -133,385 +192,204 @@ class StartExportBody(BaseModel):
 
 @router.get("")
 def list_projects_endpoint(services: ServicesDep) -> list[dict[str, Any]]:
-    conn = services.catalog.conn()
-    return projects.list_projects(conn)
+    return projects.list_projects(services.catalog.conn())
 
 
 @router.post("")
-def create_project_endpoint(body: CreateProjectBody, services: ServicesDep, st: StateDep) -> dict[str, Any]:
+def create_project_endpoint(body: CreateProjectBody, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        proj = projects.create_project(
-            conn,
-            name=body.name,
-            width=body.width,
-            height=body.height,
-            bg_color=body.bg_color,
-            gap=body.gap,
-            margin=body.margin,
-            default_fit=body.default_fit,
-            default_image_duration=body.default_image_duration,
-            crossfade=body.crossfade,
-        )
-        st.bump()
-        return proj
+        return projects.create_project(services.catalog.conn(), **body.model_dump())
 
 
 @router.get("/layouts/custom")
 def list_custom_layouts_endpoint(services: ServicesDep) -> list[dict[str, Any]]:
-    conn = services.catalog.conn()
-    return projects.list_custom_layouts(conn)
+    return projects.list_custom_layouts(services.catalog.conn())
 
 
 @router.post("/layouts/custom")
 def save_custom_layout_endpoint(body: SaveCustomLayoutBody, services: ServicesDep) -> dict[str, Any]:
-    conn = services.catalog.conn()
-    return projects.save_custom_layout(conn, body.name, body.panels)
+    with services.edits:
+        return projects.save_custom_layout(services.catalog.conn(), body.name, [r.rect() for r in body.panels])
 
 
 @router.get("/{project_id}")
 def get_project_endpoint(project_id: int, services: ServicesDep) -> dict[str, Any]:
-    conn = services.catalog.conn()
-    try:
-        return projects.get_project(conn, project_id)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="Project not found") from exc
+    return projects.get_project(services.catalog.conn(), project_id)
 
 
 @router.patch("/{project_id}")
-def update_project_endpoint(
-    project_id: int,
-    body: UpdateProjectBody,
-    services: ServicesDep,
-    st: StateDep,
-) -> dict[str, Any]:
+def update_project_endpoint(project_id: int, body: UpdateProjectBody, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        updates = body.model_dump(exclude_unset=True)
-        try:
-            proj = projects.update_project_settings(conn, project_id, updates)
-            st.bump()
-            return proj
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="Project not found") from exc
+        return projects.update_project_settings(
+            services.catalog.conn(), project_id, body.model_dump(exclude_unset=True, exclude_none=True)
+        )
 
 
 @router.post("/{project_id}/duplicate")
-def duplicate_project_endpoint(
-    project_id: int,
-    body: DuplicateProjectBody,
-    services: ServicesDep,
-    st: StateDep,
-) -> dict[str, Any]:
+def duplicate_project_endpoint(project_id: int, body: DuplicateProjectBody, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        try:
-            proj = projects.duplicate_project(conn, project_id, body.name)
-            st.bump()
-            return proj
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="Project not found") from exc
+        return projects.duplicate_project(services.catalog.conn(), project_id, body.name)
 
 
 @router.delete("/{project_id}")
-def delete_project_endpoint(project_id: int, services: ServicesDep, st: StateDep) -> dict[str, Any]:
+def delete_project_endpoint(project_id: int, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        projects.delete_project(conn, project_id)
-        st.bump()
-        return {"deleted": True, "id": project_id}
+        batch_id = projects.delete_project(services.catalog.conn(), project_id)
+    return {"deleted": True, "id": project_id, "batch_id": batch_id}
 
 
 @router.post("/{project_id}/slides")
-def add_slide_endpoint(
-    project_id: int,
-    body: AddSlideBody,
-    services: ServicesDep,
-    st: StateDep,
-) -> dict[str, Any]:
+def add_slide_endpoint(project_id: int, body: AddSlideBody, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        try:
-            proj = projects.add_slide(
-                conn,
-                project_id,
-                layout_preset=body.layout_preset,
-                custom_layout=body.custom_layout,
-                position=body.position,
-            )
-            st.bump()
-            return proj
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="Project not found") from exc
+        return projects.add_slide(
+            services.catalog.conn(),
+            project_id,
+            layout_preset=body.layout_preset or "row-3",
+            custom_layout=_rects(body.custom_layout),
+            position=body.position,
+        )
 
 
 @router.post("/{project_id}/slides/{slide_id}/duplicate")
-def duplicate_slide_endpoint(
-    project_id: int,
-    slide_id: int,
-    services: ServicesDep,
-    st: StateDep,
-) -> dict[str, Any]:
+def duplicate_slide_endpoint(project_id: int, slide_id: int, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        try:
-            proj = projects.duplicate_slide(conn, project_id, slide_id)
-            st.bump()
-            return proj
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return projects.duplicate_slide(services.catalog.conn(), project_id, slide_id)
 
 
 @router.delete("/{project_id}/slides/{slide_id}")
-def delete_slide_endpoint(
-    project_id: int,
-    slide_id: int,
-    services: ServicesDep,
-    st: StateDep,
-) -> dict[str, Any]:
+def delete_slide_endpoint(project_id: int, slide_id: int, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        try:
-            proj = projects.delete_slide(conn, project_id, slide_id)
-            st.bump()
-            return proj
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return projects.delete_slide(services.catalog.conn(), project_id, slide_id)
 
 
 @router.post("/{project_id}/slides/reorder")
-def reorder_slides_endpoint(
-    project_id: int,
-    body: ReorderSlidesBody,
-    services: ServicesDep,
-    st: StateDep,
-) -> dict[str, Any]:
+def reorder_slides_endpoint(project_id: int, body: ReorderSlidesBody, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        proj = projects.reorder_slides(conn, project_id, body.slide_ids)
-        st.bump()
-        return proj
+        try:
+            return projects.reorder_slides(services.catalog.conn(), project_id, body.slide_ids)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.patch("/{project_id}/slides/{slide_id}")
-def change_slide_layout_endpoint(
-    project_id: int,
-    slide_id: int,
-    body: ChangeSlideLayoutBody,
-    services: ServicesDep,
-    st: StateDep,
+def change_slide_endpoint(
+    project_id: int, slide_id: int, body: ChangeSlideBody, services: ServicesDep
 ) -> dict[str, Any]:
+    conn = services.catalog.conn()
     with services.edits:
-        conn = services.catalog.conn()
         if body.layout_preset is not None:
-            projects.change_slide_layout(
-                conn,
-                project_id,
-                slide_id,
-                body.layout_preset,
-                body.custom_layout,
-            )
+            projects.change_slide_layout(conn, project_id, slide_id, body.layout_preset, _rects(body.custom_layout))
         if "duration_override" in body.model_fields_set:
             projects.update_slide_duration(conn, project_id, slide_id, body.duration_override)
-        proj = projects.get_project(conn, project_id)
-        st.bump()
-        return proj
+        return projects.get_project(conn, project_id)
 
 
 @router.patch("/{project_id}/panels/{panel_id}")
 def update_panel_endpoint(
-    project_id: int,
-    panel_id: int,
-    body: UpdatePanelBody,
-    services: ServicesDep,
-    st: StateDep,
+    project_id: int, panel_id: int, body: UpdatePanelBody, services: ServicesDep
 ) -> dict[str, Any]:
+    updates = body.model_dump(exclude_unset=True)
+    if updates.pop("clear_media", False):
+        updates["media_id"] = None
     with services.edits:
-        conn = services.catalog.conn()
-        updates = body.model_dump(exclude_unset=True)
-        if updates.pop("clear_media", False):
-            updates["media_id"] = None
-        proj = projects.update_panel(conn, project_id, panel_id, updates)
-        st.bump()
-        return proj
+        return projects.update_panel(services.catalog.conn(), project_id, panel_id, updates)
 
 
 @router.post("/{project_id}/slides/{slide_id}/fill")
-def fill_slide_endpoint(
-    project_id: int,
-    slide_id: int,
-    body: FillSlideBody,
-    services: ServicesDep,
-    st: StateDep,
-) -> dict[str, Any]:
+def fill_slide_endpoint(project_id: int, slide_id: int, body: FillSlideBody, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        proj = projects.fill_slide(conn, project_id, slide_id, body.media_ids)
-        st.bump()
-        return proj
+        return projects.fill_slide(services.catalog.conn(), project_id, slide_id, body.media_ids)
 
 
 @router.post("/{project_id}/add-media")
-def add_media_to_project_endpoint(
-    project_id: int,
-    body: AddMediaBody,
-    services: ServicesDep,
-    st: StateDep,
-) -> dict[str, Any]:
+def add_media_to_project_endpoint(project_id: int, body: AddMediaBody, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        proj = projects.add_to_open_project(conn, project_id, body.media_ids)
-        st.bump()
-        return proj
+        return projects.add_to_open_project(services.catalog.conn(), project_id, body.media_ids)
 
 
 @router.delete("/{project_id}/tray/{tray_id}")
-def remove_from_tray_endpoint(
-    project_id: int,
-    tray_id: int,
-    services: ServicesDep,
-    st: StateDep,
-) -> dict[str, Any]:
+def remove_from_tray_endpoint(project_id: int, tray_id: int, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        proj = projects.remove_from_tray(conn, project_id, tray_id)
-        st.bump()
-        return proj
+        return projects.remove_from_tray(services.catalog.conn(), project_id, tray_id)
 
 
 @router.post("/{project_id}/auto-place/preview")
-def auto_place_preview_endpoint(
-    project_id: int,
-    body: AutoPlacePreviewBody,
-    services: ServicesDep,
-) -> dict[str, Any]:
-    conn = services.catalog.conn()
-    try:
-        return projects.preview_auto_place(
-            conn,
-            project_id,
-            body.slide_id,
-            panel_rules=body.panel_rules,
-            library_filter=body.library_filter,
-            shared_pools=body.shared_pools,
-            no_repeats=body.no_repeats,
-        )
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+def auto_place_preview_endpoint(project_id: int, body: AutoPlacePreviewBody, services: ServicesDep) -> dict[str, Any]:
+    return auto_place.preview_auto_place(
+        services.catalog.conn(),
+        project_id,
+        body.slide_id,
+        panel_rules=_panel_rules(body.panel_rules),
+        library_filter=body.library_filter,
+        shared_pools=body.shared_pools,
+        no_repeats=body.no_repeats,
+    )
 
 
 @router.post("/{project_id}/auto-place")
-def auto_place_endpoint(
-    project_id: int,
-    body: AutoPlaceBody,
-    services: ServicesDep,
-    st: StateDep,
-) -> dict[str, Any]:
+def auto_place_endpoint(project_id: int, body: AutoPlaceBody, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        try:
-            proj, warnings, added = projects.auto_place(
-                conn,
-                project_id,
-                body.slide_id,
-                scope=body.scope,
-                count=body.count,
-                no_repeats=body.no_repeats,
-                shared_pools=body.shared_pools,
-                keep_manual_picks=body.keep_manual_picks,
-                library_filter=body.library_filter,
-                seed=body.seed,
-                panel_rules=body.panel_rules,
-            )
-            st.bump()
-            return {"project": proj, "warnings": warnings, "slides_added": added}
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        result = auto_place.auto_place(
+            services.catalog.conn(),
+            project_id,
+            body.slide_id,
+            scope=body.scope,
+            count=body.count,
+            no_repeats=body.no_repeats,
+            shared_pools=body.shared_pools,
+            keep_manual_picks=body.keep_manual_picks,
+            library_filter=body.library_filter,
+            seed=body.seed,
+            panel_rules=_panel_rules(body.panel_rules),
+        )
+    return {
+        "project": result.project,
+        "warnings": result.warnings,
+        "slides_added": result.slides_added,
+        "seed": result.seed,
+    }
 
 
 @router.post("/{project_id}/panels/{panel_id}/swap")
-def swap_panel_endpoint(
-    project_id: int,
-    panel_id: int,
-    body: SwapPanelBody,
-    services: ServicesDep,
-    st: StateDep,
-) -> dict[str, Any]:
+def swap_panel_endpoint(project_id: int, panel_id: int, body: SwapPanelBody, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        try:
-            proj, next_mid = projects.swap_panel_media(
-                conn,
-                project_id,
-                panel_id,
-                library_filter=body.library_filter,
-            )
-            st.bump()
-            return {"project": proj, "swapped_media_id": next_mid}
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        proj, next_mid = auto_place.swap_panel_media(
+            services.catalog.conn(), project_id, panel_id, library_filter=body.library_filter
+        )
+    return {"project": proj, "swapped_media_id": next_mid}
 
 
 @router.post("/{project_id}/reshuffle")
-def reshuffle_endpoint(
-    project_id: int,
-    body: ReshuffleBody,
-    services: ServicesDep,
-    st: StateDep,
-) -> dict[str, Any]:
+def reshuffle_endpoint(project_id: int, body: ReshuffleBody, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        proj = projects.reshuffle_project(
-            conn,
+        proj, warnings = auto_place.reshuffle(
+            services.catalog.conn(),
             project_id,
             slide_id=body.slide_id,
             keep_manual_picks=body.keep_manual_picks,
             library_filter=body.library_filter,
         )
-        st.bump()
-        return {"project": proj}
+    return {"project": proj, "warnings": warnings}
 
 
 @router.post("/{project_id}/panels/{panel_id}/auto-fill")
 def auto_fill_panel_endpoint(
-    project_id: int,
-    panel_id: int,
-    body: AutoFillPanelBody,
-    services: ServicesDep,
-    st: StateDep,
+    project_id: int, panel_id: int, body: AutoFillPanelBody, services: ServicesDep
 ) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        try:
-            proj = projects.auto_fill_panel(
-                conn,
-                project_id,
-                panel_id,
-                rule=body.rule,
-                library_filter=body.library_filter,
-            )
-            st.bump()
-            return {"project": proj}
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        proj = auto_place.auto_fill_panel(
+            services.catalog.conn(), project_id, panel_id, rule=body.rule, library_filter=body.library_filter
+        )
+    return {"project": proj}
 
 
 @router.post("/{project_id}/auto-fill-empty")
-def auto_fill_empty_endpoint(
-    project_id: int,
-    body: AutoFillEmptyBody,
-    services: ServicesDep,
-    st: StateDep,
-) -> dict[str, Any]:
+def auto_fill_empty_endpoint(project_id: int, body: AutoFillEmptyBody, services: ServicesDep) -> dict[str, Any]:
     with services.edits:
-        conn = services.catalog.conn()
-        proj, filled = projects.auto_fill_empty_panels(
-            conn,
-            project_id,
-            library_filter=body.library_filter,
+        proj, filled = auto_place.auto_fill_empty_panels(
+            services.catalog.conn(), project_id, library_filter=body.library_filter
         )
-        st.bump()
-        return {"project": proj, "filled_count": filled}
+    return {"project": proj, "filled_count": filled}
 
 
 @router.get("/{project_id}/export/formats")

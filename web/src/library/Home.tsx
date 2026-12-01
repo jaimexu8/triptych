@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getJson, send } from "../api";
 import { SettingsPage } from "../settings/SettingsPage";
-import { Hotbar, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
+import { Hotbar, isLibraryView, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
 import { DRAG_TYPE } from "./drag";
 import { DuplicatesPage } from "./DuplicatesPage";
 import { ProjectEditor } from "./ProjectEditor";
@@ -101,6 +101,25 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
+export function resolveNextImportant(
+  targets: Targets,
+  explicitTargets: boolean,
+  nextImportant: boolean | undefined,
+  focusItem: Pick<Item, "important"> | undefined,
+  lookupItem: (key: string) => Pick<Item, "important"> | undefined,
+): boolean {
+  if (nextImportant !== undefined) return nextImportant;
+  if (!explicitTargets) return !(focusItem?.important ?? false);
+  const firstKey =
+    targets.media_ids[0] !== undefined
+      ? `m:${String(targets.media_ids[0])}`
+      : targets.folder_ids[0] !== undefined
+        ? `f:${String(targets.folder_ids[0])}`
+        : null;
+  const current = firstKey ? lookupItem(firstKey) : undefined;
+  return !(current?.important ?? false);
+}
+
 const ARROWS: Record<string, Direction> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
 
 export function Home({ onLock }: { onLock: () => void }) {
@@ -186,12 +205,8 @@ export function Home({ onLock }: { onLock: () => void }) {
     void send<Settings>("PUT", "/api/settings", changes).catch(() => undefined);
   }, []);
 
-  const browseView: View =
-    nav.view === "settings" || nav.view === "duplicates" || nav.view === "projects" || nav.view === "project_editor"
-      ? "sources"
-      : nav.view === "important"
-        ? "all"
-        : nav.view;
+  const inLibrary = isLibraryView(nav.view);
+  const browseView: View = isLibraryView(nav.view) ? (nav.view === "important" ? "all" : nav.view) : "sources";
   const effectiveSearch = useMemo(() => {
     if (nav.view === "important") {
       return search.trim() ? `${search.trim()} is:important` : "is:important";
@@ -376,6 +391,8 @@ export function Home({ onLock }: { onLock: () => void }) {
       setFocusOpen(keepFocusOpen);
       setPendingKey(focusKey);
       setMenu(null);
+      setTagPickerOpen(false);
+      setCheatOpen(false);
       if (next.view !== "settings") setSettingsAnchor(null);
     },
     [nav],
@@ -390,6 +407,9 @@ export function Home({ onLock }: { onLock: () => void }) {
     setSelection(EMPTY);
     setFocusIndex(null);
     setFocusOpen(false);
+    setMenu(null);
+    setTagPickerOpen(false);
+    setCheatOpen(false);
   }, [back, nav]);
 
   const goForward = useCallback(() => {
@@ -401,6 +421,9 @@ export function Home({ onLock }: { onLock: () => void }) {
     setSelection(EMPTY);
     setFocusIndex(null);
     setFocusOpen(false);
+    setMenu(null);
+    setTagPickerOpen(false);
+    setCheatOpen(false);
   }, [forward, nav]);
 
   const openIndex = useCallback(
@@ -572,11 +595,13 @@ export function Home({ onLock }: { onLock: () => void }) {
   );
 
   const toggleImportant = useCallback(
-    async (targets?: Targets) => {
+    async (targets?: Targets, nextImportant?: boolean) => {
       const t = targets ?? (await resolveTargets());
       if (size(t) === 0) return;
-      const current = targets ? undefined : focusItem;
-      const important = !(current?.important ?? false);
+      const important = resolveNextImportant(t, targets !== undefined, nextImportant, focusItem, (key) => {
+        const idx = list.indexOfKey(key);
+        return idx !== null ? list.item(idx) : undefined;
+      });
       await run(async () => {
         const batches: (string | null)[] = [];
         if (t.media_ids.length > 0) {
@@ -597,7 +622,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         if (batch) addToast(important ? `Marked ${plural(size(t), "item")} important` : "Removed Important", batch);
       }, "Couldn't change importance");
     },
-    [resolveTargets, focusItem, run, addToast],
+    [resolveTargets, focusItem, list, run, addToast],
   );
 
   const toggleTag = useCallback(
@@ -946,7 +971,7 @@ export function Home({ onLock }: { onLock: () => void }) {
     confirm !== null;
 
   useEffect(() => {
-    if (nav.view === "settings" || !settings) return;
+    if (!inLibrary || !settings) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && (modalOpen || menu || tagPickerOpen)) {
         setMenu(null);
@@ -1026,7 +1051,7 @@ export function Home({ onLock }: { onLock: () => void }) {
       window.removeEventListener("keydown", onKey);
     };
   }, [
-    nav.view,
+    inLibrary,
     settings,
     keymap,
     perform,
@@ -1082,7 +1107,7 @@ export function Home({ onLock }: { onLock: () => void }) {
   const rootFolderId = nav.view === "folder" ? (list.breadcrumb[0]?.id ?? null) : null;
   const total = list.total;
   const selectedCount = count(activeSelection, total);
-  const showFocus = focusOpen && activeFocus !== null && nav.view !== "settings";
+  const showFocus = focusOpen && activeFocus !== null && inLibrary;
   const appClass = settings.sidebar_visible ? "app" : "app no-sidebar";
   const empty = list.loaded && total === 0;
   const canPaste = clipboard !== null && nav.view === "folder";
@@ -1148,8 +1173,8 @@ export function Home({ onLock }: { onLock: () => void }) {
         muted={settings.video_muted}
         tags={tags}
         tagGroups={tagGroups}
-        onToggleTag={(mediaId, tagId) => void toggleTag(tagId, mediaId)}
-        onToggleImportant={(mediaId) => void toggleImportant({ media_ids: [mediaId], folder_ids: [] })}
+        onToggleTag={(mediaId, tagId) => toggleTag(tagId, mediaId)}
+        onToggleImportant={(mediaId, important) => toggleImportant({ media_ids: [mediaId], folder_ids: [] }, important)}
         onTagCreated={loadTagsAndViews}
         onVideo={onVideo}
       />
@@ -1306,12 +1331,12 @@ export function Home({ onLock }: { onLock: () => void }) {
 
       <main className="main">
         {main}
-        {empty && !showFocus && nav.view !== "settings" && nav.view !== "duplicates" && nav.view !== "projects" && nav.view !== "project_editor" && (
+        {empty && !showFocus && inLibrary && (
           <EmptyState view={nav.view} sources={sources.length} />
         )}
       </main>
 
-      {menu && (
+      {inLibrary && menu && (
         <FloatingMenu x={menu.x} y={menu.y}>
           {menuAction("Open", () => {
             if (activeFocus !== null) openIndex(activeFocus);
@@ -1333,7 +1358,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         </FloatingMenu>
       )}
 
-      {settings.hotbar_visible && (
+      {inLibrary && settings.hotbar_visible && (
         <div className="hotbar-dock">
           {tagPickerOpen && (
             <TagPicker
@@ -1415,7 +1440,6 @@ export function Home({ onLock }: { onLock: () => void }) {
         status={status}
         drive={drive}
         onShowErrors={() => {
-          setSettingsAnchor("errors");
           navigate({ view: "settings", folderId: null, flat: false });
           setSettingsAnchor("errors");
         }}
@@ -1495,7 +1519,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         />
       )}
 
-      {cheatOpen && (
+      {inLibrary && cheatOpen && (
         <CheatSheetModal
           overrides={settings.hotkeys}
           onClose={() => {

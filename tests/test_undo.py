@@ -226,7 +226,7 @@ def snapshot(srv: Services, library: Path) -> dict[str, object]:
         s_conn = store.connect()
         try:
             rows = s_conn.execute("SELECT rel_path, tag_id FROM file_tag ORDER BY rel_path, tag_id").fetchall()
-            store_tags.extend((lf_id, r["rel_path"], int(r["tag_id"])) for r in rows)
+            store_tags.extend((lf_id, r["rel_path"], str(r["tag_id"])) for r in rows)
         finally:
             s_conn.close()
     files = sorted(

@@ -268,11 +268,21 @@ def _relocate_store_rows(services: Services, src: State, dst: State, subtree: bo
         flag_rows = [
             tuple(r) for r in s.execute(f"SELECT rel_path, content_hash, important FROM file_flag WHERE {where}", args)
         ]
+        tag_ids_moved = sorted({str(r[2]) for r in tag_rows})
+        tag_defs: list[tuple[object, ...]] = []
+        if tag_ids_moved:
+            marks = ",".join("?" for _ in tag_ids_moved)
+            tag_defs = [
+                tuple(r)
+                for r in s.execute(f"SELECT uid, name, color FROM tag_def WHERE uid IN ({marks})", tuple(tag_ids_moved))
+            ]
         s.execute(f"DELETE FROM file_tag WHERE {where}", args)
         s.execute(f"DELETE FROM file_flag WHERE {where}", args)
     with _store(services, dst["local_folder_id"]) as d:
         if d is None:
             return
+        if tag_defs:
+            d.executemany("INSERT OR REPLACE INTO tag_def (uid, name, color) VALUES (?, ?, ?)", tag_defs)
         d.executemany(
             "INSERT OR REPLACE INTO file_tag (rel_path, content_hash, tag_id, added_at) VALUES (?, ?, ?, ?)",
             [(new + str(r[0])[len(old) :], *r[1:]) for r in tag_rows],

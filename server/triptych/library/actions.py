@@ -106,7 +106,74 @@ def log_action(
         )
 
 
+def _row_state(row: sqlite3.Row) -> State:
+    return dict(zip(row.keys(), tuple(row), strict=True))
+
+
+def project_snapshot(conn: Connection, project_id: int) -> State | None:
+    row = conn.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone()
+    if row is None:
+        return None
+
+    def rows(sql: str) -> list[State]:
+        return [_row_state(r) for r in conn.execute(sql, (project_id,))]
+
+    return {
+        "project_id": project_id,
+        "name": row["name"],
+        "project": _row_state(row),
+        "slides": rows("SELECT * FROM slide WHERE project_id = ? ORDER BY position"),
+        "panels": rows(
+            "SELECT pa.* FROM panel pa JOIN slide s ON s.id = pa.slide_id WHERE s.project_id = ? ORDER BY pa.id"
+        ),
+        "tray": rows(
+            "SELECT t.* FROM slide_tray t JOIN slide s ON s.id = t.slide_id WHERE s.project_id = ? ORDER BY t.id"
+        ),
+    }
+
+
+def log_project_edit(conn: Connection, before: State | None, after: State | None) -> str:
+    bid = generate_batch_id()
+    log_action(conn, bid, "project_edit", None, None, before=before, after=after)
+    return bid
+
+
+def _insert_rows(conn: Connection, table: str, rows: list[State], *, upsert: bool = False) -> None:
+    if not rows:
+        return
+    cols = list(rows[0])
+    conflict = ""
+    if upsert:
+        conflict = " ON CONFLICT (id) DO UPDATE SET " + ", ".join(f"{c} = excluded.{c}" for c in cols if c != "id")
+    conn.executemany(
+        f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)}){conflict}",
+        [tuple(r[c] for c in cols) for r in rows],
+    )
+
+
+def _restore_project(conn: Connection, project_id: int, state: State | None) -> None:
+    if state is None:
+        conn.execute("DELETE FROM project WHERE id = ?", (project_id,))
+        return
+    panels: list[State] = state["panels"]
+    tray: list[State] = state["tray"]
+    referenced = sorted({int(r["media_id"]) for r in [*panels, *tray] if r["media_id"] is not None})
+    alive = {
+        int(r["id"])
+        for r in conn.execute(
+            "SELECT id FROM media WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(referenced),)
+        )
+    }
+    _insert_rows(conn, "project", [state["project"]], upsert=True)
+    conn.execute("DELETE FROM slide WHERE project_id = ?", (project_id,))
+    _insert_rows(conn, "slide", state["slides"])
+    _insert_rows(conn, "panel", [{**r, "media_id": r["media_id"] if r["media_id"] in alive else None} for r in panels])
+    _insert_rows(conn, "slide_tray", [r for r in tray if r["media_id"] in alive])
+
+
 def describe(action: str, count: int) -> str:
+    if action == "project_edit":
+        return "Edit project"
     noun = "folder" if action == "new_folder" else "item"
     return f"{_VERBS.get(action, action)} {count} {noun}{'' if count == 1 else 's'}"
 
@@ -1123,6 +1190,8 @@ def _apply(services: Services, e: sqlite3.Row, *, undo: bool, pending: _Pending)
                     target=row["drive_folder_id"],
                     properties={IMPORTANT_KEY: "1" if target["important"] else None},
                 )
+    elif action == "project_edit" and (ref := before or after) is not None:
+        _restore_project(conn, int(ref["project_id"]), target)
     else:
         raise SkipEntryError(f"cannot {'undo' if undo else 'redo'} {action}")
 

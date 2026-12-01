@@ -6,17 +6,10 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from conftest import open_library
 from triptych.api.app import create_app
 from triptych.catalog.db import natural_key
 from triptych.library import exporter, projects
 from triptych.session import AppState, Services
-
-
-@pytest.fixture
-def services(state: AppState, library: Path) -> Services:
-    open_library(state, library)
-    return state.services()
 
 
 @pytest.fixture

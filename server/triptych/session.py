@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 import threading
@@ -18,6 +19,23 @@ from triptych.config import Config, OutsideMountError, normalize_host_path
 from triptych.contained import SourceRoot, UnsafePathError, open_contained_dir
 from triptych.drive.client import DriveClient
 from triptych.drive.fake import FakeDrive
+from triptych.drive.google import GoogleDriveClient, fetch_account_and_root
+from triptych.drive.oauth import (
+    FLOW_TTL_S,
+    HttpTransport,
+    OAuthError,
+    OAuthRecord,
+    PendingOAuthFlow,
+    UrllibTransport,
+    build_auth_flow,
+    delete_oauth_record,
+    exchange_code,
+    load_oauth_record,
+    parse_client_config,
+    revoke_token,
+    save_oauth_record,
+    update_oauth_tokens,
+)
 from triptych.drive.outbox import Outbox
 from triptych.drive.reader import DriveReader
 from triptych.drive.sync import DrivePoller, DriveSync
@@ -116,9 +134,12 @@ class AppState:
         clock: Callable[[], float] = time.monotonic,
         start_background: bool = True,
         drive: DriveClient | None = None,
+        drive_transport: HttpTransport | None = None,
     ) -> None:
         self.config = config
         self._drive = drive
+        self._drive_transport: HttpTransport = drive_transport or UrllibTransport()
+        self._pending_oauth: PendingOAuthFlow | None = None
         if drive is None and config.fake_drive is not None:
             fake = FakeDrive()
             fake.seed(config.fake_drive)
@@ -223,13 +244,14 @@ class AppState:
         roots, stores = self._open_sources(catalog, passphrase)
         work = WorkQueue(config.workers if self._start_background else 0)
         thumbs = BlobStore(config.thumbs_dir, key.derive("thumbs"))
-        reader = DriveReader(self._drive) if self._drive is not None else None
+        active_drive = self._drive or self._load_google_drive(catalog)
+        reader = DriveReader(active_drive) if active_drive is not None else None
         assets = Assets(
             catalog,
             thumbs,
             work=work,
             roots=roots,
-            drive=self._drive,
+            drive=active_drive,
             drive_reader=reader,
             reel_settings=lambda: self.services().reel_settings(),
             on_change=self.bump,
@@ -259,15 +281,8 @@ class AppState:
             blobs=blobs,
             warmer=warmer,
         )
-        if self._drive is not None:
-            services.drive = self._drive
-            services.drive_reader = reader
-            services.drive_sync = DriveSync(catalog, self._drive, self.bump)
-            services.drive_outbox = Outbox(catalog, self._drive, self.bump, services.drive_sync.refresh_one)
-            if self._start_background:
-                services.drive_poller = DrivePoller(
-                    services.drive_sync, services.drive_outbox, lambda: float(services.settings["drive_poll_seconds"])
-                )
+        if active_drive is not None:
+            self._attach_drive_services(services, active_drive, reader)
         if not self._history_started:
             _clear_history(catalog)
             self._history_started = True
@@ -284,6 +299,107 @@ class AppState:
             indexer.post(ScanFolder(lf_id))
         self._queue_missing_thumbs(services)
         self.bump()
+
+    def _load_google_drive(self, catalog: Catalog) -> GoogleDriveClient | None:
+        record = load_oauth_record(catalog.conn())
+        if record is None:
+            return None
+        return self._build_google_client(catalog, record)
+
+    def _build_google_client(self, catalog: Catalog, record: OAuthRecord) -> GoogleDriveClient:
+        def persist_tokens(access: str, refresh: str, expires_at: int) -> None:
+            try:
+                update_oauth_tokens(catalog.conn(), access, refresh, expires_at)
+            except RuntimeError:
+                return
+
+        return GoogleDriveClient(
+            oauth_config=record.client_config,
+            access_token=record.access_token,
+            refresh_token=record.refresh_token,
+            expires_at=record.expires_at,
+            account_email=record.account,
+            root_folder_id=record.root_folder_id,
+            transport=self._drive_transport,
+            on_token_refresh=persist_tokens,
+        )
+
+    def _attach_drive_services(
+        self, services: Services, client: DriveClient, reader: DriveReader | None = None
+    ) -> None:
+        drive_reader = reader or DriveReader(client)
+        services.drive = client
+        services.drive_reader = drive_reader
+        services.assets.set_drive(client, drive_reader)
+        services.drive_sync = DriveSync(services.catalog, client, self.bump)
+        services.drive_outbox = Outbox(services.catalog, client, self.bump, services.drive_sync.refresh_one)
+        if self._start_background:
+            services.drive_poller = DrivePoller(
+                services.drive_sync, services.drive_outbox, lambda: float(services.settings["drive_poll_seconds"])
+            )
+
+    def start_drive_oauth(self, raw_config: str | dict[str, Any], redirect_uri: str) -> str:
+        with self._lock:
+            self.services()
+            oauth_cfg = parse_client_config(raw_config)
+            flow, auth_url = build_auth_flow(oauth_cfg, redirect_uri, now=self._clock())
+            self._pending_oauth = flow
+            return auth_url
+
+    def complete_drive_oauth(self, state: str, code: str) -> str:
+        with self._lock:
+            services = self.services()
+            flow = self._pending_oauth
+            if flow is None or not state or not hmac.compare_digest(flow.state, state):
+                raise OAuthError("invalid or expired OAuth state")
+            if self._clock() - flow.created_at > FLOW_TTL_S:
+                self._pending_oauth = None
+                raise OAuthError("OAuth sign-in timed out; try again")
+            self._pending_oauth = None
+        tokens = exchange_code(flow, code, self._drive_transport)
+        account, root_id = fetch_account_and_root(tokens.access_token, self._drive_transport)
+        record = OAuthRecord(
+            client_id=flow.config.client_id,
+            client_secret=flow.config.client_secret,
+            token_uri=flow.config.token_uri,
+            refresh_token=tokens.refresh_token,
+            access_token=tokens.access_token,
+            expires_at=tokens.expires_at,
+            account=account,
+            root_folder_id=root_id,
+            scopes=tokens.scopes,
+        )
+        with self._lock:
+            services = self.services()
+            if services.drive_poller is not None:
+                services.drive_poller.stop()
+                services.drive_poller = None
+            save_oauth_record(services.catalog.conn(), record)
+            client = self._build_google_client(services.catalog, record)
+            self._attach_drive_services(services, client)
+            if services.drive_poller is not None:
+                services.drive_poller.start()
+                services.drive_poller.poke()
+            self.bump()
+        return account
+
+    def disconnect_drive(self) -> None:
+        with self._lock:
+            services = self.services()
+            if services.drive_poller is not None:
+                services.drive_poller.stop()
+                services.drive_poller = None
+            record = load_oauth_record(services.catalog.conn())
+            delete_oauth_record(services.catalog.conn())
+            self._drive = None
+            services.drive = None
+            services.drive_reader = None
+            services.drive_sync = None
+            services.drive_outbox = None
+            services.assets.set_drive(None, None)
+            self.bump()
+        if record is not None:
+            revoke_token(record.refresh_token, self._drive_transport)
 
     def _queue_missing_thumbs(self, services: Services) -> None:
         rows = (
@@ -460,6 +576,7 @@ class AppState:
 
     def lock(self) -> None:
         with self._lock:
+            self._pending_oauth = None
             services = self._services
             if services is None:
                 return

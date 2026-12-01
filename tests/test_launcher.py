@@ -43,7 +43,7 @@ def run(
 
 def test_usage_lists_add_remove_and_mount_roots(home: Path, tmp_path: Path) -> None:
     out = run(home, tmp_path, "help").stdout
-    for command in ("mount-root list", "mount-root add", "mount-root remove"):
+    for command in ("dev [--drive]", "mount-root list", "mount-root add", "mount-root remove"):
         assert command in out
 
 

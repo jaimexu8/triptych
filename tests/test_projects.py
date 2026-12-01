@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from conftest import make_media
 from triptych.api.app import create_app
 from triptych.catalog.db import Connection, connect
-from triptych.catalog.migrations import load_migrations, migrate
+from triptych.catalog.migrations import latest_version, load_migrations, migrate
 from triptych.library import actions, projects
 from triptych.library.search_compiler import compile_query
 from triptych.session import AppState, Services
@@ -453,7 +453,7 @@ def test_migration_0011_normalizes_existing_project_rows(tmp_path: Path) -> None
         INSERT INTO custom_layout (name, panels_json, created_at) VALUES ('c', '[]', 1700000000);
         """
     )
-    assert migrate(db, key, tmp_path / "backups") == [11, 12]
+    assert migrate(db, key, tmp_path / "backups") == list(range(11, latest_version() + 1))
 
     assert [tuple(r) for r in db.execute("SELECT id, crossfade, created_at, updated_at FROM project")] == [
         (5, 1.0, 1700000000000, 1700000001000),

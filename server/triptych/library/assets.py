@@ -60,6 +60,10 @@ class Assets:
         self._reel_settings = reel_settings
         self._on_change = on_change
 
+    def set_drive(self, drive: DriveClient | None, drive_reader: DriveReader | None) -> None:
+        self._drive = drive
+        self._drive_reader = drive_reader
+
     def _source(self, media_id: int) -> tuple[SourceRoot, str, Row] | None:
         row = (
             self._catalog.conn()

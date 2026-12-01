@@ -11,7 +11,7 @@ usage() {
   cat <<EOF
 Usage:
   ./triptych                       start Triptych on your real data (~/Triptych)
-  ./triptych dev                   start a dev instance with its own data and the fixture library
+  ./triptych dev [--drive]         start a dev instance (fake Drive by default; --drive uses real Google Drive)
   ./triptych stop [dev]            stop the running instance
   ./triptych rebuild [dev]         rebuild the image, then start
   ./triptych reset-dev             delete this worktree's dev data (~/Triptych-dev/$WORKTREE)
@@ -178,15 +178,20 @@ prepare_mounts() {
   done
   [ -n "$TRIPTYCH_MOUNTS" ] || die "none of the mount roots exist; fix them with ./triptych mount-root"
   FIXTURE_TARGET=""
+  FAKE_DRIVE_TARGET=""
   if [ "$MODE" = dev ]; then
     FIXTURE_TARGET="$(container_path_for "$FIXTURE_DIR" || true)"
     [ -n "$FIXTURE_TARGET" ] || echo "The fixture library $FIXTURE_DIR is outside every mount root; dev starts without it." >&2
+    if [ "${USE_REAL_DRIVE:-0}" != 1 ]; then
+      FAKE_DRIVE_TARGET="$FIXTURE_TARGET"
+    fi
   fi
 }
 
 compose() {
   TRIPTYCH_IMAGE_TAG="$TAG" TRIPTYCH_DATA_DIR="$DATA_DIR" TRIPTYCH_MOUNTS="${TRIPTYCH_MOUNTS:-}" \
     TRIPTYCH_FIXTURE_DIR="${FIXTURE_DIR:-}" TRIPTYCH_FIXTURE_TARGET="${FIXTURE_TARGET:-}" \
+    TRIPTYCH_FAKE_DRIVE="${FAKE_DRIVE_TARGET:-}" \
     TRIPTYCH_TOKEN="${TOKEN:-unset}" TRIPTYCH_UID="$(id -u)" TRIPTYCH_GID="$(id -g)" \
     docker compose --project-directory "$ROOT" -p "$PROJECT" "${COMPOSE_FILES[@]}" "$@"
 }
@@ -477,11 +482,13 @@ cmd_mount_root() {
 
 main() {
   local cmd="${1:-start}" dev=0 arg
+  USE_REAL_DRIVE=0
   local positional=()
   [ $# -gt 0 ] && shift
   for arg in "$@"; do
     case "$arg" in
       --dev) dev=1 ;;
+      --drive) USE_REAL_DRIVE=1 ;;
       *) positional+=("$arg") ;;
     esac
   done
@@ -490,9 +497,7 @@ main() {
   if [ "$dev" = 1 ] || [ "$first" = dev ]; then mode=dev; fi
   case "$cmd" in
     start | "") configure normal; start 0 ;;
-    dev)
-      [ "$first" = --drive ] && die "dev --drive arrives with Google Drive support (milestone 3)"
-      configure dev; start 0 ;;
+    dev) configure dev; start 0 ;;
     stop) configure "$mode"; require_docker; stop_container ;;
     rebuild) configure "$mode"; start 1 ;;
     reset-dev)

@@ -816,6 +816,8 @@ def test_video_export_crossfade_between_slides(
     library: Path,
     tmp_path: Path,
 ) -> None:
+    _ffmpeg()
+    _ffprobe()
     sub = library / "CrossfadeExport"
     sub.mkdir(parents=True, exist_ok=True)
     red_path = sub / "red.png"

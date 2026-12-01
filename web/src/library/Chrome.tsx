@@ -16,6 +16,10 @@ import {
 
 export type Place = "sources" | "folder" | "all" | "recent" | "important" | "settings" | "duplicates" | "projects" | "project_editor";
 
+export function isLibraryView(view: Place): view is "sources" | "folder" | "all" | "recent" | "important" {
+  return view === "sources" || view === "folder" || view === "all" || view === "recent" || view === "important";
+}
+
 export interface Nav {
   view: Place;
   folderId: number | null;
@@ -323,7 +327,7 @@ const TITLES: Record<Place, string> = {
 export function TopBar(props: TopBarProps) {
   const { nav, crumbs, viewMode, thumbSize, sortField, sortDesc } = props;
   const [sortOpen, setSortOpen] = useState(false);
-  const browsing = nav.view !== "settings";
+  const browsing = isLibraryView(nav.view);
   const target = { dragType: props.dragType, onDropOnFolder: props.onDropOnFolder };
   const onDrive = nav.view === "folder" && crumbs[0]?.source === "drive";
 
@@ -478,9 +482,11 @@ export function TopBar(props: TopBarProps) {
           </div>
         </div>
       )}
-      <button className="ghost" aria-pressed={props.hotbarVisible} title="Toggle hotbar (H)" onClick={props.onToggleHotbar}>
-        ▭
-      </button>
+      {browsing && (
+        <button className="ghost" aria-pressed={props.hotbarVisible} title="Toggle hotbar (H)" onClick={props.onToggleHotbar}>
+          ▭
+        </button>
+      )}
     </header>
   );
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getJson, send } from "../api";
 import { SettingsPage } from "../settings/SettingsPage";
-import { Hotbar, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
+import { Hotbar, isLibraryView, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
 import { DuplicatesPage } from "./DuplicatesPage";
 import { ProjectEditor } from "./ProjectEditor";
 import { ProjectsPage } from "./ProjectsPage";
@@ -186,12 +186,8 @@ export function Home({ onLock }: { onLock: () => void }) {
     void send<Settings>("PUT", "/api/settings", changes).catch(() => undefined);
   }, []);
 
-  const browseView: View =
-    nav.view === "settings" || nav.view === "duplicates" || nav.view === "projects" || nav.view === "project_editor"
-      ? "sources"
-      : nav.view === "important"
-        ? "all"
-        : nav.view;
+  const inLibrary = isLibraryView(nav.view);
+  const browseView: View = isLibraryView(nav.view) ? (nav.view === "important" ? "all" : nav.view) : "sources";
   const effectiveSearch = useMemo(() => {
     if (nav.view === "important") {
       return search.trim() ? `${search.trim()} is:important` : "is:important";
@@ -376,6 +372,7 @@ export function Home({ onLock }: { onLock: () => void }) {
       setFocusOpen(keepFocusOpen);
       setPendingKey(focusKey);
       setMenu(null);
+      setTagPickerOpen(false);
       if (next.view !== "settings") setSettingsAnchor(null);
     },
     [nav],
@@ -390,6 +387,8 @@ export function Home({ onLock }: { onLock: () => void }) {
     setSelection(EMPTY);
     setFocusIndex(null);
     setFocusOpen(false);
+    setMenu(null);
+    setTagPickerOpen(false);
   }, [back, nav]);
 
   const goForward = useCallback(() => {
@@ -401,6 +400,8 @@ export function Home({ onLock }: { onLock: () => void }) {
     setSelection(EMPTY);
     setFocusIndex(null);
     setFocusOpen(false);
+    setMenu(null);
+    setTagPickerOpen(false);
   }, [forward, nav]);
 
   const openIndex = useCallback(
@@ -946,7 +947,7 @@ export function Home({ onLock }: { onLock: () => void }) {
     confirm !== null;
 
   useEffect(() => {
-    if (nav.view === "settings" || !settings) return;
+    if (!inLibrary || !settings) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && (modalOpen || menu || tagPickerOpen)) {
         setMenu(null);
@@ -1026,7 +1027,7 @@ export function Home({ onLock }: { onLock: () => void }) {
       window.removeEventListener("keydown", onKey);
     };
   }, [
-    nav.view,
+    inLibrary,
     settings,
     keymap,
     perform,
@@ -1082,7 +1083,7 @@ export function Home({ onLock }: { onLock: () => void }) {
   const rootFolderId = nav.view === "folder" ? (list.breadcrumb[0]?.id ?? null) : null;
   const total = list.total;
   const selectedCount = count(activeSelection, total);
-  const showFocus = focusOpen && activeFocus !== null && nav.view !== "settings";
+  const showFocus = focusOpen && activeFocus !== null && inLibrary;
   const appClass = settings.sidebar_visible ? "app" : "app no-sidebar";
   const empty = list.loaded && total === 0;
   const canPaste = clipboard !== null && nav.view === "folder";
@@ -1306,12 +1307,12 @@ export function Home({ onLock }: { onLock: () => void }) {
 
       <main className="main">
         {main}
-        {empty && !showFocus && nav.view !== "settings" && nav.view !== "duplicates" && nav.view !== "projects" && nav.view !== "project_editor" && (
+        {empty && !showFocus && inLibrary && (
           <EmptyState view={nav.view} sources={sources.length} />
         )}
       </main>
 
-      {menu && (
+      {inLibrary && menu && (
         <FloatingMenu x={menu.x} y={menu.y}>
           {menuAction("Open", () => {
             if (activeFocus !== null) openIndex(activeFocus);
@@ -1333,7 +1334,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         </FloatingMenu>
       )}
 
-      {settings.hotbar_visible && (
+      {inLibrary && settings.hotbar_visible && (
         <div className="hotbar-dock">
           {tagPickerOpen && (
             <TagPicker

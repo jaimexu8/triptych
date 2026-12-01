@@ -1,9 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
-const ENTER = `/api/enter?t=${process.env.TRIPTYCH_E2E_TOKEN ?? ""}`;
-
-test("My Drive browses without downloading and shows Drive thumbnails", async ({ page }) => {
-  await page.goto(ENTER);
+test("My Drive browses without downloading and shows Drive thumbnails", async ({ page, enter }) => {
+  await enter();
   const sidebar = page.getByRole("navigation", { name: "Library" });
   await sidebar.getByRole("button", { name: "My Drive" }).click();
   await expect(page.getByLabel("Path").getByRole("button", { name: "Google Drive" })).toBeVisible();
@@ -15,8 +13,8 @@ test("My Drive browses without downloading and shows Drive thumbnails", async ({
   expect(loaded).toBe(true);
 });
 
-test("a Drive image opens full size in the viewer", async ({ page }) => {
-  await page.goto(ENTER);
+test("a Drive image opens full size in the viewer", async ({ page, enter }) => {
+  await enter();
   await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "My Drive" }).click();
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
   await page.getByRole("gridcell", { name: /eiffel\.png/ }).dblclick();
@@ -27,8 +25,8 @@ test("a Drive image opens full size in the viewer", async ({ page }) => {
     .toBe(true);
 });
 
-test("renaming and moving a Drive file updates at once and syncs in the background", async ({ page }) => {
-  await page.goto(ENTER);
+test("renaming and moving a Drive file updates at once and syncs in the background", async ({ page, enter }) => {
+  await enter();
   await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "My Drive" }).click();
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
   await page.getByRole("gridcell", { name: /cafe\.gif/ }).click();
@@ -50,8 +48,8 @@ test("renaming and moving a Drive file updates at once and syncs in the backgrou
   await expect(page.getByText(/not applied/)).toHaveCount(0);
 });
 
-test("tagging and starring Drive items syncs and updates the view", async ({ page }) => {
-  await page.goto(ENTER);
+test("tagging and starring Drive items syncs and updates the view", async ({ page, enter }) => {
+  await enter();
   await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "My Drive" }).click();
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
   const eiffel = page.getByRole("gridcell", { name: /eiffel\.png/ });
@@ -70,8 +68,8 @@ test("tagging and starring Drive items syncs and updates the view", async ({ pag
   await expect(page.getByText(/waiting/)).toHaveCount(0, { timeout: 10_000 });
 });
 
-test("Google Drive settings section displays storage breakdown and updates cache limits", async ({ page }) => {
-  await page.goto(ENTER);
+test("Google Drive settings section displays storage breakdown and updates cache limits", async ({ page, enter }) => {
+  await enter();
   await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { name: "Google Drive" })).toBeVisible();
   await expect(page.getByText("Storage breakdown")).toBeVisible();

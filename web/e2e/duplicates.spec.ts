@@ -1,9 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
-const ENTER = `/api/enter?t=${process.env.TRIPTYCH_E2E_TOKEN ?? ""}`;
-
-test("Duplicates view displays duplicate groups and bulk cleanup preview", async ({ page }) => {
-  await page.goto(ENTER);
+test("Duplicates view displays duplicate groups and bulk cleanup preview", async ({ page, enter }) => {
+  await enter();
   const sidebar = page.getByRole("navigation", { name: "Library" });
   await sidebar.getByRole("button", { name: "Duplicates" }).click();
   await expect(page.getByRole("heading", { name: "Duplicates" })).toBeVisible();

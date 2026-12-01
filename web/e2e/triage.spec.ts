@@ -1,9 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test } from "./fixtures";
 
-const ENTER = `/api/enter?t=${process.env.TRIPTYCH_E2E_TOKEN ?? ""}`;
-
-async function openFolder(page: Page, ...path: string[]) {
-  await page.goto(ENTER);
+async function openFolder(page: Page, enter: () => Promise<void>, ...path: string[]) {
+  await enter();
   await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
   for (const name of path) {
     await page.getByRole("gridcell", { name, exact: true }).dblclick();
@@ -23,8 +21,8 @@ async function openSettings(page: Page) {
   await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Settings" }).click();
 }
 
-test("a favorite tag toggles with its number key and undoes with Ctrl+Z", async ({ page }) => {
-  await page.goto(ENTER);
+test("a favorite tag toggles with its number key and undoes with Ctrl+Z", async ({ page, enter }) => {
+  await enter();
   await openSettings(page);
   await page.getByLabel("New tag name").fill("Keep");
   await page.getByRole("button", { name: "Add tag" }).click();
@@ -33,7 +31,7 @@ test("a favorite tag toggles with its number key and undoes with Ctrl+Z", async 
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("status")).toHaveText("Saved tag Keep");
 
-  await openFolder(page, "Paris");
+  await openFolder(page, enter, "Paris");
   await tile(page, "eiffel.png").click();
   const chip = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /Keep/ });
   await page.keyboard.press("1");
@@ -52,8 +50,8 @@ test("a favorite tag toggles with its number key and undoes with Ctrl+Z", async 
   await expect(chip).toHaveAttribute("aria-pressed", "false");
 });
 
-test("select all then Delete asks once, and undo brings everything back", async ({ page }) => {
-  await openFolder(page, "Trips", "2023");
+test("select all then Delete asks once, and undo brings everything back", async ({ page, enter }) => {
+  await openFolder(page, enter, "Trips", "2023");
   await expect(page.getByRole("gridcell")).toHaveCount(12);
   await tile(page, "beach_1.jpg").click();
   await page.keyboard.press("ControlOrMeta+a");
@@ -67,8 +65,8 @@ test("select all then Delete asks once, and undo brings everything back", async 
   await expect(page.getByRole("gridcell")).toHaveCount(12);
 });
 
-test("copy and paste puts a copy in another folder", async ({ page }) => {
-  await openFolder(page, "Paris");
+test("copy and paste puts a copy in another folder", async ({ page, enter }) => {
+  await openFolder(page, enter, "Paris");
   await tile(page, "eiffel.png").click();
   await page.keyboard.press("ControlOrMeta+c");
   await page.getByLabel("Path").getByRole("button", { name: "library" }).click();
@@ -81,8 +79,8 @@ test("copy and paste puts a copy in another folder", async ({ page }) => {
   await expect(tile(page, "eiffel.png")).toHaveCount(0);
 });
 
-test("dragging a file onto a folder moves it there", async ({ page }) => {
-  await openFolder(page);
+test("dragging a file onto a folder moves it there", async ({ page, enter }) => {
+  await openFolder(page, enter);
   await tile(page, "square.png").dragTo(tile(page, "Paris"));
   await expect(toast(page, "Moved 1 item")).toBeVisible();
   await expect(tile(page, "square.png")).toHaveCount(0);
@@ -93,8 +91,8 @@ test("dragging a file onto a folder moves it there", async ({ page }) => {
   await expect(tile(page, "square.png")).toHaveCount(0);
 });
 
-test("batch rename previews the new names and applies them", async ({ page }) => {
-  await openFolder(page, "Trips", "2024");
+test("batch rename previews the new names and applies them", async ({ page, enter }) => {
+  await openFolder(page, enter, "Trips", "2024");
   await tile(page, "img1.jpg").click();
   await tile(page, "img2.jpg").click({ modifiers: ["ControlOrMeta"] });
   await page.keyboard.press("F2");
@@ -108,8 +106,8 @@ test("batch rename previews the new names and applies them", async ({ page }) =>
   await expect(tile(page, "img1.jpg")).toBeVisible();
 });
 
-test("rename keeps the extension and shows why a name is refused", async ({ page }) => {
-  await openFolder(page, "Trips", "2023");
+test("rename keeps the extension and shows why a name is refused", async ({ page, enter }) => {
+  await openFolder(page, enter, "Trips", "2023");
   await tile(page, "beach_1.jpg").click();
   await page.keyboard.press("F2");
   await page.keyboard.type("beach_2");
@@ -123,8 +121,8 @@ test("rename keeps the extension and shows why a name is refused", async ({ page
   await expect(tile(page, "beach_1.jpg")).toBeVisible();
 });
 
-test("T opens the tag picker, ? shows the hotkeys and / focuses search", async ({ page }) => {
-  await openFolder(page, "Paris");
+test("T opens the tag picker, ? shows the hotkeys and / focuses search", async ({ page, enter }) => {
+  await openFolder(page, enter, "Paris");
   await tile(page, "cafe.gif").click();
   await page.keyboard.press("t");
   await expect(page.getByPlaceholder("Search or add tag…")).toBeFocused();
@@ -138,15 +136,15 @@ test("T opens the tag picker, ? shows the hotkeys and / focuses search", async (
   await expect(page.getByPlaceholder(/Search or filter/)).toBeFocused();
 });
 
-test("a remapped hotkey runs its action", async ({ page }) => {
-  await page.goto(ENTER);
+test("a remapped hotkey runs its action", async ({ page, enter }) => {
+  await enter();
   await openSettings(page);
   const row = page.getByRole("row", { name: /^Trash/ });
   await row.getByRole("button", { name: "Change" }).click();
   await page.keyboard.press("x");
   await expect(row.locator("kbd")).toHaveText(["X"]);
 
-  await openFolder(page, "Family", "Bob");
+  await openFolder(page, enter, "Family", "Bob");
   await tile(page, "hike.jpg").click();
   await page.keyboard.press("x");
   await expect(toast(page, "Moved 1 item to trash")).toBeVisible();
@@ -158,8 +156,8 @@ test("a remapped hotkey runs its action", async ({ page }) => {
   await expect(row.locator("kbd")).toHaveText(["Delete", "Backspace", /Backspace/]);
 });
 
-test("marking a folder Important covers the files inside it", async ({ page }) => {
-  await openFolder(page);
+test("marking a folder Important covers the files inside it", async ({ page, enter }) => {
+  await openFolder(page, enter);
   await tile(page, "Family").click();
   await page.keyboard.press("i");
   await expect(toast(page, "Marked 1 item important")).toBeVisible();
@@ -171,8 +169,8 @@ test("marking a folder Important covers the files inside it", async ({ page }) =
   await expect(page.getByText("No files marked as important yet.")).toBeVisible();
 });
 
-test("trash auto-advances to the next file", async ({ page }) => {
-  await openFolder(page, "Paris");
+test("trash auto-advances to the next file", async ({ page, enter }) => {
+  await openFolder(page, enter, "Paris");
   await tile(page, "eiffel.png").click();
   await page.keyboard.press("Delete");
   await expect(toast(page, "Moved 1 item to trash")).toBeVisible();

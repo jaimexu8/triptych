@@ -1,9 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
-const ENTER = `/api/enter?t=${process.env.TRIPTYCH_E2E_TOKEN ?? ""}`;
-
-test("Zip archive displays preview popover on hover and extracts with trash prompt", async ({ page }) => {
-  await page.goto(ENTER);
+test("Zip archive displays preview popover on hover and extracts with trash prompt", async ({ page, enter }) => {
+  await enter();
   const sidebar = page.getByRole("navigation", { name: "Library" });
   await sidebar.getByRole("button", { name: "library" }).click();
   const tripsCell = page.getByRole("gridcell", { name: "Trips", exact: true });

@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from typing import Any, Literal, TypedDict, cast
 
 from triptych.catalog.db import Connection, Row, transaction
+from triptych.drive.projects_shared import queue_project, queue_project_delete
 from triptych.library import actions
 from triptych.library.indexer import now_ms
 
@@ -144,9 +145,13 @@ def editing(conn: Connection, project_id: int, *, undoable: bool = False) -> Gen
         _require_project(conn, project_id)
         before = actions.project_snapshot(conn, project_id) if undoable else None
         yield
-        conn.execute("UPDATE project SET updated_at = ? WHERE id = ?", (now_ms(), project_id))
+        conn.execute(
+            "UPDATE project SET updated_at = ?, published = 0 WHERE id = ?",
+            (now_ms(), project_id),
+        )
         if before is not None:
             actions.log_project_edit(conn, before, actions.project_snapshot(conn, project_id))
+        queue_project(conn, project_id)
 
 
 def project_media(conn: Connection, project_id: int, *, exclude_panels: frozenset[int] = frozenset()) -> set[int]:
@@ -452,8 +457,8 @@ def create_project(
             """
             INSERT INTO project (
                 name, width, height, bg_color, gap, margin,
-                default_fit, default_image_duration, crossfade, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                default_fit, default_image_duration, crossfade, created_at, updated_at, uid, published
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, lower(hex(randomblob(5))), 0)
             """,
             (name, width, height, bg_color, gap, margin, default_fit, default_image_duration, crossfade, now, now),
         )
@@ -461,6 +466,7 @@ def create_project(
             raise RuntimeError("failed to insert project")
         pid = int(cur.lastrowid)
         insert_slide(conn, pid, "row-3")
+        queue_project(conn, pid)
     return get_project(conn, pid)
 
 
@@ -485,9 +491,10 @@ def duplicate_project(conn: Connection, project_id: int, new_name: str | None = 
             """
             INSERT INTO project (
                 name, width, height, bg_color, gap, margin,
-                default_fit, default_image_duration, crossfade, created_at, updated_at
+                default_fit, default_image_duration, crossfade, created_at, updated_at, uid, published
             )
-            SELECT ?, width, height, bg_color, gap, margin, default_fit, default_image_duration, crossfade, ?, ?
+            SELECT ?, width, height, bg_color, gap, margin, default_fit, default_image_duration, crossfade, ?, ?,
+                   lower(hex(randomblob(5))), 0
             FROM project WHERE id = ?
             """,
             (new_name or f"{src['name']} (copy)", now, now, project_id),
@@ -497,6 +504,7 @@ def duplicate_project(conn: Connection, project_id: int, new_name: str | None = 
         new_pid = int(cur.lastrowid)
         for s in conn.execute("SELECT * FROM slide WHERE project_id = ? ORDER BY position", (project_id,)).fetchall():
             _copy_slide(conn, s, new_pid)
+        queue_project(conn, new_pid)
     return get_project(conn, new_pid)
 
 
@@ -505,7 +513,9 @@ def delete_project(conn: Connection, project_id: int) -> str:
         before = actions.project_snapshot(conn, project_id)
         if before is None:
             raise FileNotFoundError(f"Project {project_id} not found")
+        uid_row = conn.execute("SELECT uid FROM project WHERE id = ?", (project_id,)).fetchone()
         conn.execute("DELETE FROM project WHERE id = ?", (project_id,))
+        queue_project_delete(conn, str(uid_row["uid"]) if uid_row and uid_row["uid"] else None)
         return actions.log_project_edit(conn, before, None)
 
 

@@ -113,6 +113,15 @@ class Outbox:
                 with transaction(conn):
                     if result is not None and payload.get("created"):
                         self._adopt(conn, payload["created"], result.id)
+                    if row["op"] == "appdata" and not payload.get("delete"):
+                        name = str(payload["name"])
+                        if name.startswith("triptych-project-") and name.endswith(".json"):
+                            uid = name[len("triptych-project-") : -len(".json")]
+                            if uid:
+                                conn.execute(
+                                    "UPDATE project SET published = 1, drive_file_id = ? WHERE uid = ?",
+                                    (name, uid),
+                                )
                     conn.execute("DELETE FROM sync_queue WHERE id = ?", (row["id"],))
                 done += 1
             if done:
@@ -138,8 +147,12 @@ class Outbox:
             case "props":
                 return self._client.set_properties(r("target"), dict(payload["properties"]))
             case "appdata":
+                name = str(payload["name"])
+                if payload.get("delete"):
+                    self._client.delete_appdata(name)
+                    return None
                 data = bytes.fromhex(payload["data"]) if "data" in payload else payload["content"].encode()
-                self._client.write_appdata(str(payload["name"]), data)
+                self._client.write_appdata(name, data)
                 return None
             case _:
                 raise DriveError(f"unknown queued change {op}")

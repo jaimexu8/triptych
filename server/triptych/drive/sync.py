@@ -10,6 +10,8 @@ from triptych.catalog.db import Catalog, Connection, natural_key, transaction
 from triptych.drive.client import ChangesTokenExpiredError, DriveClient, DriveError, DriveNotFoundError
 from triptych.drive.model import DriveFile
 from triptych.drive.outbox import PENDING_PREFIX, Outbox, pending_targets
+from triptych.drive.projects_shared import PREFIX as PROJECT_PREFIX
+from triptych.drive.projects_shared import queue_project, sync_projects_from_drive
 from triptych.drive.props import decode_important, decode_tags
 from triptych.drive.shared import DEFINITIONS, import_definitions, queue_definitions, tag_ids_by_uid
 from triptych.library import tags
@@ -59,6 +61,28 @@ class DriveSync:
         if data is not None:
             self._on_change()
 
+    def _sync_projects(self, conn: Connection) -> None:
+        try:
+            names = self._client.list_appdata(PROJECT_PREFIX)
+        except DriveError:
+            return
+        payloads: list[tuple[str, bytes]] = []
+        for name in names:
+            try:
+                data = self._client.read_appdata(name)
+            except DriveError:
+                continue
+            if data is not None:
+                payloads.append((name, data))
+        with transaction(conn):
+            if payloads:
+                sync_projects_from_drive(conn, payloads)
+            else:
+                for row in conn.execute("SELECT id FROM project").fetchall():
+                    queue_project(conn, int(row["id"]))
+        if payloads:
+            self._on_change()
+
     def run_once(self) -> SyncResult:
         with self._lock:
             conn = self._catalog.conn()
@@ -73,6 +97,7 @@ class DriveSync:
                 with transaction(conn):
                     conn.execute("UPDATE drive_state SET last_error = ? WHERE id = 1", (type(exc).__name__,))
                 raise
+            self._sync_projects(conn)
             with transaction(conn):
                 conn.execute("UPDATE drive_state SET synced_at = ?, last_error = NULL WHERE id = 1", (_now_ms(),))
             return result

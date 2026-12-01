@@ -453,12 +453,13 @@ def test_migration_0011_normalizes_existing_project_rows(tmp_path: Path) -> None
         INSERT INTO custom_layout (name, panels_json, created_at) VALUES ('c', '[]', 1700000000);
         """
     )
-    assert migrate(db, key, tmp_path / "backups") == [11]
+    assert migrate(db, key, tmp_path / "backups") == [11, 12]
 
     assert [tuple(r) for r in db.execute("SELECT id, crossfade, created_at, updated_at FROM project")] == [
         (5, 1.0, 1700000000000, 1700000001000),
         (6, 0.5, 1700000000000, 1700000000000),
     ]
+    assert all(r["uid"] and int(r["published"]) == 0 for r in db.execute("SELECT uid, published FROM project"))
     assert [tuple(r) for r in db.execute("SELECT id, position FROM slide ORDER BY id")] == [
         (10, 0),
         (11, 1),

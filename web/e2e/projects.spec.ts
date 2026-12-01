@@ -2,41 +2,107 @@ import { expect, test } from "@playwright/test";
 
 const ENTER = `/api/enter?t=${process.env.TRIPTYCH_E2E_TOKEN ?? ""}`;
 
-test("Projects view creates project, edits layout, plays in fullscreen, and adds media from hotbar", async ({ page }) => {
+test("Projects workflow: create, drag-drop, fill slide, inspect, custom layout, reorder persistence, play, hotbar, delete", async ({
+  page,
+}) => {
   await page.goto(ENTER);
 
-  // 1. Navigate to Projects view
   const sidebar = page.getByRole("navigation", { name: "Library" });
   await sidebar.getByRole("button", { name: "Projects" }).click();
   await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
 
-  // 2. Create new project
   await page.getByRole("button", { name: "+ New Project" }).click();
-  const nameInput = page.getByLabel("Project Name");
-  await expect(nameInput).toBeVisible();
-  await nameInput.fill("My Vacation Slideshow");
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New Project" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel("Project Name").fill("My Vacation Slideshow");
+  await dialog.getByLabel("Canvas Size").selectOption("4:3");
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
 
-  // 3. Project Editor opens
   await expect(page.getByText("My Vacation Slideshow", { exact: true })).toBeVisible();
+  await expect(page.getByText("1440 × 1080")).toBeVisible();
 
-  // 4. Test changing layout preset
-  await page.getByRole("button", { name: "2-up" }).click();
-  await page.getByRole("button", { name: "3-up" }).click();
+  // Library drawer loads fixture media; drag first image onto panel 1
+  const drawer = page.getByRole("complementary", { name: "Library media" });
+  await expect(drawer).toBeVisible();
+  await drawer.getByRole("button", { name: "Images", exact: true }).click();
 
-  // 5. Test adding a slide
+  const tiles = drawer.locator(".library-drawer-tile");
+  await expect(tiles.first()).toBeVisible();
+  const firstTileName = (await tiles.nth(0).locator(".library-drawer-name").textContent())?.trim() ?? "";
+  const secondTileName = (await tiles.nth(1).locator(".library-drawer-name").textContent())?.trim() ?? "";
+  const thirdTileName = (await tiles.nth(2).locator(".library-drawer-name").textContent())?.trim() ?? "";
+  expect(firstTileName.length).toBeGreaterThan(0);
+
+  const panel0 = page.locator('.editor-panel[data-panel-index="0"]');
+  await tiles.nth(0).dragTo(panel0);
+  await expect(panel0.locator(`img[alt="${firstTileName}"]`)).toBeVisible();
+
+  // Select two items in library drawer and Fill slide
+  await tiles.nth(1).click();
+  await tiles.nth(2).click();
+  await drawer.getByRole("button", { name: "Fill slide (2)" }).click();
+  await expect(page.locator('.editor-panel[data-panel-index="0"]').locator(`img[alt="${secondTileName}"]`)).toBeVisible();
+  await expect(page.locator('.editor-panel[data-panel-index="1"]').locator(`img[alt="${thirdTileName}"]`)).toBeVisible();
+
+  // Panel inspector opens on panel click and updates fit
+  await page.locator('.editor-panel[data-panel-index="0"] .editor-panel-btn').click();
+  const inspector = page.getByRole("complementary", { name: "Panel inspector" });
+  await expect(inspector).toBeVisible();
+  await inspector.getByLabel("Fit").selectOption("contain");
+  await expect(page.locator('.editor-panel[data-panel-index="0"] img')).toHaveCSS("object-fit", "contain");
+  await inspector.getByRole("button", { name: "Close inspector" }).click();
+
+  // Custom layout editor splits, saves, and applies
+  await page.getByRole("button", { name: "Custom", exact: true }).click();
+  const customDialog = page.getByRole("dialog", { name: "Custom Layout" });
+  await expect(customDialog).toBeVisible();
+  await customDialog.getByRole("button", { name: "Split horizontally" }).click();
+  await customDialog.getByLabel("Save for reuse across projects").fill("Four Split");
+  await customDialog.getByRole("button", { name: "Save layout" }).click();
+  await expect(customDialog.getByRole("button", { name: /Four Split/ })).toBeVisible();
+  await customDialog.getByRole("button", { name: "Apply layout" }).click();
+  await expect(page.locator(".editor-panel")).toHaveCount(4);
+
+  // Switch presets
+  await page.getByRole("button", { name: "2-up", exact: true }).click();
+  await expect(page.locator(".editor-panel")).toHaveCount(2);
+  await page.getByRole("button", { name: "3-up", exact: true }).click();
+  await expect(page.locator(".editor-panel")).toHaveCount(3);
+
+  // Add second slide, seed distinct media, reorder slide #2 before slide #1, and verify persistence
   await page.getByRole("button", { name: "Add slide" }).click();
-  await expect(page.getByText("#2")).toBeVisible();
+  await expect(page.locator(".slide-thumb-btn")).toHaveCount(2);
+  await tiles.nth(0).dragTo(page.locator('.editor-panel[data-panel-index="0"]'));
+  await expect(page.locator('.editor-panel[data-panel-index="0"]').locator(`img[alt="${firstTileName}"]`)).toBeVisible();
 
-  // 6. Test fullscreen playback
-  await page.getByRole("button", { name: "▶ Play" }).click();
+  await page.getByRole("button", { name: "Move slide left" }).click();
+  await expect(page.locator(".slide-thumb-btn").nth(0)).toHaveAttribute("aria-current", "true");
+  await expect(page.locator('.editor-panel[data-panel-index="0"]').locator(`img[alt="${firstTileName}"]`)).toBeVisible();
+
+  // Navigate away and back to confirm reorder persisted on backend
+  await page.getByRole("button", { name: "← Projects" }).click();
+  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Open project My Vacation Slideshow" }).click();
+  await expect(page.locator('.editor-panel[data-panel-index="0"]').locator(`img[alt="${firstTileName}"]`)).toBeVisible();
+
+  // Fullscreen playback preserves aspect ratio (4:3) and exits with Escape
+  await page.getByRole("button", { name: "Play", exact: true }).click();
   const player = page.locator(".project-player");
   await expect(player).toBeVisible();
-  // Exit player with Escape
+  await expect(player.getByRole("button", { name: "Previous slide" })).toBeVisible();
+  await expect(player.getByRole("button", { name: "Pause" })).toBeVisible();
+  await expect(player.getByRole("button", { name: "Next slide" })).toBeVisible();
+
+  const canvasBox = await player.locator(".player-canvas-wrap").boundingBox();
+  expect(canvasBox).not.toBeNull();
+  if (canvasBox) {
+    expect(canvasBox.width / canvasBox.height).toBeCloseTo(4 / 3, 1);
+  }
+
   await page.keyboard.press("Escape");
   await expect(player).not.toBeVisible();
 
-  // 7. Test hotbar "P" action adds file to the open project
+  // Hotbar "P" action adds file to the open project
   await sidebar.getByRole("button", { name: "library" }).click();
   const parisCell = page.getByRole("gridcell", { name: "Paris", exact: true });
   await parisCell.dblclick();
@@ -46,80 +112,81 @@ test("Projects view creates project, edits layout, plays in fullscreen, and adds
   const projectBtn = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /\+ My Vacation Slideshow/ });
   await expect(projectBtn).toBeVisible();
   await projectBtn.click();
-
   await expect(page.locator(".toast").filter({ hasText: /Added 1 item to My Vacation Slideshow/ })).toBeVisible();
+
+  // Delete project via ConfirmModal (no window.confirm)
+  await sidebar.getByRole("button", { name: "Projects" }).click();
+  await page.getByRole("button", { name: "Delete project My Vacation Slideshow" }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Delete project?" });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.locator(".project-card", { hasText: "My Vacation Slideshow" })).toHaveCount(0);
 });
 
 test("Auto-placement dialog configures panel rules, runs placement, swaps, and reshuffles", async ({ page }) => {
   await page.goto(ENTER);
 
-  // 1. Navigate to Projects view and create a project
   const sidebar = page.getByRole("navigation", { name: "Library" });
   await sidebar.getByRole("button", { name: "Projects" }).click();
   await page.getByRole("button", { name: "+ New Project" }).click();
-  const nameInput = page.getByLabel("Project Name");
-  await nameInput.fill("Auto Place Demo");
+  await page.getByLabel("Project Name").fill("Auto Place Demo");
   await page.getByRole("button", { name: "Create", exact: true }).click();
 
-  // 2. Open Auto-Place Dialog
   await expect(page.getByText("Auto Place Demo", { exact: true })).toBeVisible();
-  const autoPlaceBtn = page.getByRole("button", { name: "⚡ Auto-Place" });
-  await expect(autoPlaceBtn).toBeVisible();
-  await autoPlaceBtn.click();
+  await page.getByRole("button", { name: "Auto-place", exact: true }).click();
 
-  // 3. Auto-Place modal appears
-  await expect(page.getByRole("heading", { name: "⚡ Auto-Placement" })).toBeVisible();
-  await expect(page.getByText("Maximum full slides possible:")).toBeVisible();
+  const autoDialog = page.getByRole("dialog", { name: "Auto-placement" });
+  await expect(autoDialog).toBeVisible();
+  await expect(autoDialog.getByText("Maximum full slides possible:")).toBeVisible();
 
-  // 4. Run Auto-Placement
-  const runBtn = page.getByRole("button", { name: "Run Auto-Placement" });
-  await runBtn.click();
-  await expect(page.getByRole("heading", { name: "⚡ Auto-Placement" })).not.toBeVisible();
+  await autoDialog.getByRole("button", { name: "Run Auto-Placement" }).click();
+  await expect(autoDialog).not.toBeVisible();
 
-  // 5. Test Swap button on a panel
+  // Verify panels actually received media
+  await expect(page.locator(".editor-panel .editor-panel-media").first()).toBeVisible();
+
   const swapBtn = page.locator(".btn-swap").first();
   await expect(swapBtn).toBeVisible();
   await swapBtn.click();
   await expect(page.locator(".toast").filter({ hasText: /Swapped panel media/ })).toBeVisible();
 
-  // 6. Test Reshuffle button in header
-  const reshuffleBtn = page.getByRole("button", { name: "🎲 Reshuffle" });
-  await expect(reshuffleBtn).toBeVisible();
-  await reshuffleBtn.click();
+  await page.getByRole("button", { name: "Reshuffle", exact: true }).click();
   await expect(page.locator(".toast").filter({ hasText: /Reshuffled unlocked panels/ })).toBeVisible();
 });
 
-test("Export dialog opens, suggests formats, runs background export, and displays download link", async ({ page }) => {
+test("Export dialog opens on seeded slide, runs background export, and displays download link", async ({ page }) => {
   await page.goto(ENTER);
 
-  // 1. Navigate to Projects view and create a project
   const sidebar = page.getByRole("navigation", { name: "Library" });
   await sidebar.getByRole("button", { name: "Projects" }).click();
   await page.getByRole("button", { name: "+ New Project" }).click();
-  const nameInput = page.getByLabel("Project Name");
-  await nameInput.fill("Export Test Deck");
+  await page.getByLabel("Project Name").fill("Export Test Deck");
   await page.getByRole("button", { name: "Create", exact: true }).click();
 
-  // 2. Open Export Dialog
   await expect(page.getByText("Export Test Deck", { exact: true })).toBeVisible();
-  const exportBtn = page.getByRole("button", { name: "📤 Export" });
-  await expect(exportBtn).toBeVisible();
-  await exportBtn.click();
 
-  // 3. Export Dialog appears
+  // Seed media into slide before exporting
+  const drawer = page.getByRole("complementary", { name: "Library media" });
+  await drawer.getByRole("button", { name: "Images", exact: true }).click();
+  const tiles = drawer.locator(".library-drawer-tile");
+  await expect(tiles.first()).toBeVisible();
+  await tiles.nth(0).click();
+  await tiles.nth(1).click();
+  await drawer.getByRole("button", { name: "Fill slide (2)" }).click();
+  await expect(page.locator(".editor-panel img")).toHaveCount(2);
+
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+
   await expect(page.getByRole("heading", { name: "📤 Export Project" })).toBeVisible();
 
-  // 4. Start export
-  const startBtn = page.getByRole("button", { name: "Export", exact: true });
+  const startBtn = page.locator(".btn-start-export");
   await expect(startBtn).toBeVisible();
   await startBtn.click();
 
-  // 5. Download link appears when completed
   const downloadLink = page.getByRole("link", { name: /Download Export/ });
   await expect(downloadLink).toBeVisible({ timeout: 15000 });
   await expect(downloadLink).toHaveAttribute("href", /\/api\/projects\/exports\/\d+\/download/);
 
-  // 6. Close dialog
   await page.getByRole("button", { name: "Close" }).click();
   await expect(page.getByRole("heading", { name: "📤 Export Project" })).not.toBeVisible();
 });

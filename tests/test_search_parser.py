@@ -62,6 +62,45 @@ TABLE_TEST_CASES: list[tuple[str, Node]] = [
     ('in:"Trips/2024"', FilterNode("in", ":", "Trips/2024")),
     ("group:People", FilterNode("group", ":", "People")),
     ("group != Status", FilterNode("group", "!=", "Status")),
+    # Negated filters and comparisons
+    ('-tag:"New York"', NotNode(FilterNode("tag", ":", "New York"))),
+    ('!tag:"New York"', NotNode(FilterNode("tag", ":", "New York"))),
+    ('NOT tag:"New York"', NotNode(FilterNode("tag", ":", "New York"))),
+    (
+        '-tag:"New York" beach',
+        AndNode((NotNode(FilterNode("tag", ":", "New York")), TextNode("beach"))),
+    ),
+    (
+        'beach -tag:"New York"',
+        AndNode((TextNode("beach"), NotNode(FilterNode("tag", ":", "New York")))),
+    ),
+    ('-name:"day one"', NotNode(FilterNode("name", ":", "day one"))),
+    ('!in:"Trips/2024"', NotNode(FilterNode("in", ":", "Trips/2024"))),
+    ('-group:"My Group"', NotNode(FilterNode("group", ":", "My Group"))),
+    ('-tag:"People/New York"', NotNode(FilterNode("tag", ":", "People/New York"))),
+    ("-size>10MB", NotNode(FilterNode("size", ">", "10MB"))),
+    ("!size>=10MB", NotNode(FilterNode("size", ">=", "10MB"))),
+    ("-duration<30s", NotNode(FilterNode("duration", "<", "30s"))),
+    ("!duration<=30s", NotNode(FilterNode("duration", "<=", "30s"))),
+    ("-size > 10MB", NotNode(FilterNode("size", ">", "10MB"))),
+    ("-duration < 30s", NotNode(FilterNode("duration", "<", "30s"))),
+    ('-tag : "New York"', NotNode(FilterNode("tag", ":", "New York"))),
+    ('-tag != "New York"', NotNode(FilterNode("tag", "!=", "New York"))),
+    ("-is : video", NotNode(FlagNode("video"))),
+    (
+        '(-tag:"New York" OR -tag:"Los Angeles") is:image',
+        AndNode(
+            (
+                OrNode(
+                    (
+                        NotNode(FilterNode("tag", ":", "New York")),
+                        NotNode(FilterNode("tag", ":", "Los Angeles")),
+                    )
+                ),
+                FlagNode("image"),
+            )
+        ),
+    ),
     # Flags
     ("is:important", FlagNode("important")),
     ("is:video", FlagNode("video")),

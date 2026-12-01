@@ -147,7 +147,7 @@ def tokenize(text: str) -> list[Token]:
 
 class Parser:
     def __init__(self, tokens: list[Token]) -> None:
-        self.tokens = tokens
+        self.tokens = list(tokens)
         self.pos = 0
 
     def peek(self) -> Token | None:
@@ -215,12 +215,11 @@ class Parser:
                 # e.g. -tag:beach or !tag:beach or -is:video
                 prefix = val[0]
                 rest = val[1:]
-                self.advance()
-                # Re-tokenize rest and parse as unary
                 sub_tokens = tokenize(rest)
                 if sub_tokens:
-                    sub_node = Parser(sub_tokens).parse_unary()
-                    return NotNode(sub_node)
+                    self.tokens[self.pos : self.pos + 1] = sub_tokens
+                    return NotNode(self.parse_unary())
+                self.advance()
                 return TextNode(prefix)
             if val in ("-", "!"):
                 self.advance()

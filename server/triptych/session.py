@@ -244,6 +244,7 @@ class AppState:
         roots, stores = self._open_sources(catalog, passphrase)
         work = WorkQueue(config.workers if self._start_background else 0)
         thumbs = BlobStore(config.thumbs_dir, key.derive("thumbs"))
+        blobs = BlobStore(config.blobs_dir, key.derive("blobs"))
         active_drive = self._drive or self._load_google_drive(catalog)
         reader = DriveReader(active_drive) if active_drive is not None else None
         assets = Assets(
@@ -253,6 +254,7 @@ class AppState:
             roots=roots,
             drive=active_drive,
             drive_reader=reader,
+            file_blobs=blobs,
             reel_settings=lambda: self.services().reel_settings(),
             on_change=self.bump,
         )
@@ -265,7 +267,6 @@ class AppState:
 
         indexer = Indexer(catalog, roots, self.bump, on_indexed, folder_stores=stores)
         watcher = Watcher({k: r.path for k, r in roots.items()}, indexer.post) if self._start_background else None
-        blobs = BlobStore(config.blobs_dir, key.derive("blobs"))
         warmer = Warmer(catalog, assets, self.bump)
         services = Services(
             key,

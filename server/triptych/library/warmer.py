@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from triptych.catalog.db import Catalog, transaction
 from triptych.jobs import Priority
 from triptych.library.assets import Assets
+from triptych.media.formats import BROWSER_VIDEO_EXTS
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +47,11 @@ class Warmer:
                 ext = str(r["ext"]).lower()
                 thumb_ready = int(self._assets.has(mid, "thumb"))
                 reel_ready = int(self._assets.has(mid, "reel")) if mtype == "video" else 1
-                display_ready = int(self._assets.has(mid, "display")) if ext in ("heic", "heif") else 1
+                needs_display = ext in ("heic", "heif")
+                needs_proxy = mtype == "video" and ext not in BROWSER_VIDEO_EXTS
+                display_ready = int(self._assets.has(mid, "display")) if needs_display else 1
+                proxy_ready = int(self._assets.has(mid, "proxy")) if needs_proxy else 1
+                preview_ready = int(bool(display_ready and proxy_ready))
                 conn.execute(
                     """
                     INSERT INTO warm_state (media_id, thumb_ready, reel_ready, preview_ready, protected, checked_at)
@@ -58,7 +63,7 @@ class Warmer:
                         protected = 1,
                         checked_at = excluded.checked_at
                     """,
-                    (mid, thumb_ready, reel_ready, display_ready, now),
+                    (mid, thumb_ready, reel_ready, preview_ready, now),
                 )
                 if not thumb_ready:
                     self._assets.ensure(mid, "thumb", Priority.WARM)
@@ -68,6 +73,9 @@ class Warmer:
                     queued += 1
                 if not display_ready:
                     self._assets.ensure(mid, "display", Priority.WARM)
+                    queued += 1
+                if not proxy_ready:
+                    self._assets.ensure(mid, "proxy", Priority.WARM)
                     queued += 1
             conn.execute(
                 """
@@ -103,7 +111,11 @@ class Warmer:
                 ext = str(r["ext"]).lower()
                 thumb_ready = int(self._assets.has(mid, "thumb"))
                 reel_ready = int(self._assets.has(mid, "reel")) if mtype == "video" else 1
-                display_ready = int(self._assets.has(mid, "display")) if ext in ("heic", "heif") else 1
+                needs_display = ext in ("heic", "heif")
+                needs_proxy = mtype == "video" and ext not in BROWSER_VIDEO_EXTS
+                display_ready = int(self._assets.has(mid, "display")) if needs_display else 1
+                proxy_ready = int(self._assets.has(mid, "proxy")) if needs_proxy else 1
+                preview_ready = int(bool(display_ready and proxy_ready))
                 conn.execute(
                     """
                     INSERT INTO warm_state (media_id, thumb_ready, reel_ready, preview_ready, protected, checked_at)
@@ -115,7 +127,7 @@ class Warmer:
                         protected = 1,
                         checked_at = excluded.checked_at
                     """,
-                    (mid, thumb_ready, reel_ready, display_ready, now),
+                    (mid, thumb_ready, reel_ready, preview_ready, now),
                 )
                 if not thumb_ready:
                     self._assets.ensure(mid, "thumb", Priority.WARM)
@@ -125,6 +137,9 @@ class Warmer:
                     queued += 1
                 if not display_ready:
                     self._assets.ensure(mid, "display", Priority.WARM)
+                    queued += 1
+                if not proxy_ready:
+                    self._assets.ensure(mid, "proxy", Priority.WARM)
                     queued += 1
         return queued
 
@@ -170,8 +185,13 @@ class Warmer:
                 """
                 SELECT count(*)
                 FROM media m
-                LEFT JOIN asset a ON a.media_id = m.id AND a.kind = 'display'
-                WHERE m.important_effective = 1 AND m.type = 'image' AND lower(m.ext) IN ('heic', 'heif')
+                LEFT JOIN asset a ON a.media_id = m.id
+                    AND a.kind = CASE WHEN m.type = 'video' THEN 'proxy' ELSE 'display' END
+                WHERE m.important_effective = 1
+                  AND (
+                      (m.type = 'image' AND lower(m.ext) IN ('heic', 'heif'))
+                      OR (m.type = 'video' AND lower(m.ext) NOT IN ('mp4', 'm4v', 'mov', 'webm'))
+                  )
                   AND m.status = 'ok' AND a.id IS NULL
                 """
             ).fetchone()[0]

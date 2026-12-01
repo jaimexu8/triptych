@@ -1149,8 +1149,8 @@ export function Home({ onLock }: { onLock: () => void }) {
         muted={settings.video_muted}
         tags={tags}
         tagGroups={tagGroups}
-        onToggleTag={(mediaId, tagId) => void toggleTag(tagId, mediaId)}
-        onToggleImportant={(mediaId) => void toggleImportant({ media_ids: [mediaId], folder_ids: [] })}
+        onToggleTag={(mediaId, tagId) => toggleTag(tagId, mediaId)}
+        onToggleImportant={(mediaId) => toggleImportant({ media_ids: [mediaId], folder_ids: [] })}
         onTagCreated={loadTagsAndViews}
         onVideo={onVideo}
       />

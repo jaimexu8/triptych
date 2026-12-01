@@ -15,8 +15,8 @@ interface Props {
   muted: boolean;
   tags?: Tag[];
   tagGroups?: TagGroup[];
-  onToggleTag?: ((mediaId: number, tagId: number) => void) | undefined;
-  onToggleImportant?: ((mediaId: number) => void) | undefined;
+  onToggleTag?: ((mediaId: number, tagId: number) => Promise<void>) | undefined;
+  onToggleImportant?: ((mediaId: number) => Promise<void>) | undefined;
   onTagCreated?: ((tag: Tag) => void) | undefined;
   onVideo: (video: HTMLVideoElement | null) => void;
 }
@@ -97,19 +97,26 @@ function MediaStage({
   muted: boolean;
   tags: Tag[];
   tagGroups: TagGroup[];
-  onToggleTag?: ((mediaId: number, tagId: number) => void) | undefined;
-  onToggleImportant?: ((mediaId: number) => void) | undefined;
+  onToggleTag?: ((mediaId: number, tagId: number) => Promise<void>) | undefined;
+  onToggleImportant?: ((mediaId: number) => Promise<void>) | undefined;
   onTagCreated?: ((tag: Tag) => void) | undefined;
   onVideo: (video: HTMLVideoElement | null) => void;
 }) {
   const [info, setInfo] = useState<MediaInfo | null>(null);
   const [failed, setFailed] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
+  const mounted = useRef(true);
 
-  const reloadInfo = () => {
-    getJson<MediaInfo>(`/api/media/${String(item.id)}`)
-      .then(setInfo)
-      .catch(() => undefined);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const reloadInfo = async () => {
+    const loaded = await getJson<MediaInfo>(`/api/media/${String(item.id)}`).catch(() => null);
+    if (loaded && mounted.current) setInfo(loaded);
   };
 
   useEffect(() => {
@@ -169,13 +176,13 @@ function MediaStage({
           info={info}
           tags={tags}
           tagGroups={tagGroups}
-          onToggleTag={(tagId) => {
-            onToggleTag?.(info.id, tagId);
-            setTimeout(reloadInfo, 50);
+          onToggleTag={async (tagId) => {
+            await onToggleTag?.(info.id, tagId);
+            if (mounted.current) await reloadInfo();
           }}
-          onToggleImportant={() => {
-            onToggleImportant?.(info.id);
-            setTimeout(reloadInfo, 50);
+          onToggleImportant={async () => {
+            await onToggleImportant?.(info.id);
+            if (mounted.current) await reloadInfo();
           }}
           onTagCreated={onTagCreated}
         />
@@ -195,8 +202,8 @@ function InfoPanel({
   info: MediaInfo;
   tags: Tag[];
   tagGroups: TagGroup[];
-  onToggleTag: (tagId: number) => void;
-  onToggleImportant: () => void;
+  onToggleTag: (tagId: number) => Promise<void>;
+  onToggleImportant: () => Promise<void>;
   onTagCreated?: ((tag: Tag) => void) | undefined;
 }) {
   const [tagQuery, setTagQuery] = useState("");
@@ -225,7 +232,7 @@ function InfoPanel({
     try {
       const created = await send<Tag>("POST", "/api/tags", { name });
       onTagCreated?.(created);
-      onToggleTag(created.id);
+      await onToggleTag(created.id);
       setTagQuery("");
     } finally {
       setCreating(false);
@@ -241,7 +248,7 @@ function InfoPanel({
         <button
           type="button"
           aria-pressed={info.important}
-          onClick={onToggleImportant}
+          onClick={() => { void onToggleImportant(); }}
           title={info.important ? "Remove importance" : "Mark as important"}
           style={{ fontSize: 16, padding: "2px 6px" }}
         >
@@ -276,7 +283,7 @@ function InfoPanel({
                   type="button"
                   className="ghost"
                   style={{ padding: 0, fontSize: 10, color: "var(--muted)" }}
-                  onClick={() => { onToggleTag(t.id); }}
+                  onClick={() => { void onToggleTag(t.id); }}
                   title="Remove tag"
                 >
                   ✕
@@ -305,7 +312,7 @@ function InfoPanel({
                         key={t.id}
                         type="button"
                         className={`tag-badge ${sel ? "active" : ""}`}
-                        onClick={() => { onToggleTag(t.id); }}
+                        onClick={() => { void onToggleTag(t.id); }}
                         style={{ fontSize: 11, padding: "2px 6px" }}
                       >
                         {t.color && <span className="dot" style={{ background: t.color }} />}
@@ -330,7 +337,7 @@ function InfoPanel({
                 if (exactMatch) {
                   const match = tags.find((t) => t.name.toLowerCase() === tagQuery.trim().toLowerCase());
                   if (match) {
-                    onToggleTag(match.id);
+                    void onToggleTag(match.id);
                     setTagQuery("");
                   }
                 } else if (tagQuery.trim()) {
@@ -355,7 +362,7 @@ function InfoPanel({
                     fontSize: 12,
                   }}
                   onClick={() => {
-                    onToggleTag(t.id);
+                    void onToggleTag(t.id);
                     setTagQuery("");
                   }}
                 >

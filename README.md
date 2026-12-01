@@ -6,9 +6,11 @@ Everything durable is encrypted using SQLCipher and AES-GCM vault files unlocked
 
 ---
 
-## Current Status: Milestone 2 ("Tags and Filters") done
+## Current Status: Milestones 1–7 in tree (FakeDrive)
 
-Milestones 1 and 2 are done; milestone 3 (Google Drive) is next. Milestone 2 turns the library viewer into a triage and organization tool:
+Library, tags/filters, Drive (via `FakeDrive` in tests/dev), archives/duplicates, projects, auto-placement, and export are implemented on `main` / wave-2 branches. Real Google OAuth sign-in is still outstanding; everything else is exercised with FakeDrive, `make check`, and Playwright.
+
+Milestone 2 turned the library viewer into a triage and organization tool:
 
 - **Search Language & Query Parser**:
   - Expressive query grammar with support for boolean combinators (`AND`, `OR`, `NOT`, `-`), grouping parentheses, and field filters.

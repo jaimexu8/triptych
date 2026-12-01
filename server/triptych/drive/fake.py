@@ -163,6 +163,16 @@ class FakeDrive:
             self._call("write_appdata")
             self.appdata[name] = data
 
+    def list_appdata(self, prefix: str = "") -> list[str]:
+        with self._lock:
+            self._call("list_appdata")
+            return sorted(name for name in self.appdata if name.startswith(prefix))
+
+    def delete_appdata(self, name: str) -> None:
+        with self._lock:
+            self._call("delete_appdata")
+            self.appdata.pop(name, None)
+
     def add_folder(self, name: str, parent: str = ROOT_ID) -> DriveFile:
         with self._lock:
             return self._record(DriveFile(f"folder-{next(self._ids)}", name, FOLDER_MIME, (parent,)))

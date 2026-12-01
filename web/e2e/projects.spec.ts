@@ -216,16 +216,19 @@ test("Export dialog opens on seeded slide, runs background export, and displays 
 
   await page.getByRole("button", { name: "Export", exact: true }).click();
 
-  await expect(page.getByRole("heading", { name: "📤 Export Project" })).toBeVisible();
+  const exportDialog = page.getByRole("dialog", { name: "Export Project" });
+  await expect(exportDialog).toBeVisible();
+  await expect(exportDialog.getByRole("heading", { name: "Export Project", exact: true })).toBeVisible();
 
-  const startBtn = page.locator(".btn-start-export");
+  const startBtn = exportDialog.locator(".btn-start-export");
   await expect(startBtn).toBeVisible();
   await startBtn.click();
 
-  const downloadLink = page.getByRole("link", { name: /Download Export/ });
+  const downloadLink = exportDialog.getByRole("link", { name: "Download Export", exact: true });
   await expect(downloadLink).toBeVisible({ timeout: 15000 });
   await expect(downloadLink).toHaveAttribute("href", /\/api\/projects\/exports\/\d+\/download/);
+  await expect(exportDialog.getByText(/Saved to Google Drive: Triptych Exports\//)).toBeVisible();
 
-  await page.getByRole("button", { name: "Close" }).click();
-  await expect(page.getByRole("heading", { name: "📤 Export Project" })).not.toBeVisible();
+  await exportDialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(exportDialog).not.toBeVisible();
 });

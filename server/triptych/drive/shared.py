@@ -205,19 +205,29 @@ def uids_for(conn: Connection, tag_ids: list[int]) -> list[str]:
     return [r["uid"] for r in conn.execute(f"SELECT uid FROM tag WHERE id IN ({marks}) AND uid IS NOT NULL", tag_ids)]
 
 
-def queue_definitions(conn: Connection) -> None:
+def queue_appdata(conn: Connection, name: str, data: bytes) -> None:
     row = conn.execute("SELECT root_folder_id FROM drive_state WHERE id = 1").fetchone()
     if not row or not row["root_folder_id"]:
         return
 
-    data = export_definitions(conn).hex()
+    hex_data = data.hex()
     existing = conn.execute(
-        "SELECT id FROM sync_queue WHERE op = 'appdata' AND status = 'pending' ORDER BY id LIMIT 1"
+        "SELECT id FROM sync_queue "
+        "WHERE op = 'appdata' AND status = 'pending' AND json_extract(payload, '$.name') = ? "
+        "ORDER BY id LIMIT 1",
+        (name,),
     ).fetchone()
     if existing:
         conn.execute(
             "UPDATE sync_queue SET payload = ? WHERE id = ?",
-            (json.dumps({"name": DEFINITIONS, "data": data}), existing["id"]),
+            (json.dumps({"name": name, "data": hex_data}), existing["id"]),
         )
     else:
-        enqueue(conn, "appdata", name=DEFINITIONS, data=data)
+        enqueue(conn, "appdata", name=name, data=hex_data)
+
+
+def queue_definitions(conn: Connection) -> None:
+    row = conn.execute("SELECT root_folder_id FROM drive_state WHERE id = 1").fetchone()
+    if not row or not row["root_folder_id"]:
+        return
+    queue_appdata(conn, DEFINITIONS, export_definitions(conn))

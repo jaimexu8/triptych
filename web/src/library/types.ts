@@ -148,6 +148,8 @@ export interface Settings {
   hotkeys: Record<string, string>;
   recent_move_targets: number[];
   drive_poll_seconds: number;
+  local_export_dir: string;
+  drive_export_folder: string;
 }
 
 interface DuplicateCopy {

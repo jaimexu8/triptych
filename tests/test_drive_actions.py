@@ -7,9 +7,10 @@ import pytest
 from conftest import PASSPHRASE, FakeClock
 from triptych.config import Config
 from triptych.drive.fake import FakeDrive
+from triptych.drive.projects_shared import PREFIX as PROJECT_PREFIX
 from triptych.drive.props import decode_important, decode_tags
 from triptych.drive.shared import DEFINITIONS
-from triptych.library import actions, tags
+from triptych.library import actions, projects, tags
 from triptych.session import AppState, Services
 
 
@@ -236,3 +237,89 @@ def test_drive_shared_definitions_sync_across_computers(
         for r in srv2.catalog.conn().execute("SELECT tag_id FROM media_tag WHERE media_id = ?", (mid2,)).fetchall()
     ]
     assert tag2["id"] in tags_on_file
+
+
+def _second_machine(config: Config, clock: FakeClock, drive: FakeDrive) -> Services:
+    state2_path = config.data_dir / "second_machine"
+    state2_path.mkdir(parents=True, exist_ok=True)
+    cfg2 = Config(data_dir=state2_path, token="test-token-2", kdf=config.kdf)
+    state2 = AppState(cfg2, clock=clock, start_background=False, drive=drive)
+    state2.setup(PASSPHRASE)
+    srv2 = state2.services()
+    assert srv2.drive_sync is not None
+    srv2.drive_sync.run_once()
+    flush(srv2)
+    return srv2
+
+
+def test_drive_project_sync_across_computers(config: Config, clock: FakeClock, drive: FakeDrive, srv: Services) -> None:
+    mid = media_id(srv, "Paris/eiffel.png")
+    created = projects.create_project(srv.catalog.conn(), "Trip")
+    projects.place_media_in_panel(srv.catalog.conn(), created["id"], created["slides"][0]["panels"][0]["id"], mid)
+    flush(srv)
+
+    project_files = [name for name in drive.appdata if name.startswith(PROJECT_PREFIX)]
+    assert len(project_files) == 1
+
+    srv2 = _second_machine(config, clock, drive)
+    remote = srv2.catalog.conn().execute("SELECT * FROM project WHERE name = 'Trip'").fetchone()
+    assert remote is not None
+    uid1 = srv.catalog.conn().execute("SELECT uid FROM project WHERE id = ?", (created["id"],)).fetchone()
+    assert remote["uid"] == uid1["uid"]
+
+    mid2 = media_id(srv2, "Paris/eiffel.png")
+    panel = (
+        srv2.catalog.conn()
+        .execute(
+            """
+        SELECT pa.media_id FROM panel pa
+        JOIN slide s ON s.id = pa.slide_id
+        WHERE s.project_id = ? AND pa.panel_index = 0
+        """,
+            (remote["id"],),
+        )
+        .fetchone()
+    )
+    assert panel is not None and int(panel["media_id"]) == mid2
+
+
+def test_drive_project_conflict_keeps_conflicted_copy(
+    config: Config, clock: FakeClock, drive: FakeDrive, srv: Services
+) -> None:
+    created = projects.create_project(srv.catalog.conn(), "Shared")
+    flush(srv)
+    srv2 = _second_machine(config, clock, drive)
+    row2 = srv2.catalog.conn().execute("SELECT id FROM project WHERE name = 'Shared'").fetchone()
+    assert row2 is not None
+
+    projects.update_project_settings(srv.catalog.conn(), created["id"], {"name": "From A"})
+    # Force A's unpublished edit older than B's so the remote save wins on sync.
+    conn = srv.catalog.conn()
+    local_updated = int(
+        conn.execute("SELECT updated_at FROM project WHERE id = ?", (created["id"],)).fetchone()["updated_at"]
+    )
+    conn.execute(
+        "UPDATE project SET updated_at = ?, published = 0 WHERE id = ?",
+        (local_updated - 10_000, created["id"]),
+    )
+    projects.update_project_settings(srv2.catalog.conn(), int(row2["id"]), {"name": "From B"})
+    flush(srv2)
+
+    # B's save is on Drive while A's edit is still unpublished locally.
+    assert srv.drive_sync is not None
+    srv.drive_sync.run_once()
+    flush(srv)
+
+    names = {r["name"] for r in srv.catalog.conn().execute("SELECT name FROM project").fetchall()}
+    assert "From B" in names
+    assert "From A (conflicted copy)" in names
+
+
+def test_drive_project_delete_removes_appdata(srv: Services, drive: FakeDrive) -> None:
+    created = projects.create_project(srv.catalog.conn(), "Temp")
+    flush(srv)
+    assert any(name.startswith(PROJECT_PREFIX) for name in drive.appdata)
+
+    projects.delete_project(srv.catalog.conn(), created["id"])
+    flush(srv)
+    assert not any(name.startswith(PROJECT_PREFIX) for name in drive.appdata)

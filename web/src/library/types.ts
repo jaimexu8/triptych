@@ -150,7 +150,7 @@ export interface Settings {
   drive_poll_seconds: number;
 }
 
-export interface DuplicateCopy {
+interface DuplicateCopy {
   id: number;
   name: string;
   path: string;
@@ -163,7 +163,7 @@ export interface DuplicateCopy {
   tags: string[];
 }
 
-export interface DuplicateGroup {
+interface DuplicateGroup {
   content_hash: string;
   size_bytes: number;
   wasted_bytes: number;

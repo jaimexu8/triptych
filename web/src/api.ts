@@ -17,7 +17,7 @@ async function readDetail(response: Response): Promise<string | null> {
   }
 }
 
-export class LockedError extends Error {}
+class LockedError extends Error {}
 
 let lockedHandler: () => void = () => undefined;
 

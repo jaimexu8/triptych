@@ -7,7 +7,7 @@ import { BROWSER_VIDEO, fileUrl, thumbUrl } from "./media";
 import type { Item, MediaItem, ReelInfo } from "./types";
 import { ZipPopover } from "./ZipPopover";
 
-export const HOVER_DELAY_MS = 400;
+const HOVER_DELAY_MS = 400;
 
 const LOCATION_LABELS = { local: "On this computer", cloud: "Cloud only", cached: "Cached", pinned: "Synced" } as const;
 const LOCATION_ICONS = { local: "", cloud: "☁", cached: "◐", pinned: "●" } as const;
@@ -116,7 +116,7 @@ function TileImpl(props: TileProps) {
 
 export const Tile = memo(TileImpl);
 
-export function Thumb({ item }: { item: MediaItem }) {
+function Thumb({ item }: { item: MediaItem }) {
   if (item.has_thumb) return <img src={thumbUrl(item)} alt="" draggable={false} loading="lazy" />;
   const label = item.status === "pending" ? "…" : item.ext;
   return <div className="placeholder">{label}</div>;

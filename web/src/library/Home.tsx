@@ -101,6 +101,25 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
+export function resolveNextImportant(
+  targets: Targets,
+  explicitTargets: boolean,
+  nextImportant: boolean | undefined,
+  focusItem: Pick<Item, "important"> | undefined,
+  lookupItem: (key: string) => Pick<Item, "important"> | undefined,
+): boolean {
+  if (nextImportant !== undefined) return nextImportant;
+  if (!explicitTargets) return !(focusItem?.important ?? false);
+  const firstKey =
+    targets.media_ids[0] !== undefined
+      ? `m:${String(targets.media_ids[0])}`
+      : targets.folder_ids[0] !== undefined
+        ? `f:${String(targets.folder_ids[0])}`
+        : null;
+  const current = firstKey ? lookupItem(firstKey) : undefined;
+  return !(current?.important ?? false);
+}
+
 const ARROWS: Record<string, Direction> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
 
 export function Home({ onLock }: { onLock: () => void }) {
@@ -576,11 +595,13 @@ export function Home({ onLock }: { onLock: () => void }) {
   );
 
   const toggleImportant = useCallback(
-    async (targets?: Targets) => {
+    async (targets?: Targets, nextImportant?: boolean) => {
       const t = targets ?? (await resolveTargets());
       if (size(t) === 0) return;
-      const current = targets ? undefined : focusItem;
-      const important = !(current?.important ?? false);
+      const important = resolveNextImportant(t, targets !== undefined, nextImportant, focusItem, (key) => {
+        const idx = list.indexOfKey(key);
+        return idx !== null ? list.item(idx) : undefined;
+      });
       await run(async () => {
         const batches: (string | null)[] = [];
         if (t.media_ids.length > 0) {
@@ -601,7 +622,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         if (batch) addToast(important ? `Marked ${plural(size(t), "item")} important` : "Removed Important", batch);
       }, "Couldn't change importance");
     },
-    [resolveTargets, focusItem, run, addToast],
+    [resolveTargets, focusItem, list, run, addToast],
   );
 
   const toggleTag = useCallback(
@@ -1153,7 +1174,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         tags={tags}
         tagGroups={tagGroups}
         onToggleTag={(mediaId, tagId) => toggleTag(tagId, mediaId)}
-        onToggleImportant={(mediaId) => toggleImportant({ media_ids: [mediaId], folder_ids: [] })}
+        onToggleImportant={(mediaId, important) => toggleImportant({ media_ids: [mediaId], folder_ids: [] }, important)}
         onTagCreated={loadTagsAndViews}
         onVideo={onVideo}
       />

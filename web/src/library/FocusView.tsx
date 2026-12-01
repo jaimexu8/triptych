@@ -16,7 +16,7 @@ interface Props {
   tags?: Tag[];
   tagGroups?: TagGroup[];
   onToggleTag?: ((mediaId: number, tagId: number) => Promise<void>) | undefined;
-  onToggleImportant?: ((mediaId: number) => Promise<void>) | undefined;
+  onToggleImportant?: ((mediaId: number, important: boolean) => Promise<void>) | undefined;
   onTagCreated?: ((tag: Tag) => void) | undefined;
   onVideo: (video: HTMLVideoElement | null) => void;
 }
@@ -98,7 +98,7 @@ function MediaStage({
   tags: Tag[];
   tagGroups: TagGroup[];
   onToggleTag?: ((mediaId: number, tagId: number) => Promise<void>) | undefined;
-  onToggleImportant?: ((mediaId: number) => Promise<void>) | undefined;
+  onToggleImportant?: ((mediaId: number, important: boolean) => Promise<void>) | undefined;
   onTagCreated?: ((tag: Tag) => void) | undefined;
   onVideo: (video: HTMLVideoElement | null) => void;
 }) {
@@ -181,7 +181,7 @@ function MediaStage({
             if (mounted.current) await reloadInfo();
           }}
           onToggleImportant={async () => {
-            await onToggleImportant?.(info.id);
+            await onToggleImportant?.(info.id, !info.important);
             if (mounted.current) await reloadInfo();
           }}
           onTagCreated={onTagCreated}

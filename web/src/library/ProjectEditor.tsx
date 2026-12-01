@@ -175,9 +175,14 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
   const removeFromTray = (trayId: number) =>
     mutate("DELETE", `${base}/tray/${String(trayId)}`, undefined, "Failed to remove item from tray");
 
-  const runWrapped = async (path: string, body: unknown, errorMsg: string, successMsg: (res: { project: Project; filled_count?: number }) => string) => {
+  const runWrapped = async (
+    path: string,
+    body: unknown,
+    errorMsg: string,
+    successMsg: (res: { project: Project; filled_count?: number; swapped_media_id?: number | null }) => string,
+  ) => {
     try {
-      const res = await send<{ project: Project; filled_count?: number }>("POST", path, body);
+      const res = await send<{ project: Project; filled_count?: number; swapped_media_id?: number | null }>("POST", path, body);
       setProject(res.project);
       onToast(successMsg(res));
     } catch {
@@ -186,7 +191,9 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
   };
 
   const swapPanel = (panelId: number) =>
-    runWrapped(`${base}/panels/${String(panelId)}/swap`, {}, "Failed to swap media", () => "Swapped panel media");
+    runWrapped(`${base}/panels/${String(panelId)}/swap`, {}, "Failed to swap media", (res) =>
+      res.swapped_media_id == null ? "No other match for this panel" : "Swapped panel media",
+    );
 
   const autoFillPanel = (panelId: number) =>
     runWrapped(`${base}/panels/${String(panelId)}/auto-fill`, {}, "Failed to auto-fill panel", () => "Auto-filled panel");

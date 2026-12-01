@@ -285,6 +285,13 @@ export interface ProjectPanelGeometry {
   h: number;
 }
 
+export interface CustomLayout {
+  id: number;
+  name: string;
+  panels: ProjectPanelGeometry[];
+  created_at: number;
+}
+
 export interface ProjectPanelMedia {
   id: number;
   name: string;

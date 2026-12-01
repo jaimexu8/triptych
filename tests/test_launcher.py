@@ -25,13 +25,17 @@ def home(tmp_path: Path) -> Path:
     return home
 
 
-def run(home: Path, tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def run(
+    home: Path, tmp_path: Path, *args: str, env_extra: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     docker = bin_dir / "docker"
     docker.write_text(STUB_DOCKER)
     docker.chmod(0o755)
     env = {"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin:/usr/sbin:/sbin"}
+    if env_extra:
+        env.update(env_extra)
     return subprocess.run(
         [str(LAUNCHER), *args], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, check=False
     )
@@ -85,6 +89,23 @@ def test_dev_flag_uses_the_worktree_dev_data(home: Path, tmp_path: Path) -> None
     confs = list((home / "Triptych-dev").glob("*/data/launcher.conf"))
     assert len(confs) == 1
     assert not (home / "Triptych").exists()
+
+
+def test_dev_tr_ranges_survive_non_c_locale(home: Path, tmp_path: Path) -> None:
+    card = tmp_path / "card-locale"
+    card.mkdir()
+    result = run(
+        home,
+        tmp_path,
+        "mount-root",
+        "add",
+        str(card),
+        "--dev",
+        env_extra={"LC_ALL": "en_US.UTF-8", "LANG": "en_US.UTF-8"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "range-endpoints" not in result.stderr
+    assert list((home / "Triptych-dev").glob("*/data/launcher.conf"))
 
 
 def test_add_needs_a_running_instance_and_writes_nothing(home: Path, tmp_path: Path) -> None:

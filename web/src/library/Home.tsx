@@ -373,6 +373,7 @@ export function Home({ onLock }: { onLock: () => void }) {
       setPendingKey(focusKey);
       setMenu(null);
       setTagPickerOpen(false);
+      setCheatOpen(false);
       if (next.view !== "settings") setSettingsAnchor(null);
     },
     [nav],
@@ -389,6 +390,7 @@ export function Home({ onLock }: { onLock: () => void }) {
     setFocusOpen(false);
     setMenu(null);
     setTagPickerOpen(false);
+    setCheatOpen(false);
   }, [back, nav]);
 
   const goForward = useCallback(() => {
@@ -402,6 +404,7 @@ export function Home({ onLock }: { onLock: () => void }) {
     setFocusOpen(false);
     setMenu(null);
     setTagPickerOpen(false);
+    setCheatOpen(false);
   }, [forward, nav]);
 
   const openIndex = useCallback(
@@ -1495,7 +1498,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         />
       )}
 
-      {cheatOpen && (
+      {inLibrary && cheatOpen && (
         <CheatSheetModal
           overrides={settings.hotkeys}
           onClose={() => {

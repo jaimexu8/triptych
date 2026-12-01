@@ -45,6 +45,8 @@ SPECS: dict[str, Spec] = {
     "hotkeys": Spec({}, dict, item=str),
     "drive_poll_seconds": Spec(60, int, 15, 3600),
     "recent_move_targets": Spec([], list, item=int),
+    "local_export_dir": Spec("", str),
+    "drive_export_folder": Spec("Triptych Exports", str),
 }
 
 

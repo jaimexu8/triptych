@@ -4,10 +4,13 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
-from triptych.api.deps import RequireUnlocked, ServicesDep
+from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
+from triptych.api.http import NO_STORE
+from triptych.config import OutsideMountError
+from triptych.drive.client import DriveError, DriveNotFoundError
 from triptych.jobs import Priority
 from triptych.library import auto_place, exporter, projects
 from triptych.library.projects import Fit, LayoutPreset, PickOrder, Rect
@@ -414,6 +417,7 @@ def start_export_endpoint(
     project_id: int,
     body: StartExportBody,
     services: ServicesDep,
+    st: StateDep,
 ) -> dict[str, Any]:
     conn = services.catalog.conn()
     try:
@@ -421,14 +425,19 @@ def start_export_endpoint(
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    exports_dir = services.catalog.path.parent / "exports"
+    try:
+        exporter.resolve_export_destination(services, body.settings, exports_dir, st.config)
+    except (exporter.ExportError, ValueError, OutsideMountError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     job = exporter.create_export_job(conn, project_id, body.format, body.settings)
     job_id = int(job["id"])
-    exports_dir = services.catalog.path.parent / "exports"
 
     services.work.submit(
         f"export-{job_id}",
         Priority.USER_JOB,
-        lambda: exporter.run_export_job(services, job_id, exports_dir),
+        lambda: exporter.run_export_job(services, job_id, exports_dir, config=st.config),
     )
     return job
 
@@ -457,11 +466,22 @@ def cancel_export_job_endpoint(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+_EXPORT_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".pdf": "application/pdf",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".zip": "application/zip",
+}
+
+
 @router.get("/exports/{job_id}/download")
 def download_export_endpoint(
     job_id: int,
     services: ServicesDep,
-) -> FileResponse:
+) -> Response:
     conn = services.catalog.conn()
     try:
         job = exporter.get_export_job(conn, job_id)
@@ -471,19 +491,29 @@ def download_export_endpoint(
     if job["status"] != "completed" or not job["output_path"]:
         raise HTTPException(status_code=400, detail="Export is not ready for download")
 
-    out_file = Path(str(job["output_path"]))
+    output_path = str(job["output_path"])
+    drive_ref = exporter.parse_drive_output_path(output_path)
+    if drive_ref is not None:
+        drive_file_id, filename = drive_ref
+        if services.drive is None or services.drive_reader is None:
+            raise HTTPException(status_code=404, detail="Google Drive is not connected")
+        try:
+            meta = services.drive.get(drive_file_id)
+        except DriveNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Exported file missing on Drive") from exc
+        except DriveError as exc:
+            raise HTTPException(status_code=503, detail="Google Drive can't be reached") from exc
+        media_type = _EXPORT_MIME_TYPES.get(Path(filename).suffix.lower(), "application/octet-stream")
+        safe_name = filename.replace('"', "_")
+        headers = {**NO_STORE, "Content-Disposition": f'attachment; filename="{safe_name}"'}
+        if meta.size <= 0:
+            return Response(b"", media_type=media_type, headers=headers)
+        stream = services.drive_reader.read(drive_file_id, 0, meta.size - 1)
+        return StreamingResponse(stream, media_type=media_type, headers=headers)
+
+    out_file = Path(output_path)
     if not out_file.exists():
         raise HTTPException(status_code=404, detail="Exported file missing on disk")
 
-    ext = out_file.suffix.lower()
-    mime_types = {
-        ".png": "image/png",
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".pdf": "application/pdf",
-        ".mp4": "video/mp4",
-        ".webm": "video/webm",
-        ".zip": "application/zip",
-    }
-    media_type = mime_types.get(ext, "application/octet-stream")
+    media_type = _EXPORT_MIME_TYPES.get(out_file.suffix.lower(), "application/octet-stream")
     return FileResponse(out_file, media_type=media_type, filename=out_file.name)

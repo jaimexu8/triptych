@@ -2401,3 +2401,158 @@ table.hotkeys td {
   color: var(--text-2);
   margin-left: 6px;
 }
+
+/* Export Dialog */
+.export-loading {
+  padding: 24px 0;
+  text-align: center;
+  color: var(--text-2);
+}
+
+.export-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.export-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.export-format-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.export-format-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  text-align: left;
+  color: var(--text);
+}
+
+.export-format-card.selected {
+  border: 2px solid var(--hl);
+  background: var(--hl-fill);
+  color: var(--text);
+}
+
+.export-format-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.export-format-desc {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.export-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.export-sublabel {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.export-radio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.export-slider-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.export-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.export-progress-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.export-status-label {
+  text-transform: capitalize;
+  color: var(--text);
+}
+
+.export-progress-track {
+  height: 6px;
+  background: var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.export-progress-fill {
+  height: 100%;
+  background: var(--hl);
+  transition: width 0.25s ease;
+}
+
+.export-progress-fill.failed {
+  background: var(--danger);
+}
+
+.export-progress-fill.completed {
+  background: var(--success);
+}
+
+.export-completed-row {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.export-output-path {
+  font-size: 12px;
+  color: var(--text-2);
+  word-break: break-all;
+  text-align: center;
+}
+
+.export-download-link {
+  display: inline-block;
+  padding: 7px 16px;
+  background: var(--hl);
+  color: var(--on-hl);
+  border-radius: var(--radius);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.export-download-link:hover {
+  opacity: 0.92;
+}
+
+.export-error {
+  font-size: 12px;
+  color: var(--danger);
+}

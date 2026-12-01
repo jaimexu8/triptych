@@ -96,6 +96,46 @@ function NumberRow(props: {
   );
 }
 
+function TextRow(props: {
+  label: string;
+  hint?: string;
+  placeholder?: string;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const [draft, setDraft] = useState(props.value);
+  const [lastProp, setLastProp] = useState(props.value);
+  if (props.value !== lastProp) {
+    setLastProp(props.value);
+    setDraft(props.value);
+  }
+  const commit = () => {
+    const trimmed = draft.trim();
+    if (trimmed !== props.value) props.onChange(trimmed);
+  };
+  return (
+    <label className="setting-row">
+      <span className="label">
+        {props.label}
+        {props.hint && <small>{props.hint}</small>}
+      </span>
+      <input
+        type="text"
+        placeholder={props.placeholder}
+        value={draft}
+        style={{ width: 240 }}
+        onChange={(e) => {
+          setDraft(e.target.value);
+        }}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+        }}
+      />
+    </label>
+  );
+}
+
 export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onTagsChanged }: Props) {
   const [sources, setSources] = useState<Source[]>([]);
   const [errors, setErrors] = useState<IndexError[]>([]);
@@ -290,6 +330,28 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onTag
       </section>
 
       <GoogleDriveSection settings={settings} onChange={onChange} />
+
+      <section aria-labelledby="export-settings">
+        <h2 id="export-settings">Export</h2>
+        <TextRow
+          label="Drive export folder"
+          hint="Folder in My Drive where exports are uploaded by default."
+          placeholder="Triptych Exports"
+          value={settings.drive_export_folder}
+          onChange={(v) => {
+            onChange({ drive_export_folder: v || "Triptych Exports" });
+          }}
+        />
+        <TextRow
+          label="Local export folder"
+          hint="Leave blank to ask each time. Local exports are saved as normal unencrypted files."
+          placeholder="/Users/you/Exports"
+          value={settings.local_export_dir}
+          onChange={(v) => {
+            onChange({ local_export_dir: v });
+          }}
+        />
+      </section>
 
       <section aria-labelledby="previews">
         <h2 id="previews">Previews</h2>

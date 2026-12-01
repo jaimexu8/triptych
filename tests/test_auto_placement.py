@@ -348,6 +348,19 @@ def test_reshuffle_keeps_locks_and_never_duplicates(conn: Connection, rich_media
         assert len(placed) == len(set(placed)) == 6
 
 
+def test_reshuffle_resets_manual_pick_even_when_unfilled(conn: Connection, rich_media: dict[str, list[int]]) -> None:
+    p = projects.create_project(conn, "Manual Reset Test")
+    panel0 = p["slides"][0]["panels"][0]["id"]
+    projects.place_media_in_panel(conn, p["id"], panel0, rich_media["videos"][0])
+    projects.update_panel(conn, p["id"], panel0, {"rule": "tag:no_such_tag"})
+
+    proj, warnings = auto_place.reshuffle(conn, p["id"], keep_manual_picks=False)
+    refreshed = proj["slides"][0]["panels"][0]
+    assert refreshed["media_id"] is None
+    assert refreshed["manual_pick"] is False
+    assert any("no_such_tag" in w for w in warnings)
+
+
 def test_auto_fill_empty_panels(conn: Connection, rich_media: dict[str, list[int]]) -> None:
     p = projects.create_project(conn, "Empty Fill Test")
     p = projects.add_slide(conn, p["id"])

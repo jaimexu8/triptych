@@ -359,6 +359,8 @@ def test_api_cross_project_ids_are_404(client: TestClient, conn: Connection, sam
 
     requests: list[tuple[str, str, dict[str, object] | None]] = [
         ("GET", "/api/projects/999999", None),
+        ("PATCH", f"/api/projects/{mine}/slides/{sid}", {}),
+        ("PATCH", f"/api/projects/{mine}/slides/999999", {}),
         ("PATCH", f"/api/projects/{mine}/slides/{sid}", {"layout_preset": "row-2"}),
         ("PATCH", f"/api/projects/{mine}/slides/{sid}", {"duration_override": 2.0}),
         ("PATCH", f"/api/projects/{mine}/panels/{panel}", {"fit": "contain"}),

@@ -127,6 +127,7 @@ def test_export_pdf_and_zip(services: Services, sample_project_with_media: dict[
     assert out_zip.stat().st_size > 100
 
 
+@pytest.mark.slow
 def test_export_video_slideshow(
     services: Services,
     sample_project_with_media: dict[str, object],

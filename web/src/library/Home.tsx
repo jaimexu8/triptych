@@ -57,7 +57,8 @@ const TOAST_MS = 6000;
 const CONFIRM_TRASH_AT = 10;
 const RECENT_TARGETS = 5;
 const HOME: Nav = { view: "sources", folderId: null, flat: false };
-export const DRAG_TYPE = "application/x-triptych-items";
+import { DRAG_TYPE } from "./drag";
+export { DRAG_TYPE };
 const NO_TARGETS: Targets = { media_ids: [], folder_ids: [] };
 
 interface Remembered {

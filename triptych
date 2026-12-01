@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORKTREE="$(basename "$ROOT" | tr -c 'a-zA-Z0-9_.-\n' '-')"
+WORKTREE="$(basename "$ROOT" | LC_ALL=C tr -c 'a-zA-Z0-9_.\n-' '-')"
 NORMAL_PORT=8000
 DEV_FIRST_PORT=8001
 SESSION_COOKIE=triptych_session
@@ -40,7 +40,7 @@ configure() {
     DATA_DIR="$DEV_HOME/data"
     FIXTURE_DIR="$DEV_HOME/fixture-library"
     CONTAINER="triptych-dev-$WORKTREE"
-    PROJECT="triptych-dev-$(echo "$WORKTREE" | tr 'A-Z.' 'a-z-')"
+    PROJECT="triptych-dev-$(printf '%s' "$WORKTREE" | LC_ALL=C tr 'A-Z.' 'a-z-')"
     COMPOSE_FILES=(-f "$ROOT/compose.yaml" -f "$ROOT/compose.dev.yaml")
     REPO=triptych-dev
     TARGET_PORT=5173
@@ -272,7 +272,7 @@ start() {
   prepare_mounts
   ensure_image "$force"
   pick_port
-  TOKEN="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+  TOKEN="$(od -An -tx1 -N32 /dev/urandom | LC_ALL=C tr -d ' \n')"
   trap 'rm -f "$DATA_DIR/.restart-requested"; stop_container; exit 130' INT TERM
   local opened=0 status
   while true; do

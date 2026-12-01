@@ -1,16 +1,17 @@
 .PHONY: setup check full lint typecheck test web-build e2e image
 
-STAMPS := .stamps
+PY_STAMP := .venv/.synced
+WEB_STAMP := web/node_modules/.installed
 
-$(STAMPS)/py: pyproject.toml uv.lock
+$(PY_STAMP): pyproject.toml uv.lock
 	uv sync --frozen
-	@mkdir -p $(STAMPS) && touch $@
+	@touch $@
 
-$(STAMPS)/web: web/package.json web/package-lock.json
+$(WEB_STAMP): web/package.json web/package-lock.json
 	cd web && npm ci --no-audit --no-fund
-	@mkdir -p $(STAMPS) && touch $@
+	@touch $@
 
-setup: $(STAMPS)/py $(STAMPS)/web
+setup: $(PY_STAMP) $(WEB_STAMP)
 
 lint: setup
 	uv run ruff format --check server tests
@@ -22,7 +23,7 @@ typecheck: setup
 	cd web && npm run --silent typecheck
 
 test: setup
-	uv run pytest -q
+	uv run pytest -q -n auto
 	cd web && npm run --silent test
 
 check: lint typecheck test
@@ -36,6 +37,6 @@ e2e: setup
 image:
 	docker build --target app -t triptych:check .
 
-full: check web-build e2e
-	uv run pytest -q -m slow
+full: check e2e
+	uv run pytest -q -n auto -m slow
 	$(MAKE) image

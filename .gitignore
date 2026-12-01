@@ -5,7 +5,7 @@ __pycache__/
 .ruff_cache/
 web/node_modules/
 web/dist/
-.stamps/
 web/e2e/.dist/
 web/test-results/
 web/playwright-report/
+.DS_Store

@@ -68,3 +68,30 @@ def test_compile_flags(catalog_conn: Connection) -> None:
     where, _params = compile_query("is:important -is:video", catalog_conn)
     assert "m.important_effective = 1" in where
     assert "NOT (m.type = 'video')" in where
+
+
+def test_compile_negated_quoted_tag_excludes_tagged_media(catalog_conn: Connection) -> None:
+    with catalog_conn:
+        catalog_conn.execute("INSERT INTO tag_group (id, name, exclusive) VALUES (4, 'Places', 0)")
+        catalog_conn.execute("INSERT INTO tag (id, group_id, name) VALUES (3, 4, 'New York')")
+        catalog_conn.execute(
+            "INSERT INTO media (id, source, rel_path, name, name_key, type, ext, mtime) "
+            "VALUES (1, 'local', 'a.jpg', 'central_park.jpg', 'central_park.jpg', 'image', 'jpg', 1), "
+            "(2, 'local', 'b.jpg', 'beach.jpg', 'beach.jpg', 'image', 'jpg', 2), "
+            "(3, 'local', 'c.jpg', 'untagged.jpg', 'untagged.jpg', 'image', 'jpg', 3)"
+        )
+        catalog_conn.execute("INSERT INTO media_tag (media_id, tag_id) VALUES (1, 3), (2, 1)")
+
+    expected_where, expected_params = compile_query('NOT tag:"New York"', catalog_conn)
+    for query in ('-tag:"New York"', '!tag:"New York"', 'NOT tag:"New York"'):
+        where, params = compile_query(query, catalog_conn)
+        assert where == expected_where
+        assert params == expected_params
+        assert "media_fts" not in where
+        assert "media_tag WHERE tag_id IN (?)" in where
+        assert params == [3]
+        rows = catalog_conn.execute(
+            f"SELECT m.id FROM media m WHERE {where} ORDER BY m.id",
+            params,
+        ).fetchall()
+        assert [int(r["id"]) for r in rows] == [2, 3]

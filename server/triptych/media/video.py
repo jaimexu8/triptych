@@ -3,9 +3,11 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 from triptych.contained import OpenedFile
 
@@ -121,6 +123,63 @@ def _reel_run(cmd: list[str], clips: list[ReelClip], fds: tuple[int, ...]) -> by
         "pipe:1",
     ]
     return _run(cmd, fds)
+
+
+def _transcode_to_file(input_arg: str, fds: tuple[int, ...]) -> bytes:
+    with tempfile.NamedTemporaryFile(prefix="triptych-proxy-", suffix=".mp4", delete=False) as out:
+        out_path = Path(out.name)
+    try:
+        cmd = [
+            ffmpeg_bin(),
+            "-y",
+            "-v",
+            "error",
+            "-nostdin",
+            "-i",
+            input_arg,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+            str(out_path),
+        ]
+        try:
+            done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT_S, check=False, pass_fds=fds)
+        except subprocess.TimeoutExpired as exc:
+            raise VideoError("ffmpeg timed out") from exc
+        if done.returncode != 0 or not out_path.is_file() or out_path.stat().st_size == 0:
+            raise VideoError(f"ffmpeg failed with code {done.returncode}")
+        return out_path.read_bytes()
+    finally:
+        out_path.unlink(missing_ok=True)
+
+
+def transcode_proxy(opener: Opener) -> bytes:
+    with closing_all([opener()]) as (source,):
+        return _transcode_to_file(fd_input(source), (source.fd,))
+
+
+def transcode_proxy_bytes(data: bytes, ext: str = "mkv") -> bytes:
+    suffix = f".{ext.lstrip('.')}" if ext else ".bin"
+    with tempfile.NamedTemporaryFile(prefix="triptych-src-", suffix=suffix, delete=False) as src:
+        src.write(data)
+        src_path = Path(src.name)
+    try:
+        return _transcode_to_file(str(src_path), ())
+    finally:
+        src_path.unlink(missing_ok=True)
 
 
 def transcode_stream(opener: Opener) -> Iterator[bytes]:

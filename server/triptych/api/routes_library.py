@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import concurrent.futures
 import itertools
-import os
 from collections.abc import Iterator
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from triptych.api.deps import ServicesDep, StateDep
@@ -301,15 +300,39 @@ def media_display(media_id: int, request: Request, services: ServicesDep) -> Res
     return bytes_response(request, data, "image/jpeg")
 
 
+_PROXY_READ_CHUNK = 256 * 1024
+
+
 @router.get("/media/{media_id}/stream")
-def media_stream(media_id: int, services: ServicesDep) -> Response:
+def media_stream(media_id: int, request: Request, services: ServicesDep) -> Response:
     row = _media_row(services, media_id)
     if row["type"] != "video":
         raise HTTPException(status_code=400, detail="not a video")
-    root, rel, probe_open = _open_local(services, row)
-    os.close(probe_open.fd)
-    stream = video.transcode_stream(lambda: open_contained_fd(root, rel))
-    return StreamingResponse(stream, media_type="video/mp4", headers=NO_STORE)
+    blob = services.assets.get_blob(media_id, "proxy")
+    if blob is None:
+        future = services.assets.ensure(media_id, "proxy", Priority.INTERACTIVE)
+        try:
+            future.result(timeout=INTERACTIVE_WAIT_S)
+        except NotGeneratedError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except concurrent.futures.TimeoutError as exc:
+            raise HTTPException(status_code=504, detail="still generating") from exc
+        blob = services.assets.get_blob(media_id, "proxy")
+    if blob is None:
+        raise HTTPException(status_code=404, detail="no video proxy")
+    blob_id = blob.blob_id
+
+    def body(start: int, end: int) -> Iterator[bytes]:
+        offset = start
+        while offset <= end:
+            length = min(_PROXY_READ_CHUNK, end - offset + 1)
+            piece = services.assets.read_range(blob_id, offset, length)
+            if not piece:
+                return
+            yield piece
+            offset += len(piece)
+
+    return range_response(request, blob.size_bytes, "video/mp4", body)
 
 
 @router.get("/media/{media_id}/reel-info")

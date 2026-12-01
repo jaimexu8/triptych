@@ -19,7 +19,7 @@ from triptych.media import imaging, video
 
 log = logging.getLogger(__name__)
 
-AssetKind = Literal["thumb", "reel", "display"]
+AssetKind = Literal["thumb", "reel", "display", "proxy"]
 
 
 @dataclass(frozen=True)
@@ -31,6 +31,13 @@ class ReelSettings:
 @dataclass(frozen=True)
 class Asset:
     data: bytes
+    meta: dict[str, object]
+
+
+@dataclass(frozen=True)
+class BlobAsset:
+    blob_id: str
+    size_bytes: int
     meta: dict[str, object]
 
 
@@ -50,9 +57,11 @@ class Assets:
         on_change: Callable[[], None],
         drive: DriveClient | None = None,
         drive_reader: DriveReader | None = None,
+        file_blobs: BlobStore | None = None,
     ) -> None:
         self._drive = drive
         self._drive_reader = drive_reader
+        self._file_blobs = file_blobs
         self._catalog = catalog
         self._blobs = blobs
         self._work = work
@@ -63,6 +72,9 @@ class Assets:
     def set_drive(self, drive: DriveClient | None, drive_reader: DriveReader | None) -> None:
         self._drive = drive
         self._drive_reader = drive_reader
+
+    def set_file_blobs(self, file_blobs: BlobStore | None) -> None:
+        self._file_blobs = file_blobs
 
     def _source(self, media_id: int) -> tuple[SourceRoot, str, Row] | None:
         row = (
@@ -102,11 +114,11 @@ class Assets:
         meta: dict[str, object] = json.loads(row["meta"]) if row["meta"] else {}
         return not any(meta.get(k) != v for k, v in self._fresh_meta(kind).items())
 
-    def get(self, media_id: int, kind: AssetKind) -> Asset | None:
+    def get_blob(self, media_id: int, kind: AssetKind) -> BlobAsset | None:
         row = (
             self._catalog.conn()
             .execute(
-                "SELECT a.blob_id, a.meta FROM asset a JOIN media m ON m.id = a.media_id "
+                "SELECT a.blob_id, a.bytes, a.meta FROM asset a JOIN media m ON m.id = a.media_id "
                 "WHERE a.media_id = ? AND a.kind = ? AND a.source_mtime = m.mtime AND a.source_size = m.size_bytes",
                 (media_id, kind),
             )
@@ -117,8 +129,20 @@ class Assets:
         meta: dict[str, object] = json.loads(row["meta"]) if row["meta"] else {}
         if any(meta.get(k) != v for k, v in self._fresh_meta(kind).items()):
             return None
+        blob_id = str(row["blob_id"])
+        if not self._blobs.path_for(blob_id).is_file():
+            return None
+        return BlobAsset(blob_id=blob_id, size_bytes=int(row["bytes"]), meta=meta)
+
+    def read_range(self, blob_id: str, start: int, length: int) -> bytes:
+        return self._blobs.read_range(blob_id, start, length)
+
+    def get(self, media_id: int, kind: AssetKind) -> Asset | None:
+        blob = self.get_blob(media_id, kind)
+        if blob is None:
+            return None
         try:
-            return Asset(self._blobs.get(row["blob_id"]), meta)
+            return Asset(self._blobs.get(blob.blob_id), blob.meta)
         except FileNotFoundError:
             return None
 
@@ -126,13 +150,15 @@ class Assets:
         return self._work.submit((kind, media_id), priority, lambda: self._generate(media_id, kind))
 
     def _generate(self, media_id: int, kind: AssetKind) -> bool:
-        if self.get(media_id, kind) is not None:
+        if self.get_blob(media_id, kind) is not None:
             return True
         source = self._source(media_id)
         if source is None:
             if kind == "thumb" and self._drive_thumbnail(media_id):
                 return True
             if kind in ("thumb", "display") and self._drive_image(media_id, kind):
+                return True
+            if kind == "proxy" and self._drive_video_proxy(media_id):
                 return True
             raise NotGeneratedError("media is not available locally")
         root, rel, row = source
@@ -155,6 +181,10 @@ class Assets:
             elif kind == "display":
                 with open_contained(root, rel) as opened, opened.reader() as src:
                     data = imaging.display_copy(src)
+            elif kind == "proxy":
+                if row["type"] != "video":
+                    raise NotGeneratedError("no proxy for this type")
+                data = video.transcode_proxy(opener)
             else:
                 settings = self._reel_settings()
                 clips = video.reel_plan(duration_ms or 0, settings.clip_ms, settings.max_clips)
@@ -214,6 +244,38 @@ class Assets:
                 self._mark_unreadable(media_id, exc)
             raise NotGeneratedError(str(exc)) from exc
         self._store(media_id, kind, rendered, {}, (int(row["mtime"]), int(row["size_bytes"])))
+        return True
+
+    def _drive_video_proxy(self, media_id: int) -> bool:
+        row = (
+            self._catalog.conn()
+            .execute(
+                "SELECT drive_file_id, blob_id, type, ext, mtime, size_bytes "
+                "FROM media WHERE id = ? AND source = 'drive'",
+                (media_id,),
+            )
+            .fetchone()
+        )
+        if row is None or row["type"] != "video":
+            return False
+        raw: bytes | None = None
+        if row["blob_id"] is not None and self._file_blobs is not None:
+            try:
+                raw = self._file_blobs.get(str(row["blob_id"]))
+            except FileNotFoundError:
+                raw = None
+        if raw is None:
+            if self._drive_reader is None:
+                return False
+            try:
+                raw = self._drive_reader.read_all(str(row["drive_file_id"]), int(row["size_bytes"]))
+            except DriveError as exc:
+                raise NotGeneratedError(f"drive file unavailable ({type(exc).__name__})") from exc
+        try:
+            rendered = video.transcode_proxy_bytes(raw, str(row["ext"] or "mkv"))
+        except video.VideoError as exc:
+            raise NotGeneratedError(str(exc)) from exc
+        self._store(media_id, "proxy", rendered, {}, (int(row["mtime"]), int(row["size_bytes"])))
         return True
 
     def _mark_unreadable(self, media_id: int, exc: Exception) -> None:

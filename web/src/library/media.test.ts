@@ -1,0 +1,47 @@
+import { describe, expect, it } from "vitest";
+import { fileUrl, thumbUrl, wantsThumb } from "./media";
+import type { MediaItem } from "./types";
+
+function makeMedia(overrides: Partial<MediaItem> = {}): MediaItem {
+  return {
+    kind: "media",
+    key: "m:1",
+    id: 1,
+    name: "photo.jpg",
+    type: "image",
+    ext: "jpg",
+    width: 100,
+    height: 100,
+    duration_ms: null,
+    size_bytes: 1000,
+    mtime: 1_700_000_000_000,
+    taken_at: null,
+    status: "ok",
+    error: null,
+    folder_id: 1,
+    tag_count: 0,
+    important: false,
+    location: "local",
+    has_thumb: false,
+    ...overrides,
+  };
+}
+
+describe("media helpers", () => {
+  it("builds thumbnail and file URLs", () => {
+    expect(thumbUrl(makeMedia({ id: 99 }))).toBe("/api/media/99/thumb");
+    expect(fileUrl(99)).toBe("/api/media/99/file");
+  });
+
+  it("requests thumbs only for ready images and videos without one", () => {
+    expect(wantsThumb(makeMedia({ type: "image", status: "ok", has_thumb: false }))).toBe(true);
+    expect(wantsThumb(makeMedia({ type: "video", status: "ok", has_thumb: false }))).toBe(true);
+
+    expect(wantsThumb(makeMedia({ type: "image", status: "ok", has_thumb: true }))).toBe(false);
+    expect(wantsThumb(makeMedia({ type: "image", status: "pending", has_thumb: false }))).toBe(false);
+    expect(wantsThumb(makeMedia({ type: "image", status: "error", has_thumb: false }))).toBe(false);
+    expect(wantsThumb(makeMedia({ type: "image", status: "missing", has_thumb: false }))).toBe(false);
+    expect(wantsThumb(makeMedia({ type: "zip", status: "ok", has_thumb: false }))).toBe(false);
+    expect(wantsThumb(makeMedia({ type: "other", status: "ok", has_thumb: false }))).toBe(false);
+  });
+});

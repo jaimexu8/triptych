@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { getJson, send } from "../api";
 import { SettingsPage } from "../settings/SettingsPage";
 import { Hotbar, isLibraryView, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
+import { DRAG_TYPE } from "./drag";
 import { DuplicatesPage } from "./DuplicatesPage";
 import { ProjectEditor } from "./ProjectEditor";
 import { ProjectsPage } from "./ProjectsPage";
@@ -57,7 +58,6 @@ const TOAST_MS = 6000;
 const CONFIRM_TRASH_AT = 10;
 const RECENT_TARGETS = 5;
 const HOME: Nav = { view: "sources", folderId: null, flat: false };
-export const DRAG_TYPE = "application/x-triptych-items";
 const NO_TARGETS: Targets = { media_ids: [], folder_ids: [] };
 
 interface Remembered {

@@ -424,46 +424,200 @@ def selection_state(conn: Connection, media_ids: list[int]) -> tuple[list[int], 
     return [int(r["tag_id"]) for r in rows if r["n"] == total], [int(r["tag_id"]) for r in rows if r["n"] < total]
 
 
+def _ensure_tag_uids(conn: Connection) -> None:
+    missing = conn.execute("SELECT id FROM tag WHERE uid IS NULL").fetchall()
+    if not missing:
+        return
+    with transaction(conn):
+        for row in missing:
+            conn.execute("UPDATE tag SET uid = ? WHERE id = ?", (new_uid(), row["id"]))
+
+
 def sync_folder_tags(
     conn: Connection,
     media_ids: list[int],
     folder_stores: dict[int, FolderStore] | None,
 ) -> None:
-    if not folder_stores:
+    if not folder_stores or not media_ids:
         return
+    _ensure_tag_uids(conn)
     placeholders = ",".join("?" for _ in media_ids)
-    rows = conn.execute(
+    media_rows = conn.execute(
         f"""
-        SELECT m.id, m.local_folder_id, m.rel_path, m.content_hash,
-               GROUP_CONCAT(mt.tag_id) AS tag_ids
-        FROM media m
-        LEFT JOIN media_tag mt ON mt.media_id = m.id
-        WHERE m.id IN ({placeholders}) AND m.local_folder_id IS NOT NULL
-        GROUP BY m.id
+        SELECT id, local_folder_id, rel_path, content_hash
+        FROM media
+        WHERE id IN ({placeholders}) AND local_folder_id IS NOT NULL
         """,
         tuple(media_ids),
     ).fetchall()
+    if not media_rows:
+        return
+    tag_rows = conn.execute(
+        f"""
+        SELECT mt.media_id, t.uid, t.name, t.color
+        FROM media_tag mt
+        JOIN tag t ON t.id = mt.tag_id
+        WHERE mt.media_id IN ({placeholders}) AND t.uid IS NOT NULL
+        """,
+        tuple(media_ids),
+    ).fetchall()
+    tags_by_media: dict[int, list[tuple[str, str, str | None]]] = {}
+    for tr in tag_rows:
+        tags_by_media.setdefault(int(tr["media_id"]), []).append((str(tr["uid"]), str(tr["name"]), tr["color"]))
+
+    by_store: dict[int, list[tuple[str, str | None, list[tuple[str, str, str | None]]]]] = {}
+    for r in media_rows:
+        lf_id = int(r["local_folder_id"])
+        if lf_id in folder_stores:
+            by_store.setdefault(lf_id, []).append(
+                (str(r["rel_path"]), r["content_hash"], tags_by_media.get(int(r["id"]), []))
+            )
+
     now = int(time.time() * 1000)
-    for r in rows:
-        lf_id = r["local_folder_id"]
-        store = folder_stores.get(lf_id)
-        if not store:
-            continue
-        rel = r["rel_path"]
-        ch = r["content_hash"]
-        tag_str = r["tag_ids"] or ""
-        tag_ids = [t for t in tag_str.split(",") if t]
+    for lf_id, entries in by_store.items():
+        store = folder_stores[lf_id]
         conn_store = store.connect()
         try:
             with transaction(conn_store):
-                conn_store.execute("DELETE FROM file_tag WHERE rel_path = ?", (rel,))
-                for tid in tag_ids:
-                    conn_store.execute(
-                        "INSERT INTO file_tag (rel_path, content_hash, tag_id, added_at) VALUES (?, ?, ?, ?)",
-                        (rel, ch, tid, now),
-                    )
+                for rel, ch, tag_entries in entries:
+                    conn_store.execute("DELETE FROM file_tag WHERE rel_path = ?", (rel,))
+                    for uid, name, color in tag_entries:
+                        conn_store.execute(
+                            "INSERT OR REPLACE INTO tag_def (uid, name, color) VALUES (?, ?, ?)",
+                            (uid, name, color),
+                        )
+                        conn_store.execute(
+                            "INSERT INTO file_tag (rel_path, content_hash, tag_id, added_at) VALUES (?, ?, ?, ?)",
+                            (rel, ch, uid, now),
+                        )
         finally:
             conn_store.close()
+
+
+def restore_folder_store(
+    conn: Connection,
+    lf_id: int,
+    store: FolderStore,
+    *,
+    media_ids: list[int] | None = None,
+    create_missing_tags: bool = True,
+) -> int:
+    conn_store = store.connect()
+    try:
+        file_tags = conn_store.execute("SELECT rel_path, content_hash, tag_id FROM file_tag").fetchall()
+        file_flags = conn_store.execute(
+            "SELECT rel_path, content_hash, important FROM file_flag WHERE important != 0"
+        ).fetchall()
+        tag_defs = {
+            str(r["uid"]): (str(r["name"]), r["color"])
+            for r in conn_store.execute("SELECT uid, name, color FROM tag_def").fetchall()
+        }
+    finally:
+        conn_store.close()
+
+    if not file_tags and not file_flags:
+        return 0
+
+    if media_ids is not None:
+        if not media_ids:
+            return 0
+        placeholders = ",".join("?" for _ in media_ids)
+        media_rows = conn.execute(
+            f"SELECT id, rel_path, content_hash, important FROM media "
+            f"WHERE local_folder_id = ? AND status = 'ok' AND id IN ({placeholders})",
+            (lf_id, *media_ids),
+        ).fetchall()
+    else:
+        media_rows = conn.execute(
+            "SELECT id, rel_path, content_hash, important FROM media WHERE local_folder_id = ? AND status = 'ok'",
+            (lf_id,),
+        ).fetchall()
+
+    if not media_rows:
+        return 0
+
+    by_rel: dict[str, int] = {str(r["rel_path"]): int(r["id"]) for r in media_rows}
+    by_hash: dict[str, list[int]] = {}
+    imp_by_id: dict[int, int] = {}
+    for r in media_rows:
+        mid = int(r["id"])
+        imp_by_id[mid] = int(r["important"])
+        if r["content_hash"]:
+            by_hash.setdefault(str(r["content_hash"]), []).append(mid)
+
+    def _match(rel: str, ch: str | None) -> list[int]:
+        hit = by_rel.get(rel)
+        if hit is not None:
+            return [hit]
+        if ch and ch in by_hash:
+            return by_hash[ch]
+        return []
+
+    uid_to_id = {str(r["uid"]): int(r["id"]) for r in conn.execute("SELECT id, uid FROM tag WHERE uid IS NOT NULL")}
+    id_set = {int(r["id"]) for r in conn.execute("SELECT id FROM tag")}
+
+    def _resolve_tag(stored_id: str) -> int | None:
+        if stored_id in uid_to_id:
+            return uid_to_id[stored_id]
+        if stored_id in tag_defs and create_missing_tags:
+            name, color = tag_defs[stored_id]
+            existing = conn.execute(
+                "SELECT id, uid FROM tag WHERE group_id IS NULL AND lower(name) = lower(?)",
+                (name,),
+            ).fetchone()
+            if existing is not None:
+                tid = int(existing["id"])
+                uid_to_id[stored_id] = tid
+                id_set.add(tid)
+                return tid
+            cur = conn.execute(
+                "INSERT INTO tag (uid, name, group_id, color, implies_important, published) "
+                "VALUES (?, ?, NULL, ?, 0, 0)",
+                (stored_id, name, color),
+            )
+            tid = int(cur.lastrowid or 0)
+            uid_to_id[stored_id] = tid
+            id_set.add(tid)
+            return tid
+        if stored_id.isdigit():
+            legacy_id = int(stored_id)
+            if legacy_id in id_set:
+                return legacy_id
+        return None
+
+    touched: set[int] = set()
+    with transaction(conn):
+        for ft in file_tags:
+            targets = _match(str(ft["rel_path"]), ft["content_hash"])
+            if not targets:
+                continue
+            tid = _resolve_tag(str(ft["tag_id"]))
+            if tid is None:
+                continue
+            for mid in targets:
+                cur = conn.execute("INSERT OR IGNORE INTO media_tag (media_id, tag_id) VALUES (?, ?)", (mid, tid))
+                if cur.rowcount:
+                    touched.add(mid)
+        for ff in file_flags:
+            targets = _match(str(ff["rel_path"]), ff["content_hash"])
+            for mid in targets:
+                if not imp_by_id.get(mid):
+                    conn.execute("UPDATE media SET important = 1 WHERE id = ?", (mid,))
+                    imp_by_id[mid] = 1
+                    touched.add(mid)
+
+    if touched:
+        recompute_importance(conn, sorted(touched))
+    return len(touched)
+
+
+def restore_all_folder_stores(conn: Connection, folder_stores: dict[int, FolderStore] | None) -> int:
+    if not folder_stores:
+        return 0
+    restored = 0
+    for lf_id, store in list(folder_stores.items()):
+        restored += restore_folder_store(conn, lf_id, store)
+    return restored
 
 
 def assign_tags(
@@ -623,7 +777,8 @@ def recompute_importance(
             with transaction(conn_store):
                 conn_store.executemany(
                     "INSERT INTO file_flag (rel_path, content_hash, important) VALUES (?, ?, ?) "
-                    "ON CONFLICT(rel_path) DO UPDATE SET important = excluded.important",
+                    "ON CONFLICT(rel_path) DO UPDATE SET content_hash = excluded.content_hash, "
+                    "important = excluded.important",
                     flags,
                 )
         finally:

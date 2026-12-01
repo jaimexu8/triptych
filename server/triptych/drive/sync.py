@@ -15,6 +15,7 @@ from triptych.drive.projects_shared import queue_project, sync_projects_from_dri
 from triptych.drive.props import decode_important, decode_tags
 from triptych.drive.shared import DEFINITIONS, import_definitions, queue_definitions, tag_ids_by_uid
 from triptych.library import tags
+from triptych.library.folder_store import FolderStore
 from triptych.media.formats import ext_of
 
 log = logging.getLogger(__name__)
@@ -31,10 +32,17 @@ class SyncResult:
 
 
 class DriveSync:
-    def __init__(self, catalog: Catalog, client: DriveClient, on_change: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        catalog: Catalog,
+        client: DriveClient,
+        on_change: Callable[[], None],
+        folder_stores: dict[int, FolderStore] | None = None,
+    ) -> None:
         self._catalog = catalog
         self._client = client
         self._on_change = on_change
+        self._folder_stores = folder_stores
         self._lock = threading.Lock()
 
     def _state(self, conn: Connection) -> tuple[str | None, str | None]:
@@ -59,6 +67,8 @@ class DriveSync:
                 if has_items:
                     queue_definitions(conn)
         if data is not None:
+            if self._folder_stores:
+                tags.restore_all_folder_stores(conn, self._folder_stores)
             self._on_change()
 
     def _sync_projects(self, conn: Connection) -> None:

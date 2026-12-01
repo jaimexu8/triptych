@@ -13,7 +13,7 @@ from typing import Literal
 from triptych.catalog.db import Catalog, Connection, DatabaseError, Row, natural_key, transaction
 from triptych.contained import SourceRoot, UnsafePathError, open_contained, open_contained_dir
 from triptych.library import tags
-from triptych.library.folder_store import STORE_DIR
+from triptych.library.folder_store import STORE_DIR, FolderStore
 from triptych.media.formats import as_media_type, classify, ext_of
 from triptych.media.probe import ProbeError, content_hash, probe
 
@@ -110,11 +110,13 @@ class Indexer:
         roots: dict[int, SourceRoot],
         on_change: Callable[[], None],
         on_indexed: Callable[[int, str], None],
+        folder_stores: dict[int, FolderStore] | None = None,
     ) -> None:
         self._catalog = catalog
         self._roots = roots
         self._on_change = on_change
         self._on_indexed = on_indexed
+        self._folder_stores = folder_stores
         self._commands: queue.Queue[Command] = queue.Queue()
         self._scan_ids: dict[int, int] = {}
         self._has_pending = True
@@ -306,13 +308,21 @@ class Indexer:
         ).fetchall()
         if not rows:
             return False
-        done: list[int] = []
+        done: list[tuple[int, int]] = []
         for row in rows:
             if not self._commands.empty():
                 break
-            done.append(self._process_one(conn, row))
+            done.append((int(row["local_folder_id"]), self._process_one(conn, row)))
         if done:
-            tags.recompute_importance(conn, done)
+            if self._folder_stores:
+                by_lf: dict[int, list[int]] = {}
+                for lf_id, mid in done:
+                    by_lf.setdefault(lf_id, []).append(mid)
+                for lf_id, mids in by_lf.items():
+                    store = self._folder_stores.get(lf_id)
+                    if store is not None:
+                        tags.restore_folder_store(conn, lf_id, store, media_ids=mids)
+            tags.recompute_importance(conn, [mid for _, mid in done])
         self._on_change()
         return True
 

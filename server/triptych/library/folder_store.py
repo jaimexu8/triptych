@@ -15,7 +15,7 @@ from triptych.vault import KdfParams, SecretKey, VaultFile
 STORE_DIR = ".triptych"
 TAGS_DB = "tags.db"
 TRASH_DIR = "trash"
-FOLDER_SCHEMA = 1
+FOLDER_SCHEMA = 2
 
 _FOLDER_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS file_tag (
@@ -30,6 +30,11 @@ CREATE TABLE IF NOT EXISTS file_flag (
     rel_path TEXT PRIMARY KEY,
     content_hash TEXT,
     important INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS tag_def (
+    uid TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    color TEXT
 );
 """
 

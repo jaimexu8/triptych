@@ -263,7 +263,7 @@ class AppState:
             if media_type == "video":
                 assets.ensure(media_id, "reel", Priority.UPKEEP)
 
-        indexer = Indexer(catalog, roots, self.bump, on_indexed)
+        indexer = Indexer(catalog, roots, self.bump, on_indexed, folder_stores=stores)
         watcher = Watcher({k: r.path for k, r in roots.items()}, indexer.post) if self._start_background else None
         blobs = BlobStore(config.blobs_dir, key.derive("blobs"))
         warmer = Warmer(catalog, assets, self.bump)
@@ -331,7 +331,7 @@ class AppState:
         services.drive = client
         services.drive_reader = drive_reader
         services.assets.set_drive(client, drive_reader)
-        services.drive_sync = DriveSync(services.catalog, client, self.bump)
+        services.drive_sync = DriveSync(services.catalog, client, self.bump, folder_stores=services.folder_stores)
         services.drive_outbox = Outbox(services.catalog, client, self.bump, services.drive_sync.refresh_one)
         if self._start_background:
             services.drive_poller = DrivePoller(

@@ -1,4 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { markActive } from "../activity";
+import {
+  advancePlayback,
+  arbitrateAudio,
+  computeCrossfadeOpacities,
+  evaluateVideoPlayback,
+  jumpToSlide,
+  resolveVideoBounds,
+  type PlaybackState,
+} from "./playerLogic";
+import { computePanelCssRect } from "./projectGeometry";
 import type { Project, ProjectPanel, ProjectSlide } from "./types";
 
 interface Props {
@@ -7,319 +18,329 @@ interface Props {
   onClose: () => void;
 }
 
+const TICK_MS = 50;
+
 export function ProjectPlayer({ project, initialSlideIndex = 0, onClose }: Props) {
-  const [slideIndex, setSlideIndex] = useState(initialSlideIndex);
+  const slideCount = project.slides.length;
+  const startIdx = slideCount > 0 ? Math.max(0, Math.min(initialSlideIndex, slideCount - 1)) : 0;
+
+  const [playback, setPlayback] = useState<PlaybackState>({
+    slideIndex: startIdx,
+    elapsed: 0,
+    outgoingSlideIndex: null,
+    transitionElapsed: 0,
+  });
   const [playing, setPlaying] = useState(true);
-  const [elapsed, setElapsed] = useState(0);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [finishedState, setFinishedState] = useState<{ slideIndex: number; ids: number[] }>({
+    slideIndex: startIdx,
+    ids: [],
+  });
+
   const hideTimer = useRef<number | null>(null);
   const videoRefs = useRef<Map<number, HTMLVideoElement>>(new Map());
 
-  const currentSlide: ProjectSlide | undefined = project.slides[slideIndex];
+  const currentSlide: ProjectSlide | undefined = project.slides[playback.slideIndex];
+  const outgoingSlide: ProjectSlide | undefined =
+    playback.outgoingSlideIndex !== null ? project.slides[playback.outgoingSlideIndex] : undefined;
   const slideDuration = currentSlide?.effective_duration ?? project.default_image_duration;
 
-  // Next / Previous slide navigation
-  const nextSlide = useCallback(() => {
-    setSlideIndex((curr) => (curr + 1 < project.slides.length ? curr + 1 : 0));
-    setElapsed(0);
-  }, [project.slides.length]);
+  const finishedIds = useMemo(
+    () => new Set(finishedState.slideIndex === playback.slideIndex ? finishedState.ids : []),
+    [finishedState, playback.slideIndex],
+  );
 
-  const prevSlide = useCallback(() => {
-    setSlideIndex((curr) => (curr > 0 ? curr - 1 : project.slides.length - 1));
-    setElapsed(0);
-  }, [project.slides.length]);
+  const crossfade = computeCrossfadeOpacities(
+    playback.outgoingSlideIndex,
+    playback.transitionElapsed,
+    project.crossfade,
+  );
 
-  // Keyboard handler
+  const goNext = useCallback(() => {
+    setPlayback((prev) => jumpToSlide(prev, prev.slideIndex + 1, slideCount, project.crossfade));
+  }, [slideCount, project.crossfade]);
+
+  const goPrev = useCallback(() => {
+    setPlayback((prev) => jumpToSlide(prev, prev.slideIndex - 1, slideCount, project.crossfade));
+  }, [slideCount, project.crossfade]);
+
+  const showControls = useCallback(() => {
+    setControlsVisible(true);
+    if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => {
+      setControlsVisible(false);
+    }, 3000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hideTimer.current !== null) {
+        window.clearTimeout(hideTimer.current);
+        hideTimer.current = null;
+      }
+    };
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         onClose();
       } else if (e.key === " ") {
         e.preventDefault();
         setPlaying((p) => !p);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        nextSlide();
+        goNext();
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        prevSlide();
+        goPrev();
       }
     };
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     return () => {
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
     };
-  }, [nextSlide, prevSlide, onClose]);
+  }, [goNext, goPrev, onClose]);
 
-  // Slideshow playback timer
   useEffect(() => {
     if (!playing || !currentSlide) return;
-    const intervalMs = 100;
+    markActive();
+    let lastTick = performance.now();
     const timer = window.setInterval(() => {
-      setElapsed((prev) => {
-        const next = prev + intervalMs / 1000;
-        if (next >= slideDuration) {
-          nextSlide();
-          return 0;
-        }
-        return next;
-      });
-    }, intervalMs);
+      const now = performance.now();
+      const deltaSec = Math.min(0.25, Math.max(0, (now - lastTick) / 1000));
+      lastTick = now;
+      markActive();
+      setPlayback((prev) => advancePlayback(prev, deltaSec, slideDuration, slideCount, project.crossfade));
+    }, TICK_MS);
 
     return () => {
       window.clearInterval(timer);
     };
-  }, [playing, currentSlide, slideDuration, nextSlide]);
+  }, [playing, currentSlide, slideDuration, slideCount, project.crossfade]);
 
-  // Auto-hide controls overlay after 3 seconds of inactivity
-  const showControls = () => {
-    setControlsVisible(true);
-    if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
-    hideTimer.current = window.setTimeout(() => {
-      setControlsVisible(false);
-    }, 3000);
-  };
+  const markPanelFinished = useCallback((slideIdx: number, panelId: number) => {
+    setFinishedState((prev) => {
+      const base = prev.slideIndex === slideIdx ? prev.ids : [];
+      if (base.includes(panelId)) return prev;
+      return { slideIndex: slideIdx, ids: [...base, panelId] };
+    });
+  }, []);
 
-  // Video sync and audio arbitration
+  const syncVideoElement = useCallback(
+    (panel: ProjectPanel, vid: HTMLVideoElement, slideIdx: number) => {
+      const decision = evaluateVideoPlayback(panel, vid.currentTime, vid.ended, vid.duration);
+      if (decision.seekTo !== null && Math.abs(vid.currentTime - decision.seekTo) > 0.03) {
+        vid.currentTime = decision.seekTo;
+      }
+      if (decision.shouldPause) {
+        vid.pause();
+      } else if (decision.seekTo !== null && playing) {
+        void vid.play().catch(() => undefined);
+      }
+      if (decision.isFinished) {
+        markPanelFinished(slideIdx, panel.id);
+      }
+    },
+    [playing, markPanelFinished],
+  );
+
   useEffect(() => {
     if (!currentSlide) return;
-    // Audio rule: first unmuted or earliest video gets sound, others muted
-    const videoPanels = currentSlide.panels.filter((pa) => pa.media?.type === "video");
-    const primaryAudioId = videoPanels.find((p) => p.unmuted)?.id ?? videoPanels[0]?.id;
 
-    videoPanels.forEach((pa) => {
+    const { audiblePanelIds } = arbitrateAudio(
+      currentSlide.panels.map((pa) => ({
+        id: pa.id,
+        panel_index: pa.panel_index,
+        geometry: { x: pa.geometry.x, y: pa.geometry.y },
+        isVideo: pa.media?.type === "video",
+        unmuted: pa.unmuted,
+        loop: pa.loop,
+        isFinished: finishedIds.has(pa.id),
+      })),
+    );
+
+    for (const pa of currentSlide.panels) {
+      if (pa.media?.type !== "video") continue;
       const vid = videoRefs.current.get(pa.id);
-      if (vid) {
-        vid.muted = pa.id !== primaryAudioId && !pa.unmuted;
-        if (pa.in_point !== null && vid.currentTime < pa.in_point) {
-          vid.currentTime = pa.in_point;
-        }
-        if (playing) {
-          void vid.play().catch(() => undefined);
-        } else {
-          vid.pause();
-        }
+      if (!vid) continue;
+
+      vid.muted = !audiblePanelIds.has(pa.id);
+      const { start } = resolveVideoBounds(pa, vid.duration);
+      if (vid.readyState >= 1 && vid.currentTime < start - 0.02) {
+        vid.currentTime = start;
       }
-    });
-  }, [slideIndex, playing, currentSlide]);
+
+      if (playing && !finishedIds.has(pa.id)) {
+        void vid.play().catch(() => undefined);
+      } else {
+        vid.pause();
+      }
+    }
+  }, [currentSlide, playing, finishedIds]);
+
+  const registerVideo = useCallback((panelId: number, el: HTMLVideoElement | null) => {
+    if (el) videoRefs.current.set(panelId, el);
+    else videoRefs.current.delete(panelId);
+  }, []);
 
   if (!currentSlide) return null;
 
-  return (
+  const renderSlideLayer = (slide: ProjectSlide, interactive: boolean, opacity: number) => (
     <div
-      className="project-player"
-      onMouseMove={showControls}
-      onClick={() => {
-        showControls();
-      }}
+      key={`${interactive ? "in" : "out"}-${String(slide.id)}`}
+      className="player-slide-layer"
       style={{
-        position: "fixed",
-        inset: 0,
-        background: project.bg_color || "#000",
-        zIndex: 9999,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        overflow: "hidden",
-        cursor: controlsVisible ? "default" : "none",
+        background: project.bg_color || "var(--bg)",
+        padding: `${String(project.margin)}px`,
+        opacity,
       }}
     >
-      {/* Slide Canvas */}
+      <div className="player-canvas-inner">
+        {slide.panels.map((panel: ProjectPanel) => {
+          const cssRect = computePanelCssRect(panel.geometry, project.gap);
+          const fit = panel.fit ?? project.default_fit;
+          const objectPosition = `${String(panel.focal_x * 100)}% ${String(panel.focal_y * 100)}%`;
+
+          return (
+            <div key={panel.id} className="player-panel" style={cssRect}>
+              {panel.media ? (
+                panel.media.type === "video" ? (
+                  <video
+                    ref={
+                      interactive
+                        ? (el) => {
+                            registerVideo(panel.id, el);
+                          }
+                        : undefined
+                    }
+                    className="player-panel-media"
+                    src={`/api/media/${String(panel.media.id)}/stream`}
+                    muted={!interactive}
+                    playsInline
+                    autoPlay={interactive && playing}
+                    style={{ objectFit: fit, objectPosition }}
+                    onLoadedMetadata={
+                      interactive
+                        ? (e) => {
+                            const vid = e.currentTarget;
+                            const { start } = resolveVideoBounds(panel, vid.duration);
+                            if (start > 0 && vid.currentTime < start) {
+                              vid.currentTime = start;
+                            }
+                          }
+                        : undefined
+                    }
+                    onTimeUpdate={
+                      interactive
+                        ? (e) => {
+                            syncVideoElement(panel, e.currentTarget, playback.slideIndex);
+                          }
+                        : undefined
+                    }
+                    onEnded={
+                      interactive
+                        ? (e) => {
+                            syncVideoElement(panel, e.currentTarget, playback.slideIndex);
+                          }
+                        : undefined
+                    }
+                  />
+                ) : (
+                  <img
+                    className="player-panel-media"
+                    src={`/api/media/${String(panel.media.id)}/file`}
+                    alt={panel.media.name}
+                    style={{ objectFit: fit, objectPosition }}
+                  />
+                )
+              ) : panel.source_deleted ? (
+                <div className="player-panel-deleted">Source deleted</div>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  const progressPct = Math.min(100, (playback.elapsed / Math.max(0.1, slideDuration)) * 100);
+
+  return (
+    <div
+      className={controlsVisible ? "project-player" : "project-player controls-hidden"}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Playing ${project.name}`}
+      onMouseMove={showControls}
+      onClick={showControls}
+    >
       <div
-        className="player-canvas"
+        className="player-canvas-wrap"
         style={{
-          width: "100%",
-          height: "100%",
-          position: "relative",
-          padding: `${String(project.margin)}px`,
-          boxSizing: "border-box",
+          aspectRatio: `${String(project.width)} / ${String(project.height)}`,
+          width: `min(100vw, calc(100vh * ${String(project.width)} / ${String(project.height)}))`,
+          height: `min(100vh, calc(100vw * ${String(project.height)} / ${String(project.width)}))`,
         }}
       >
-        <div style={{ position: "relative", width: "100%", height: "100%" }}>
-          {currentSlide.panels.map((panel: ProjectPanel) => {
-            const { x, y, w, h } = panel.geometry;
-            const fit = panel.fit ?? project.default_fit;
-            const focalX = `${String(panel.focal_x * 100)}%`;
-            const focalY = `${String(panel.focal_y * 100)}%`;
-
-            // Gap adjustment
-            const halfGap = project.gap / 2;
-            const leftStyle = `calc(${String(x * 100)}% + ${String(x > 0 ? halfGap : 0)}px)`;
-            const topStyle = `calc(${String(y * 100)}% + ${String(y > 0 ? halfGap : 0)}px)`;
-            const widthStyle = `calc(${String(w * 100)}% - ${String(project.gap * (1 - w))}px)`;
-            const heightStyle = `calc(${String(h * 100)}% - ${String(project.gap * (1 - h))}px)`;
-
-            return (
-              <div
-                key={panel.id}
-                style={{
-                  position: "absolute",
-                  left: leftStyle,
-                  top: topStyle,
-                  width: widthStyle,
-                  height: heightStyle,
-                  overflow: "hidden",
-                  background: "rgba(255,255,255,0.03)",
-                }}
-              >
-                {panel.media ? (
-                  panel.media.type === "video" ? (
-                    <video
-                      ref={(el) => {
-                        if (el) videoRefs.current.set(panel.id, el);
-                        else videoRefs.current.delete(panel.id);
-                      }}
-                      src={`/api/media/${String(panel.media.id)}/stream`}
-                      loop={panel.loop}
-                      playsInline
-                      autoPlay={playing}
-                      style={{
-                        width: "100%",
-                        height: "100%",
-                        objectFit: fit,
-                        objectPosition: `${focalX} ${focalY}`,
-                      }}
-                    />
-                  ) : (
-                    <img
-                      src={`/api/media/${String(panel.media.id)}/file`}
-                      alt={panel.media.name}
-                      style={{
-                        width: "100%",
-                        height: "100%",
-                        objectFit: fit,
-                        objectPosition: `${focalX} ${focalY}`,
-                      }}
-                    />
-                  )
-                ) : panel.source_deleted ? (
-                  <div
-                    style={{
-                      height: "100%",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      color: "#f66",
-                      fontSize: 13,
-                    }}
-                  >
-                    Source deleted
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
+        {crossfade.active && outgoingSlide && renderSlideLayer(outgoingSlide, false, crossfade.outgoing)}
+        {renderSlideLayer(currentSlide, true, crossfade.incoming)}
       </div>
 
-      {/* Floating Controls Overlay */}
       {controlsVisible && (
         <div
           className="player-controls"
-          style={{
-            position: "absolute",
-            bottom: 0,
-            left: 0,
-            right: 0,
-            background: "linear-gradient(transparent, rgba(0,0,0,0.85))",
-            padding: "24px 32px 16px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 12,
-            transition: "opacity 0.2s ease",
+          onClick={(e) => {
+            e.stopPropagation();
           }}
         >
-          {/* Progress Bar */}
-          <div
-            style={{
-              width: "100%",
-              height: 4,
-              background: "rgba(255,255,255,0.2)",
-              borderRadius: 2,
-              overflow: "hidden",
-            }}
-          >
-            <div
-              style={{
-                width: `${String(Math.min(100, (elapsed / slideDuration) * 100))}%`,
-                height: "100%",
-                background: "var(--color-accent, #4f8cf6)",
-                transition: "width 0.1s linear",
-              }}
-            />
+          <div className="player-progress">
+            <div className="player-progress-bar" style={{ width: `${String(progressPct)}%` }} />
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", color: "#fff" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <div className="player-controls-row">
+            <div className="player-transport">
               <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  prevSlide();
-                }}
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  color: "#fff",
-                  fontSize: 18,
-                  cursor: "pointer",
-                }}
+                type="button"
+                aria-label="Previous slide"
                 title="Previous slide (Left Arrow)"
+                onClick={goPrev}
               >
-                ◀
+                ‹
               </button>
               <button
-                onClick={(e) => {
-                  e.stopPropagation();
+                type="button"
+                className="primary"
+                aria-label={playing ? "Pause" : "Play"}
+                title={playing ? "Pause (Space)" : "Play (Space)"}
+                onClick={() => {
                   setPlaying((p) => !p);
                 }}
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  color: "#fff",
-                  fontSize: 20,
-                  cursor: "pointer",
-                }}
-                title={playing ? "Pause (Space)" : "Play (Space)"}
               >
-                {playing ? "⏸" : "▶"}
+                {playing ? "Pause" : "Play"}
               </button>
               <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  nextSlide();
-                }}
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  color: "#fff",
-                  fontSize: 18,
-                  cursor: "pointer",
-                }}
+                type="button"
+                aria-label="Next slide"
                 title="Next slide (Right Arrow)"
+                onClick={goNext}
               >
-                ▶
+                ›
               </button>
 
-              <span style={{ fontSize: 13, color: "#ccc", marginLeft: 8 }}>
-                Slide {slideIndex + 1} of {project.slides.length} · {elapsed.toFixed(1)}s / {slideDuration.toFixed(1)}s
+              <span className="player-status">
+                Slide {playback.slideIndex + 1} of {slideCount} · {playback.elapsed.toFixed(1)}s /{" "}
+                {slideDuration.toFixed(1)}s
               </span>
             </div>
 
             <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onClose();
-              }}
-              style={{
-                background: "rgba(255,255,255,0.15)",
-                border: "none",
-                color: "#fff",
-                padding: "6px 14px",
-                borderRadius: 4,
-                cursor: "pointer",
-                fontSize: 13,
-              }}
+              type="button"
+              aria-label="Exit playback"
               title="Exit fullscreen (Esc)"
+              onClick={onClose}
             >
               Exit (Esc)
             </button>

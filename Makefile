@@ -37,6 +37,6 @@ e2e: setup
 image:
 	docker build --target app -t triptych:check .
 
-full: check web-build e2e
-	uv run pytest -q -m slow
+full: check e2e
+	uv run pytest -q -n auto -m slow
 	$(MAKE) image

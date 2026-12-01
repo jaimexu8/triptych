@@ -28,6 +28,10 @@ class ExportError(Exception):
     pass
 
 
+class ExportCancelledError(ExportError):
+    pass
+
+
 @dataclass(frozen=True)
 class PanelRect:
     left: int
@@ -62,21 +66,20 @@ def compute_panel_rect(
     margin: int,
     geom: dict[str, float],
 ) -> PanelRect:
+    # Same math as web/src/library/projectGeometry.ts computePanelPixelRect.
     x = float(geom.get("x", 0.0))
     y = float(geom.get("y", 0.0))
     w = float(geom.get("w", 1.0))
     h = float(geom.get("h", 1.0))
 
-    inner_w = canvas_w - 2 * margin
-    inner_h = canvas_h - 2 * margin
-    half_gap = gap / 2.0
+    inner_w = max(0, canvas_w - 2 * margin)
+    inner_h = max(0, canvas_h - 2 * margin)
+    left = round(margin + x * (inner_w + gap))
+    top = round(margin + y * (inner_h + gap))
+    width = max(1, round(w * (inner_w + gap) - gap))
+    height = max(1, round(h * (inner_h + gap) - gap))
 
-    left = round(margin + (x * inner_w) + (half_gap if x > 0 else 0.0))
-    top = round(margin + (y * inner_h) + (half_gap if y > 0 else 0.0))
-    width = round((w * inner_w) - (gap * (1.0 - w)))
-    height = round((h * inner_h) - (gap * (1.0 - h)))
-
-    return PanelRect(left=left, top=top, width=max(1, width), height=max(1, height))
+    return PanelRect(left=left, top=top, width=width, height=height)
 
 
 def suggest_export_formats(project: dict[str, Any]) -> dict[str, Any]:
@@ -627,7 +630,7 @@ def run_export_job(services: Services, job_id: int, exports_dir: Path) -> None:
     def progress_cb(val: float) -> None:
         cur = conn.execute("SELECT status FROM export_job WHERE id = ?", (job_id,)).fetchone()
         if cur and cur["status"] == "cancelled":
-            raise ExportError("Export cancelled by user")
+            raise ExportCancelledError("Export cancelled by user")
         update_export_job(conn, job_id, progress=min(0.99, max(0.05, val)))
 
     try:
@@ -681,7 +684,12 @@ def run_export_job(services: Services, job_id: int, exports_dir: Path) -> None:
         else:
             raise ExportError(f"Unsupported export format: {fmt}")
 
+        cur = conn.execute("SELECT status FROM export_job WHERE id = ?", (job_id,)).fetchone()
+        if cur and cur["status"] == "cancelled":
+            return
         update_export_job(conn, job_id, status="completed", progress=1.0, output_path=str(out_file))
+    except ExportCancelledError:
+        update_export_job(conn, job_id, status="cancelled")
     except Exception as exc:
         log.exception("Export job %d failed", job_id)
         update_export_job(conn, job_id, status="failed", error=str(exc))

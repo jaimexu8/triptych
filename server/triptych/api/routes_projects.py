@@ -277,11 +277,15 @@ def change_slide_endpoint(
 ) -> dict[str, Any]:
     conn = services.catalog.conn()
     with services.edits:
-        if body.layout_preset is not None:
-            projects.change_slide_layout(conn, project_id, slide_id, body.layout_preset, _rects(body.custom_layout))
-        if "duration_override" in body.model_fields_set:
-            projects.update_slide_duration(conn, project_id, slide_id, body.duration_override)
-        return projects.get_project(conn, project_id)
+        try:
+            projects.require_slide(conn, project_id, slide_id)
+            if body.layout_preset is not None:
+                projects.change_slide_layout(conn, project_id, slide_id, body.layout_preset, _rects(body.custom_layout))
+            if "duration_override" in body.model_fields_set:
+                projects.update_slide_duration(conn, project_id, slide_id, body.duration_override)
+            return projects.get_project(conn, project_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.patch("/{project_id}/panels/{panel_id}")

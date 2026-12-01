@@ -323,7 +323,7 @@ def reshuffle(
             projects.require_slide(conn, project_id, slide_id)
         rows = _panels_of_project(conn, project_id, slide_id)
         targets = {int(r["id"]) for r in rows if not _is_kept(r, keep_manual_picks)}
-        conn.executemany("UPDATE panel SET media_id = NULL WHERE id = ?", [(t,) for t in targets])
+        conn.executemany("UPDATE panel SET media_id = NULL, manual_pick = 0 WHERE id = ?", [(t,) for t in targets])
         picker = Picker(conn, new_seed(), normalize_rule(library_filter))
         _, warnings = _refill(conn, project_id, rows, targets, picker, random=True)
     return projects.get_project(conn, project_id), warnings

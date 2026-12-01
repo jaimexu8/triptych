@@ -22,7 +22,7 @@ typecheck: setup
 	cd web && npm run --silent typecheck
 
 test: setup
-	uv run pytest -q
+	uv run pytest -q -n auto
 	cd web && npm run --silent test
 
 check: lint typecheck test

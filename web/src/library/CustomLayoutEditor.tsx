@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { getJson, send } from "../api";
 import { Modal } from "./Modal";
 import {
@@ -14,7 +14,7 @@ interface Props {
   canvasWidth: number;
   canvasHeight: number;
   initialPanels: readonly ProjectPanelGeometry[];
-  onApply: (panels: ProjectPanelGeometry[]) => Promise<void>;
+  onApply: (panels: ProjectPanelGeometry[]) => Promise<boolean>;
   onToast: (message: string) => void;
   onClose: () => void;
 }
@@ -61,13 +61,11 @@ export function CustomLayoutEditor({
   };
 
   const removeSelected = () => {
-    setPanels((prev) => {
-      const next = removePanelRect(prev, safeSelected);
-      if (next.length < prev.length) {
-        setSelectedIndex((i) => Math.max(0, i - 1));
-      }
-      return next;
-    });
+    const next = removePanelRect(panels, safeSelected);
+    if (next.length < panels.length) {
+      setPanels(next);
+      setSelectedIndex(Math.max(0, safeSelected - 1));
+    }
   };
 
   const reset = () => {
@@ -124,8 +122,8 @@ export function CustomLayoutEditor({
   const apply = async () => {
     setApplying(true);
     try {
-      await onApply(panels);
-      onClose();
+      const ok = await onApply(panels);
+      if (ok) onClose();
     } finally {
       setApplying(false);
     }
@@ -186,7 +184,12 @@ export function CustomLayoutEditor({
         <div
           ref={canvasRef}
           className="custom-layout-canvas"
-          style={{ aspectRatio: `${String(canvasWidth)} / ${String(canvasHeight)}` }}
+          style={
+            {
+              "--canvas-w": canvasWidth,
+              "--canvas-h": canvasHeight,
+            } as CSSProperties
+          }
         >
           {panels.map((p, idx) => (
             <button

@@ -2,9 +2,43 @@ import type { ProjectPanel } from "./types";
 
 export interface PlaybackState {
   slideIndex: number;
+  entrySeq: number;
   elapsed: number;
   outgoingSlideIndex: number | null;
+  outgoingEntrySeq: number | null;
   transitionElapsed: number;
+  finishedPanelIds: readonly number[];
+}
+
+export function createPlaybackState(slideIndex: number): PlaybackState {
+  return {
+    slideIndex,
+    entrySeq: 0,
+    elapsed: 0,
+    outgoingSlideIndex: null,
+    outgoingEntrySeq: null,
+    transitionElapsed: 0,
+    finishedPanelIds: [],
+  };
+}
+
+export function clampCrossfadeSec(crossfadeSec: number): number {
+  if (!Number.isFinite(crossfadeSec)) return 0;
+  return Math.min(1, Math.max(0, crossfadeSec));
+}
+
+export function markPanelFinished(
+  state: PlaybackState,
+  entrySeq: number,
+  panelId: number,
+): PlaybackState {
+  if (state.entrySeq !== entrySeq || state.finishedPanelIds.includes(panelId)) {
+    return state;
+  }
+  return {
+    ...state,
+    finishedPanelIds: [...state.finishedPanelIds, panelId],
+  };
 }
 
 export interface VideoBounds {
@@ -33,25 +67,31 @@ export function advancePlayback(
 ): PlaybackState {
   if (slideCount <= 0 || deltaSec <= 0) return state;
   const safeDuration = Math.max(0.1, slideDuration);
+  const safeCrossfade = clampCrossfadeSec(crossfadeSec);
   const nextElapsed = state.elapsed + deltaSec;
   const nextTransition = state.outgoingSlideIndex !== null ? state.transitionElapsed + deltaSec : 0;
 
   if (nextElapsed >= safeDuration) {
     const nextSlideIndex = state.slideIndex + 1 < slideCount ? state.slideIndex + 1 : 0;
-    const useCrossfade = crossfadeSec > 0 && slideCount > 1;
+    const useCrossfade = safeCrossfade > 0 && slideCount > 1;
     return {
       slideIndex: nextSlideIndex,
+      entrySeq: state.entrySeq + 1,
       elapsed: 0,
       outgoingSlideIndex: useCrossfade ? state.slideIndex : null,
+      outgoingEntrySeq: useCrossfade ? state.entrySeq : null,
       transitionElapsed: 0,
+      finishedPanelIds: [],
     };
   }
 
-  const keepOutgoing = state.outgoingSlideIndex !== null && crossfadeSec > 0 && nextTransition < crossfadeSec;
+  const keepOutgoing =
+    state.outgoingSlideIndex !== null && safeCrossfade > 0 && nextTransition < safeCrossfade;
   return {
-    slideIndex: state.slideIndex,
+    ...state,
     elapsed: nextElapsed,
     outgoingSlideIndex: keepOutgoing ? state.outgoingSlideIndex : null,
+    outgoingEntrySeq: keepOutgoing ? state.outgoingEntrySeq : null,
     transitionElapsed: keepOutgoing ? nextTransition : 0,
   };
 }
@@ -64,12 +104,16 @@ export function jumpToSlide(
 ): PlaybackState {
   if (slideCount <= 0) return state;
   const normalized = ((targetSlideIndex % slideCount) + slideCount) % slideCount;
-  const useCrossfade = crossfadeSec > 0 && normalized !== state.slideIndex;
+  const safeCrossfade = clampCrossfadeSec(crossfadeSec);
+  const useCrossfade = safeCrossfade > 0 && normalized !== state.slideIndex;
   return {
     slideIndex: normalized,
+    entrySeq: state.entrySeq + 1,
     elapsed: 0,
     outgoingSlideIndex: useCrossfade ? state.slideIndex : null,
+    outgoingEntrySeq: useCrossfade ? state.entrySeq : null,
     transitionElapsed: 0,
+    finishedPanelIds: [],
   };
 }
 
@@ -78,11 +122,8 @@ export function computeCrossfadeOpacities(
   transitionElapsed: number,
   crossfadeSec: number,
 ): CrossfadeOpacities {
-  if (outgoingSlideIndex === null || crossfadeSec <= 0) {
-    return { incoming: 1, outgoing: 0, active: false };
-  }
-  const clampedCrossfade = Math.min(1, Math.max(0, crossfadeSec));
-  if (clampedCrossfade <= 0 || transitionElapsed >= clampedCrossfade) {
+  const clampedCrossfade = clampCrossfadeSec(crossfadeSec);
+  if (outgoingSlideIndex === null || clampedCrossfade <= 0 || transitionElapsed >= clampedCrossfade) {
     return { incoming: 1, outgoing: 0, active: false };
   }
   const progress = Math.max(0, Math.min(1, transitionElapsed / clampedCrossfade));

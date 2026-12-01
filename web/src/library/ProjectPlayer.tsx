@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { markActive } from "../activity";
 import {
   advancePlayback,
   arbitrateAudio,
   computeCrossfadeOpacities,
+  createPlaybackState,
   evaluateVideoPlayback,
   jumpToSlide,
+  markPanelFinished,
   resolveVideoBounds,
   type PlaybackState,
 } from "./playerLogic";
@@ -24,31 +26,34 @@ export function ProjectPlayer({ project, initialSlideIndex = 0, onClose }: Props
   const slideCount = project.slides.length;
   const startIdx = slideCount > 0 ? Math.max(0, Math.min(initialSlideIndex, slideCount - 1)) : 0;
 
-  const [playback, setPlayback] = useState<PlaybackState>({
-    slideIndex: startIdx,
-    elapsed: 0,
-    outgoingSlideIndex: null,
-    transitionElapsed: 0,
-  });
+  const [playback, setPlayback] = useState<PlaybackState>(() => createPlaybackState(startIdx));
   const [playing, setPlaying] = useState(true);
   const [controlsVisible, setControlsVisible] = useState(true);
-  const [finishedState, setFinishedState] = useState<{ slideIndex: number; ids: number[] }>({
-    slideIndex: startIdx,
-    ids: [],
-  });
 
   const hideTimer = useRef<number | null>(null);
-  const videoRefs = useRef<Map<number, HTMLVideoElement>>(new Map());
+  const videoRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
 
   const currentSlide: ProjectSlide | undefined = project.slides[playback.slideIndex];
   const outgoingSlide: ProjectSlide | undefined =
     playback.outgoingSlideIndex !== null ? project.slides[playback.outgoingSlideIndex] : undefined;
   const slideDuration = currentSlide?.effective_duration ?? project.default_image_duration;
 
-  const finishedIds = useMemo(
-    () => new Set(finishedState.slideIndex === playback.slideIndex ? finishedState.ids : []),
-    [finishedState, playback.slideIndex],
-  );
+  const finishedIds = useMemo(() => new Set(playback.finishedPanelIds), [playback.finishedPanelIds]);
+
+  const audiblePanelIds = useMemo(() => {
+    if (!currentSlide) return new Set<number>();
+    return arbitrateAudio(
+      currentSlide.panels.map((pa) => ({
+        id: pa.id,
+        panel_index: pa.panel_index,
+        geometry: { x: pa.geometry.x, y: pa.geometry.y },
+        isVideo: pa.media?.type === "video",
+        unmuted: pa.unmuted,
+        loop: pa.loop,
+        isFinished: finishedIds.has(pa.id),
+      })),
+    ).audiblePanelIds;
+  }, [currentSlide, finishedIds]);
 
   const crossfade = computeCrossfadeOpacities(
     playback.outgoingSlideIndex,
@@ -64,28 +69,33 @@ export function ProjectPlayer({ project, initialSlideIndex = 0, onClose }: Props
     setPlayback((prev) => jumpToSlide(prev, prev.slideIndex - 1, slideCount, project.crossfade));
   }, [slideCount, project.crossfade]);
 
-  const showControls = useCallback(() => {
-    setControlsVisible(true);
+  const scheduleHideControls = useCallback(() => {
     if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
     hideTimer.current = window.setTimeout(() => {
       setControlsVisible(false);
     }, 3000);
   }, []);
 
+  const showControls = useCallback(() => {
+    setControlsVisible(true);
+    scheduleHideControls();
+  }, [scheduleHideControls]);
+
   useEffect(() => {
+    scheduleHideControls();
     return () => {
       if (hideTimer.current !== null) {
         window.clearTimeout(hideTimer.current);
         hideTimer.current = null;
       }
     };
-  }, []);
+  }, [scheduleHideControls]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         onClose();
       } else if (e.key === " ") {
         e.preventDefault();
@@ -121,16 +131,8 @@ export function ProjectPlayer({ project, initialSlideIndex = 0, onClose }: Props
     };
   }, [playing, currentSlide, slideDuration, slideCount, project.crossfade]);
 
-  const markPanelFinished = useCallback((slideIdx: number, panelId: number) => {
-    setFinishedState((prev) => {
-      const base = prev.slideIndex === slideIdx ? prev.ids : [];
-      if (base.includes(panelId)) return prev;
-      return { slideIndex: slideIdx, ids: [...base, panelId] };
-    });
-  }, []);
-
   const syncVideoElement = useCallback(
-    (panel: ProjectPanel, vid: HTMLVideoElement, slideIdx: number) => {
+    (panel: ProjectPanel, vid: HTMLVideoElement, entrySeq: number) => {
       const decision = evaluateVideoPlayback(panel, vid.currentTime, vid.ended, vid.duration);
       if (decision.seekTo !== null && Math.abs(vid.currentTime - decision.seekTo) > 0.03) {
         vid.currentTime = decision.seekTo;
@@ -141,30 +143,28 @@ export function ProjectPlayer({ project, initialSlideIndex = 0, onClose }: Props
         void vid.play().catch(() => undefined);
       }
       if (decision.isFinished) {
-        markPanelFinished(slideIdx, panel.id);
+        setPlayback((prev) => markPanelFinished(prev, entrySeq, panel.id));
       }
     },
-    [playing, markPanelFinished],
+    [playing],
   );
 
   useEffect(() => {
-    if (!currentSlide) return;
+    if (outgoingSlide && playback.outgoingEntrySeq !== null) {
+      for (const pa of outgoingSlide.panels) {
+        if (pa.media?.type !== "video") continue;
+        const vid = videoRefs.current.get(`${String(playback.outgoingEntrySeq)}:${String(pa.id)}`);
+        if (!vid) continue;
+        vid.muted = true;
+        vid.pause();
+      }
+    }
 
-    const { audiblePanelIds } = arbitrateAudio(
-      currentSlide.panels.map((pa) => ({
-        id: pa.id,
-        panel_index: pa.panel_index,
-        geometry: { x: pa.geometry.x, y: pa.geometry.y },
-        isVideo: pa.media?.type === "video",
-        unmuted: pa.unmuted,
-        loop: pa.loop,
-        isFinished: finishedIds.has(pa.id),
-      })),
-    );
+    if (!currentSlide) return;
 
     for (const pa of currentSlide.panels) {
       if (pa.media?.type !== "video") continue;
-      const vid = videoRefs.current.get(pa.id);
+      const vid = videoRefs.current.get(`${String(playback.entrySeq)}:${String(pa.id)}`);
       if (!vid) continue;
 
       vid.muted = !audiblePanelIds.has(pa.id);
@@ -179,28 +179,63 @@ export function ProjectPlayer({ project, initialSlideIndex = 0, onClose }: Props
         vid.pause();
       }
     }
-  }, [currentSlide, playing, finishedIds]);
+  }, [
+    currentSlide,
+    outgoingSlide,
+    playback.entrySeq,
+    playback.outgoingEntrySeq,
+    playing,
+    finishedIds,
+    audiblePanelIds,
+  ]);
 
-  const registerVideo = useCallback((panelId: number, el: HTMLVideoElement | null) => {
-    if (el) videoRefs.current.set(panelId, el);
-    else videoRefs.current.delete(panelId);
+  const registerVideo = useCallback((entrySeq: number, panelId: number, el: HTMLVideoElement | null) => {
+    const key = `${String(entrySeq)}:${String(panelId)}`;
+    if (el) videoRefs.current.set(key, el);
+    else videoRefs.current.delete(key);
   }, []);
 
   if (!currentSlide) return null;
 
-  const renderSlideLayer = (slide: ProjectSlide, interactive: boolean, opacity: number) => (
+  const layers: { slide: ProjectSlide; entrySeq: number; interactive: boolean; opacity: number }[] = [];
+  if (crossfade.active && outgoingSlide && playback.outgoingEntrySeq !== null) {
+    layers.push({
+      slide: outgoingSlide,
+      entrySeq: playback.outgoingEntrySeq,
+      interactive: false,
+      opacity: crossfade.outgoing,
+    });
+  }
+  layers.push({
+    slide: currentSlide,
+    entrySeq: playback.entrySeq,
+    interactive: true,
+    opacity: crossfade.incoming,
+  });
+
+  const renderSlideLayer = (
+    slide: ProjectSlide,
+    entrySeq: number,
+    interactive: boolean,
+    opacity: number,
+  ) => (
     <div
-      key={`${interactive ? "in" : "out"}-${String(slide.id)}`}
+      key={`entry-${String(entrySeq)}`}
       className="player-slide-layer"
       style={{
         background: project.bg_color || "var(--bg)",
-        padding: `${String(project.margin)}px`,
         opacity,
       }}
     >
       <div className="player-canvas-inner">
         {slide.panels.map((panel: ProjectPanel) => {
-          const cssRect = computePanelCssRect(panel.geometry, project.gap);
+          const cssRect = computePanelCssRect(
+            panel.geometry,
+            project.width,
+            project.height,
+            project.margin,
+            project.gap,
+          );
           const fit = panel.fit ?? project.default_fit;
           const objectPosition = `${String(panel.focal_x * 100)}% ${String(panel.focal_y * 100)}%`;
 
@@ -209,16 +244,12 @@ export function ProjectPlayer({ project, initialSlideIndex = 0, onClose }: Props
               {panel.media ? (
                 panel.media.type === "video" ? (
                   <video
-                    ref={
-                      interactive
-                        ? (el) => {
-                            registerVideo(panel.id, el);
-                          }
-                        : undefined
-                    }
+                    ref={(el) => {
+                      registerVideo(entrySeq, panel.id, el);
+                    }}
                     className="player-panel-media"
                     src={`/api/media/${String(panel.media.id)}/stream`}
-                    muted={!interactive}
+                    muted={!interactive || !audiblePanelIds.has(panel.id)}
                     playsInline
                     autoPlay={interactive && playing}
                     style={{ objectFit: fit, objectPosition }}
@@ -236,14 +267,14 @@ export function ProjectPlayer({ project, initialSlideIndex = 0, onClose }: Props
                     onTimeUpdate={
                       interactive
                         ? (e) => {
-                            syncVideoElement(panel, e.currentTarget, playback.slideIndex);
+                            syncVideoElement(panel, e.currentTarget, entrySeq);
                           }
                         : undefined
                     }
                     onEnded={
                       interactive
                         ? (e) => {
-                            syncVideoElement(panel, e.currentTarget, playback.slideIndex);
+                            syncVideoElement(panel, e.currentTarget, entrySeq);
                           }
                         : undefined
                     }
@@ -279,14 +310,14 @@ export function ProjectPlayer({ project, initialSlideIndex = 0, onClose }: Props
     >
       <div
         className="player-canvas-wrap"
-        style={{
-          aspectRatio: `${String(project.width)} / ${String(project.height)}`,
-          width: `min(100vw, calc(100vh * ${String(project.width)} / ${String(project.height)}))`,
-          height: `min(100vh, calc(100vw * ${String(project.height)} / ${String(project.width)}))`,
-        }}
+        style={
+          {
+            "--canvas-w": project.width,
+            "--canvas-h": project.height,
+          } as CSSProperties
+        }
       >
-        {crossfade.active && outgoingSlide && renderSlideLayer(outgoingSlide, false, crossfade.outgoing)}
-        {renderSlideLayer(currentSlide, true, crossfade.incoming)}
+        {layers.map((layer) => renderSlideLayer(layer.slide, layer.entrySeq, layer.interactive, layer.opacity))}
       </div>
 
       {controlsVisible && (

@@ -19,6 +19,20 @@ export interface LayoutPresetOption {
   label: string;
 }
 
+export interface CanvasPreset {
+  id: string;
+  label: string;
+  width: number;
+  height: number;
+}
+
+export const CANVAS_PRESETS: readonly CanvasPreset[] = [
+  { id: "16:9", label: "16:9 Widescreen (1920 × 1080)", width: 1920, height: 1080 },
+  { id: "4:3", label: "4:3 Classic (1440 × 1080)", width: 1440, height: 1080 },
+  { id: "1:1", label: "1:1 Square (1080 × 1080)", width: 1080, height: 1080 },
+  { id: "9:16", label: "9:16 Vertical (1080 × 1920)", width: 1080, height: 1920 },
+];
+
 export const LAYOUT_PRESET_OPTIONS: readonly LayoutPresetOption[] = [
   { id: "row-2", label: "2-up" },
   { id: "row-3", label: "3-up" },
@@ -79,12 +93,21 @@ export function computePanelPixelRect(
   };
 }
 
-export function computePanelCssRect(panel: ProjectPanelGeometry, gap: number): PanelCssRect {
+export function computePanelCssRect(
+  panel: ProjectPanelGeometry,
+  canvasWidth: number,
+  canvasHeight: number,
+  margin: number,
+  gap: number,
+): PanelCssRect {
+  const rect = computePanelPixelRect(panel, canvasWidth, canvasHeight, margin, gap);
+  const safeW = canvasWidth > 0 ? canvasWidth : 1;
+  const safeH = canvasHeight > 0 ? canvasHeight : 1;
   return {
-    left: `calc(${String(panel.x * 100)}% + ${String(panel.x * gap)}px)`,
-    top: `calc(${String(panel.y * 100)}% + ${String(panel.y * gap)}px)`,
-    width: `calc(${String(panel.w * 100)}% - ${String((1 - panel.w) * gap)}px)`,
-    height: `calc(${String(panel.h * 100)}% - ${String((1 - panel.h) * gap)}px)`,
+    left: `${String((rect.left / safeW) * 100)}%`,
+    top: `${String((rect.top / safeH) * 100)}%`,
+    width: `${String((rect.width / safeW) * 100)}%`,
+    height: `${String((rect.height / safeH) * 100)}%`,
   };
 }
 

@@ -28,21 +28,16 @@ interface GeometryFixture {
 
 const fixture: GeometryFixture = rawFixture;
 
-function evaluateCssCalc(expr: string, containerPx: number): number {
-  const m = /^calc\(([-\d.]+)%\s*([+-])\s*([-\d.]+)px\)$/.exec(expr.trim());
-  if (!m) throw new Error(`Unexpected CSS calc expression: ${expr}`);
-  const pct = Number(m[1]);
-  const sign = m[2] === "-" ? -1 : 1;
-  const px = Number(m[3]);
-  return (pct / 100) * containerPx + sign * px;
+function parsePercent(expr: string): number {
+  const m = /^([-\d.]+)%$/.exec(expr.trim());
+  if (!m) throw new Error(`Unexpected CSS percentage: ${expr}`);
+  return Number(m[1]) / 100;
 }
 
 describe("projectGeometry", () => {
   it("matches all shared fixture cases in tests/fixtures/panel_geometry.json", () => {
     expect(fixture.cases.length).toBeGreaterThanOrEqual(6);
     for (const tc of fixture.cases) {
-      const innerW = tc.canvas.width - 2 * tc.margin;
-      const innerH = tc.canvas.height - 2 * tc.margin;
       expect(tc.panels.length).toBe(tc.expected.length);
 
       tc.panels.forEach((panel, i) => {
@@ -56,12 +51,46 @@ describe("projectGeometry", () => {
         expect(actual.width, `${tc.name} panel ${String(i)} width`).toBeCloseTo(expected.width, 6);
         expect(actual.height, `${tc.name} panel ${String(i)} height`).toBeCloseTo(expected.height, 6);
 
-        const css = computePanelCssRect(panel, tc.gap);
-        expect(tc.margin + evaluateCssCalc(css.left, innerW), `${tc.name} css left`).toBeCloseTo(expected.left, 6);
-        expect(tc.margin + evaluateCssCalc(css.top, innerH), `${tc.name} css top`).toBeCloseTo(expected.top, 6);
-        expect(evaluateCssCalc(css.width, innerW), `${tc.name} css width`).toBeCloseTo(expected.width, 6);
-        expect(evaluateCssCalc(css.height, innerH), `${tc.name} css height`).toBeCloseTo(expected.height, 6);
+        const css = computePanelCssRect(panel, tc.canvas.width, tc.canvas.height, tc.margin, tc.gap);
+        expect(parsePercent(css.left), `${tc.name} css left fraction`).toBeCloseTo(expected.left / tc.canvas.width, 6);
+        expect(parsePercent(css.top), `${tc.name} css top fraction`).toBeCloseTo(expected.top / tc.canvas.height, 6);
+        expect(parsePercent(css.width), `${tc.name} css width fraction`).toBeCloseTo(expected.width / tc.canvas.width, 6);
+        expect(parsePercent(css.height), `${tc.name} css height fraction`).toBeCloseTo(expected.height / tc.canvas.height, 6);
       });
+    }
+  });
+
+  it("scales percent rects proportionally with fixture pixel rects at any canvas scale", () => {
+    const scales = [0.25, 0.5, 0.75, 1, 1.5];
+    for (const tc of fixture.cases) {
+      const cssRects = tc.panels.map((panel) =>
+        computePanelCssRect(panel, tc.canvas.width, tc.canvas.height, tc.margin, tc.gap),
+      );
+      for (const scale of scales) {
+        const renderedW = tc.canvas.width * scale;
+        const renderedH = tc.canvas.height * scale;
+        cssRects.forEach((css, i) => {
+          const expected = tc.expected[i];
+          expect(expected).toBeDefined();
+          if (!expected) return;
+          expect(parsePercent(css.left) * renderedW, `${tc.name} @${String(scale)} left`).toBeCloseTo(
+            expected.left * scale,
+            6,
+          );
+          expect(parsePercent(css.top) * renderedH, `${tc.name} @${String(scale)} top`).toBeCloseTo(
+            expected.top * scale,
+            6,
+          );
+          expect(parsePercent(css.width) * renderedW, `${tc.name} @${String(scale)} width`).toBeCloseTo(
+            expected.width * scale,
+            6,
+          );
+          expect(parsePercent(css.height) * renderedH, `${tc.name} @${String(scale)} height`).toBeCloseTo(
+            expected.height * scale,
+            6,
+          );
+        });
+      }
     }
   });
 

@@ -1782,14 +1782,16 @@ table.hotkeys td {
   justify-content: center;
   padding: 20px;
   background: var(--bg);
-  overflow: auto;
+  overflow: hidden;
+  min-width: 0;
   min-height: 0;
+  container-type: size;
 }
 
 .editor-canvas {
-  width: 100%;
-  max-width: 960px;
-  max-height: 100%;
+  aspect-ratio: var(--canvas-w) / var(--canvas-h);
+  width: min(100cqw, 960px, calc(100cqh * var(--canvas-w) / var(--canvas-h)));
+  height: min(100cqh, calc(960px * var(--canvas-h) / var(--canvas-w)), calc(100cqw * var(--canvas-h) / var(--canvas-w)));
   border-radius: var(--radius);
   box-shadow: 0 8px 32px var(--shadow);
   position: relative;
@@ -2233,9 +2235,9 @@ table.hotkeys td {
 
 .custom-layout-canvas {
   position: relative;
-  width: 100%;
-  max-width: 480px;
-  max-height: 280px;
+  aspect-ratio: var(--canvas-w) / var(--canvas-h);
+  width: min(100%, 480px, calc(280px * var(--canvas-w) / var(--canvas-h)));
+  height: auto;
   background: var(--surface);
   border: 1px solid var(--border);
   touch-action: none;
@@ -2307,6 +2309,7 @@ table.hotkeys td {
   display: grid;
   place-items: center;
   overflow: hidden;
+  container-type: size;
 }
 
 .project-player.controls-hidden {
@@ -2316,6 +2319,9 @@ table.hotkeys td {
 .player-canvas-wrap {
   position: relative;
   overflow: hidden;
+  aspect-ratio: var(--canvas-w) / var(--canvas-h);
+  width: min(100cqw, calc(100cqh * var(--canvas-w) / var(--canvas-h)));
+  height: min(100cqh, calc(100cqw * var(--canvas-h) / var(--canvas-w)));
 }
 
 .player-slide-layer {

@@ -4,7 +4,7 @@ import type { ProjectPanel } from "./types";
 interface Props {
   panel: ProjectPanel;
   defaultFit: "cover" | "contain";
-  onUpdatePanel: (panelId: number, updates: Record<string, unknown>) => Promise<void>;
+  onUpdatePanel: (panelId: number, updates: Record<string, unknown>) => Promise<boolean>;
   onSwapPanel: (panelId: number) => Promise<void>;
   onAutoFillPanel: (panelId: number) => Promise<void>;
   onEditPanelRule: (panel: ProjectPanel) => void;

@@ -5,7 +5,7 @@ import { requestThumbs } from "./media";
 import type { BrowsePage, MediaItem } from "./types";
 
 interface Props {
-  onFillSlide: (mediaIds: number[]) => Promise<void>;
+  onFillSlide: (mediaIds: number[]) => Promise<boolean>;
 }
 
 type TypeFilter = "all" | "image" | "video";
@@ -66,8 +66,8 @@ export function LibraryDrawer({ onFillSlide }: Props) {
     if (selectedIds.length === 0 || filling) return;
     setFilling(true);
     try {
-      await onFillSlide(selectedIds);
-      setSelectedIds([]);
+      const ok = await onFillSlide(selectedIds);
+      if (ok) setSelectedIds([]);
     } finally {
       setFilling(false);
     }

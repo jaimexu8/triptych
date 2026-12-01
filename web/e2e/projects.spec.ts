@@ -21,7 +21,6 @@ test("Projects workflow: create, drag-drop, fill slide, inspect, custom layout, 
   await expect(page.getByText("My Vacation Slideshow", { exact: true })).toBeVisible();
   await expect(page.getByText("1440 × 1080")).toBeVisible();
 
-  // Library drawer loads fixture media; drag first image onto panel 1
   const drawer = page.getByRole("complementary", { name: "Library media" });
   await expect(drawer).toBeVisible();
   await drawer.getByRole("button", { name: "Images", exact: true }).click();
@@ -37,14 +36,12 @@ test("Projects workflow: create, drag-drop, fill slide, inspect, custom layout, 
   await tiles.nth(0).dragTo(panel0);
   await expect(panel0.locator(`img[alt="${firstTileName}"]`)).toBeVisible();
 
-  // Select two items in library drawer and Fill slide
   await tiles.nth(1).click();
   await tiles.nth(2).click();
   await drawer.getByRole("button", { name: "Fill slide (2)" }).click();
   await expect(page.locator('.editor-panel[data-panel-index="0"]').locator(`img[alt="${secondTileName}"]`)).toBeVisible();
   await expect(page.locator('.editor-panel[data-panel-index="1"]').locator(`img[alt="${thirdTileName}"]`)).toBeVisible();
 
-  // Panel inspector opens on panel click and updates fit
   await page.locator('.editor-panel[data-panel-index="0"] .editor-panel-btn').click();
   const inspector = page.getByRole("complementary", { name: "Panel inspector" });
   await expect(inspector).toBeVisible();
@@ -52,7 +49,6 @@ test("Projects workflow: create, drag-drop, fill slide, inspect, custom layout, 
   await expect(page.locator('.editor-panel[data-panel-index="0"] img')).toHaveCSS("object-fit", "contain");
   await inspector.getByRole("button", { name: "Close inspector" }).click();
 
-  // Custom layout editor splits, saves, and applies
   await page.getByRole("button", { name: "Custom", exact: true }).click();
   const customDialog = page.getByRole("dialog", { name: "Custom Layout" });
   await expect(customDialog).toBeVisible();
@@ -63,13 +59,11 @@ test("Projects workflow: create, drag-drop, fill slide, inspect, custom layout, 
   await customDialog.getByRole("button", { name: "Apply layout" }).click();
   await expect(page.locator(".editor-panel")).toHaveCount(4);
 
-  // Switch presets
   await page.getByRole("button", { name: "2-up", exact: true }).click();
   await expect(page.locator(".editor-panel")).toHaveCount(2);
   await page.getByRole("button", { name: "3-up", exact: true }).click();
   await expect(page.locator(".editor-panel")).toHaveCount(3);
 
-  // Add second slide, seed distinct media, reorder slide #2 before slide #1, and verify persistence
   await page.getByRole("button", { name: "Add slide" }).click();
   await expect(page.locator(".slide-thumb-btn")).toHaveCount(2);
   await tiles.nth(0).dragTo(page.locator('.editor-panel[data-panel-index="0"]'));
@@ -79,13 +73,11 @@ test("Projects workflow: create, drag-drop, fill slide, inspect, custom layout, 
   await expect(page.locator(".slide-thumb-btn").nth(0)).toHaveAttribute("aria-current", "true");
   await expect(page.locator('.editor-panel[data-panel-index="0"]').locator(`img[alt="${firstTileName}"]`)).toBeVisible();
 
-  // Navigate away and back to confirm reorder persisted on backend
   await page.getByRole("button", { name: "← Projects" }).click();
   await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Open project My Vacation Slideshow" }).click();
   await expect(page.locator('.editor-panel[data-panel-index="0"]').locator(`img[alt="${firstTileName}"]`)).toBeVisible();
 
-  // Fullscreen playback preserves aspect ratio (4:3) and exits with Escape
   await page.getByRole("button", { name: "Play", exact: true }).click();
   const player = page.locator(".project-player");
   await expect(player).toBeVisible();
@@ -102,7 +94,6 @@ test("Projects workflow: create, drag-drop, fill slide, inspect, custom layout, 
   await page.keyboard.press("Escape");
   await expect(player).not.toBeVisible();
 
-  // Hotbar "P" action adds file to the open project
   await sidebar.getByRole("button", { name: "library" }).click();
   const parisCell = page.getByRole("gridcell", { name: "Paris", exact: true });
   await parisCell.dblclick();
@@ -114,13 +105,63 @@ test("Projects workflow: create, drag-drop, fill slide, inspect, custom layout, 
   await projectBtn.click();
   await expect(page.locator(".toast").filter({ hasText: /Added 1 item to My Vacation Slideshow/ })).toBeVisible();
 
-  // Delete project via ConfirmModal (no window.confirm)
   await sidebar.getByRole("button", { name: "Projects" }).click();
   await page.getByRole("button", { name: "Delete project My Vacation Slideshow" }).click();
   const confirm = page.getByRole("alertdialog", { name: "Delete project?" });
   await expect(confirm).toBeVisible();
   await confirm.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(page.locator(".project-card", { hasText: "My Vacation Slideshow" })).toHaveCount(0);
+});
+
+test("Vertical 9:16 project keeps 9:16 aspect ratio inside editor and player viewports", async ({ page }) => {
+  await page.goto(ENTER);
+
+  const sidebar = page.getByRole("navigation", { name: "Library" });
+  await sidebar.getByRole("button", { name: "Projects" }).click();
+  await page.getByRole("button", { name: "+ New Project" }).click();
+  const dialog = page.getByRole("dialog", { name: "New Project" });
+  await dialog.getByLabel("Project Name").fill("Vertical Story");
+  await dialog.getByLabel("Canvas Size").selectOption("9:16");
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+
+  await expect(page.getByText("Vertical Story", { exact: true })).toBeVisible();
+  await expect(page.getByText("1080 × 1920")).toBeVisible();
+
+  const viewport = page.viewportSize();
+  expect(viewport).not.toBeNull();
+  const areaBox = await page.locator(".editor-canvas-area").boundingBox();
+  const editorBox = await page.locator(".editor-canvas").boundingBox();
+  expect(areaBox).not.toBeNull();
+  expect(editorBox).not.toBeNull();
+  if (viewport && areaBox && editorBox) {
+    expect(editorBox.width).toBeGreaterThan(0);
+    expect(editorBox.height).toBeGreaterThan(0);
+    expect(editorBox.width / editorBox.height).toBeCloseTo(9 / 16, 2);
+    expect(editorBox.x).toBeGreaterThanOrEqual(areaBox.x - 1);
+    expect(editorBox.y).toBeGreaterThanOrEqual(areaBox.y - 1);
+    expect(editorBox.x + editorBox.width).toBeLessThanOrEqual(areaBox.x + areaBox.width + 1);
+    expect(editorBox.y + editorBox.height).toBeLessThanOrEqual(areaBox.y + areaBox.height + 1);
+    expect(editorBox.x + editorBox.width).toBeLessThanOrEqual(viewport.width + 1);
+    expect(editorBox.y + editorBox.height).toBeLessThanOrEqual(viewport.height + 1);
+  }
+
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  const player = page.locator(".project-player");
+  await expect(player).toBeVisible();
+  const playerBox = await player.locator(".player-canvas-wrap").boundingBox();
+  expect(playerBox).not.toBeNull();
+  if (viewport && playerBox) {
+    expect(playerBox.width).toBeGreaterThan(0);
+    expect(playerBox.height).toBeGreaterThan(0);
+    expect(playerBox.width / playerBox.height).toBeCloseTo(9 / 16, 2);
+    expect(playerBox.x).toBeGreaterThanOrEqual(-1);
+    expect(playerBox.y).toBeGreaterThanOrEqual(-1);
+    expect(playerBox.x + playerBox.width).toBeLessThanOrEqual(viewport.width + 1);
+    expect(playerBox.y + playerBox.height).toBeLessThanOrEqual(viewport.height + 1);
+  }
+
+  await page.keyboard.press("Escape");
+  await expect(player).not.toBeVisible();
 });
 
 test("Auto-placement dialog configures panel rules, runs placement, swaps, and reshuffles", async ({ page }) => {
@@ -142,7 +183,6 @@ test("Auto-placement dialog configures panel rules, runs placement, swaps, and r
   await autoDialog.getByRole("button", { name: "Run Auto-Placement" }).click();
   await expect(autoDialog).not.toBeVisible();
 
-  // Verify panels actually received media
   await expect(page.locator(".editor-panel .editor-panel-media").first()).toBeVisible();
 
   const swapBtn = page.locator(".btn-swap").first();
@@ -165,7 +205,6 @@ test("Export dialog opens on seeded slide, runs background export, and displays 
 
   await expect(page.getByText("Export Test Deck", { exact: true })).toBeVisible();
 
-  // Seed media into slide before exporting
   const drawer = page.getByRole("complementary", { name: "Library media" });
   await drawer.getByRole("button", { name: "Images", exact: true }).click();
   const tiles = drawer.locator(".library-drawer-tile");

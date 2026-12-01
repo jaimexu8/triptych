@@ -6,7 +6,7 @@ type PickOrder = "random" | "name" | "date" | "duration";
 
 interface Props {
   panel: ProjectPanel;
-  onSave: (panelId: number, updates: { rule: string | null; pick_order: PickOrder; locked: boolean }) => Promise<void>;
+  onSave: (panelId: number, updates: { rule: string | null; pick_order: PickOrder; locked: boolean }) => Promise<boolean>;
   onClose: () => void;
 }
 
@@ -24,12 +24,12 @@ export function PanelRuleModal({ panel, onSave, onClose }: Props) {
     e.preventDefault();
     setBusy(true);
     try {
-      await onSave(panel.id, {
+      const ok = await onSave(panel.id, {
         rule: rule.trim() || null,
         pick_order: pickOrder,
         locked,
       });
-      onClose();
+      if (ok) onClose();
     } finally {
       setBusy(false);
     }

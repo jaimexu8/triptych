@@ -1,4 +1,4 @@
-import { useId, useState, type DragEvent } from "react";
+import { useId, useRef, useState, type DragEvent } from "react";
 import { SLIDE_DRAG_TYPE } from "./drag";
 import type { ProjectSlide } from "./types";
 
@@ -6,11 +6,11 @@ interface Props {
   slides: readonly ProjectSlide[];
   activeSlideIndex: number;
   onSelectSlide: (index: number) => void;
-  onAddSlide: () => Promise<void>;
-  onDuplicateSlide: (slideId: number) => Promise<void>;
-  onDeleteSlide: (slideId: number) => Promise<void>;
-  onReorderSlides: (slideIds: number[], nextActiveSlideId: number) => Promise<void>;
-  onUpdateDuration: (duration: number | null) => Promise<void>;
+  onAddSlide: () => Promise<boolean>;
+  onDuplicateSlide: (slideId: number) => Promise<boolean>;
+  onDeleteSlide: (slideId: number) => Promise<boolean>;
+  onReorderSlides: (slideIds: number[], nextActiveSlideId: number) => Promise<boolean>;
+  onUpdateDuration: (duration: number | null) => Promise<boolean>;
 }
 
 export function SlideStrip({
@@ -25,9 +25,31 @@ export function SlideStrip({
 }: Props) {
   const [dragSlideId, setDragSlideId] = useState<number | null>(null);
   const [overSlideId, setOverSlideId] = useState<number | null>(null);
+  const [durationDraft, setDurationDraft] = useState<{ slideId: number; value: string } | null>(null);
+  const skipBlurCommit = useRef(false);
   const durationInputId = useId();
 
   const currentSlide = slides[activeSlideIndex] ?? slides[0];
+  const durationValue =
+    currentSlide && durationDraft?.slideId === currentSlide.id
+      ? durationDraft.value
+      : currentSlide?.duration_override !== null && currentSlide?.duration_override !== undefined
+        ? String(currentSlide.duration_override)
+        : "";
+
+  const commitDuration = (slide: ProjectSlide, raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      if (slide.duration_override !== null) {
+        void onUpdateDuration(null);
+      }
+      return;
+    }
+    const num = Number(trimmed);
+    if (Number.isFinite(num) && num >= 1 && num <= 120 && num !== slide.duration_override) {
+      void onUpdateDuration(num);
+    }
+  };
 
   const moveSlide = (fromIdx: number, toIdx: number) => {
     if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= slides.length || toIdx >= slides.length) return;
@@ -152,10 +174,30 @@ export function SlideStrip({
             max={120}
             step={0.5}
             placeholder="Auto"
-            value={currentSlide.duration_override ?? ""}
+            value={durationValue}
             onChange={(e) => {
-              const val = e.target.value ? Number(e.target.value) : null;
-              void onUpdateDuration(val);
+              setDurationDraft({ slideId: currentSlide.id, value: e.target.value });
+            }}
+            onBlur={() => {
+              if (skipBlurCommit.current) {
+                skipBlurCommit.current = false;
+                return;
+              }
+              if (durationDraft?.slideId === currentSlide.id) {
+                commitDuration(currentSlide, durationDraft.value);
+                setDurationDraft(null);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                e.currentTarget.blur();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                skipBlurCommit.current = true;
+                setDurationDraft(null);
+                e.currentTarget.blur();
+              }
             }}
           />
           <button

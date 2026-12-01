@@ -1,4 +1,4 @@
-import { useState, type DragEvent } from "react";
+import { useState, type CSSProperties, type DragEvent } from "react";
 import { DRAG_TYPE, parseDraggedMediaId } from "./drag";
 import { computePanelCssRect } from "./projectGeometry";
 import type { Project, ProjectPanel, ProjectSlide } from "./types";
@@ -8,11 +8,11 @@ interface Props {
   slide: ProjectSlide;
   selectedPanelId: number | null;
   onSelectPanel: (panelId: number) => void;
-  onUpdatePanel: (panelId: number, updates: Record<string, unknown>) => Promise<void>;
+  onUpdatePanel: (panelId: number, updates: Record<string, unknown>) => Promise<boolean>;
   onSwapPanel: (panelId: number) => Promise<void>;
   onAutoFillPanel: (panelId: number) => Promise<void>;
   onEditPanelRule: (panel: ProjectPanel) => void;
-  onRemoveFromTray: (trayId: number) => Promise<void>;
+  onRemoveFromTray: (trayId: number) => Promise<boolean>;
 }
 
 export function SlideCanvas({
@@ -49,15 +49,23 @@ export function SlideCanvas({
       <div className="editor-canvas-area">
         <div
           className="editor-canvas"
-          style={{
-            aspectRatio: `${String(project.width)} / ${String(project.height)}`,
-            background: project.bg_color || "var(--bg)",
-            padding: `${String(project.margin)}px`,
-          }}
+          style={
+            {
+              "--canvas-w": project.width,
+              "--canvas-h": project.height,
+              background: project.bg_color || "var(--bg)",
+            } as CSSProperties
+          }
         >
           <div className="editor-canvas-inner">
             {slide.panels.map((panel) => {
-              const cssRect = computePanelCssRect(panel.geometry, project.gap);
+              const cssRect = computePanelCssRect(
+                panel.geometry,
+                project.width,
+                project.height,
+                project.margin,
+                project.gap,
+              );
               const fit = panel.fit ?? project.default_fit;
               const isSelected = selectedPanelId === panel.id;
               const isDropOver = dropPanelId === panel.id;

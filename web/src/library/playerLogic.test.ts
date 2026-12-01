@@ -2,58 +2,173 @@ import { describe, expect, it } from "vitest";
 import {
   advancePlayback,
   arbitrateAudio,
+  clampCrossfadeSec,
   computeCrossfadeOpacities,
+  createPlaybackState,
   evaluateVideoPlayback,
   jumpToSlide,
+  markPanelFinished,
   resolveVideoBounds,
   type AudioPanelInput,
-  type PlaybackState,
 } from "./playerLogic";
 
 describe("playerLogic", () => {
   describe("advancePlayback & jumpToSlide", () => {
     it("advances elapsed time without changing slide before duration", () => {
-      const init: PlaybackState = { slideIndex: 0, elapsed: 0, outgoingSlideIndex: null, transitionElapsed: 0 };
+      const init = createPlaybackState(0);
       const next = advancePlayback(init, 0.5, 5, 3, 0);
-      expect(next).toEqual({ slideIndex: 0, elapsed: 0.5, outgoingSlideIndex: null, transitionElapsed: 0 });
+      expect(next).toEqual({
+        slideIndex: 0,
+        entrySeq: 0,
+        elapsed: 0.5,
+        outgoingSlideIndex: null,
+        outgoingEntrySeq: null,
+        transitionElapsed: 0,
+        finishedPanelIds: [],
+      });
     });
 
     it("advances slide cleanly and wraps around without double-advancing", () => {
-      const state: PlaybackState = { slideIndex: 0, elapsed: 4.9, outgoingSlideIndex: null, transitionElapsed: 0 };
+      const state = { ...createPlaybackState(0), elapsed: 4.9 };
       const advanced = advancePlayback(state, 0.2, 5, 2, 0);
       expect(advanced.slideIndex).toBe(1);
+      expect(advanced.entrySeq).toBe(1);
       expect(advanced.elapsed).toBe(0);
       expect(advanced.outgoingSlideIndex).toBeNull();
+      expect(advanced.outgoingEntrySeq).toBeNull();
 
-      // Re-invoking with the same input (StrictMode purity check) produces identical output
       const repeated = advancePlayback(state, 0.2, 5, 2, 0);
       expect(repeated).toEqual(advanced);
 
       const wrapped = advancePlayback({ ...advanced, elapsed: 4.9 }, 0.2, 5, 2, 0);
       expect(wrapped.slideIndex).toBe(0);
+      expect(wrapped.entrySeq).toBe(2);
       expect(wrapped.elapsed).toBe(0);
     });
 
-    it("tracks outgoing slide when crossfade is enabled and clears after crossfade finishes", () => {
-      const s0: PlaybackState = { slideIndex: 0, elapsed: 4.95, outgoingSlideIndex: null, transitionElapsed: 0 };
+    it("tracks outgoing slide and entrySeq when crossfade is enabled and clears after crossfade finishes", () => {
+      const s0 = { ...createPlaybackState(0), elapsed: 4.95 };
       const s1 = advancePlayback(s0, 0.1, 5, 3, 0.6);
-      expect(s1).toEqual({ slideIndex: 1, elapsed: 0, outgoingSlideIndex: 0, transitionElapsed: 0 });
+      expect(s1).toEqual({
+        slideIndex: 1,
+        entrySeq: 1,
+        elapsed: 0,
+        outgoingSlideIndex: 0,
+        outgoingEntrySeq: 0,
+        transitionElapsed: 0,
+        finishedPanelIds: [],
+      });
 
       const s2 = advancePlayback(s1, 0.3, 5, 3, 0.6);
       expect(s2.outgoingSlideIndex).toBe(0);
+      expect(s2.outgoingEntrySeq).toBe(0);
       expect(s2.transitionElapsed).toBeCloseTo(0.3, 6);
 
       const s3 = advancePlayback(s2, 0.4, 5, 3, 0.6);
       expect(s3.outgoingSlideIndex).toBeNull();
+      expect(s3.outgoingEntrySeq).toBeNull();
       expect(s3.transitionElapsed).toBe(0);
     });
 
+    it("clamps crossfade duration to 1s consistently in advancePlayback and computeCrossfadeOpacities", () => {
+      expect(clampCrossfadeSec(2.5)).toBe(1);
+      expect(clampCrossfadeSec(-0.5)).toBe(0);
+      expect(clampCrossfadeSec(Number.NaN)).toBe(0);
+
+      const s0 = { ...createPlaybackState(0), elapsed: 4.95 };
+      const s1 = advancePlayback(s0, 0.1, 5, 2, 2.5);
+      expect(s1.outgoingSlideIndex).toBe(0);
+
+      const mid = advancePlayback(s1, 0.5, 5, 2, 2.5);
+      expect(mid.outgoingSlideIndex).toBe(0);
+      expect(computeCrossfadeOpacities(mid.outgoingSlideIndex, mid.transitionElapsed, 2.5)).toEqual({
+        incoming: 0.5,
+        outgoing: 0.5,
+        active: true,
+      });
+
+      const afterOneSec = advancePlayback(mid, 0.5, 5, 2, 2.5);
+      expect(afterOneSec.outgoingSlideIndex).toBeNull();
+      expect(afterOneSec.outgoingEntrySeq).toBeNull();
+      expect(afterOneSec.transitionElapsed).toBe(0);
+      expect(computeCrossfadeOpacities(0, 1.0, 2.5)).toEqual({ incoming: 1, outgoing: 0, active: false });
+    });
+
     it("jumps slides with wrap-around", () => {
-      const s0: PlaybackState = { slideIndex: 0, elapsed: 2, outgoingSlideIndex: null, transitionElapsed: 0 };
+      const s0 = { ...createPlaybackState(0), elapsed: 2 };
       const prev = jumpToSlide(s0, -1, 3, 0.5);
       expect(prev.slideIndex).toBe(2);
+      expect(prev.entrySeq).toBe(1);
       expect(prev.outgoingSlideIndex).toBe(0);
+      expect(prev.outgoingEntrySeq).toBe(0);
       expect(prev.elapsed).toBe(0);
+    });
+
+    it("resets finished panel state on slide revisit (A -> B -> A) and restores audio ranking", () => {
+      const slideAPanels = (finished: readonly number[]): AudioPanelInput[] => [
+        {
+          id: 10,
+          panel_index: 0,
+          geometry: { x: 0, y: 0 },
+          isVideo: true,
+          unmuted: false,
+          loop: false,
+          isFinished: finished.includes(10),
+        },
+        {
+          id: 11,
+          panel_index: 1,
+          geometry: { x: 0.5, y: 0 },
+          isVideo: true,
+          unmuted: false,
+          loop: true,
+          isFinished: finished.includes(11),
+        },
+      ];
+
+      let state = createPlaybackState(0);
+      state = markPanelFinished(state, state.entrySeq, 10);
+      expect(state.finishedPanelIds).toEqual([10]);
+      expect(arbitrateAudio(slideAPanels(state.finishedPanelIds)).primaryPanelId).toBe(11);
+
+      const staleEntrySeq = state.entrySeq;
+      state = advancePlayback({ ...state, elapsed: 4.95 }, 0.1, 5, 2, 0.5);
+      expect(state.slideIndex).toBe(1);
+      expect(state.finishedPanelIds).toEqual([]);
+
+      state = advancePlayback({ ...state, elapsed: 4.95 }, 0.1, 5, 2, 0.5);
+      expect(state.slideIndex).toBe(0);
+      expect(state.entrySeq).toBe(2);
+      expect(state.finishedPanelIds).toEqual([]);
+      expect(arbitrateAudio(slideAPanels(state.finishedPanelIds)).primaryPanelId).toBe(10);
+
+      const afterStale = markPanelFinished(state, staleEntrySeq, 10);
+      expect(afterStale).toBe(state);
+      expect(afterStale.finishedPanelIds).toEqual([]);
+    });
+
+    it("resets finished panel state on single-slide wraparound and jump", () => {
+      let state = createPlaybackState(0);
+      state = markPanelFinished(state, state.entrySeq, 42);
+      expect(state.finishedPanelIds).toEqual([42]);
+      expect(markPanelFinished(state, state.entrySeq, 42)).toBe(state);
+
+      const wrapped = advancePlayback({ ...state, elapsed: 4.95 }, 0.1, 5, 1, 0.5);
+      expect(wrapped.slideIndex).toBe(0);
+      expect(wrapped.entrySeq).toBe(1);
+      expect(wrapped.elapsed).toBe(0);
+      expect(wrapped.outgoingSlideIndex).toBeNull();
+      expect(wrapped.outgoingEntrySeq).toBeNull();
+      expect(wrapped.finishedPanelIds).toEqual([]);
+
+      const finishedAgain = markPanelFinished(wrapped, wrapped.entrySeq, 42);
+      expect(finishedAgain.finishedPanelIds).toEqual([42]);
+
+      const jumped = jumpToSlide(finishedAgain, 0, 1, 0.5);
+      expect(jumped.slideIndex).toBe(0);
+      expect(jumped.entrySeq).toBe(2);
+      expect(jumped.outgoingSlideIndex).toBeNull();
+      expect(jumped.finishedPanelIds).toEqual([]);
     });
   });
 

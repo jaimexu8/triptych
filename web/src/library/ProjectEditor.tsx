@@ -83,13 +83,15 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
     body: unknown,
     errorMsg: string,
     onSuccess?: (updated: Project) => void,
-  ) => {
+  ): Promise<boolean> => {
     try {
       const updated = await send<Project>(method, path, body);
       setProject(updated);
       onSuccess?.(updated);
+      return true;
     } catch {
       onToast(errorMsg);
+      return false;
     }
   };
 
@@ -113,12 +115,12 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
       onToast("Duplicated slide");
     });
 
-  const deleteSlide = async (slideId: number) => {
+  const deleteSlide = async (slideId: number): Promise<boolean> => {
     if (loadedProject.slides.length <= 1) {
       onToast("Projects must have at least one slide");
-      return;
+      return false;
     }
-    await mutate("DELETE", `${base}/slides/${String(slideId)}`, undefined, "Failed to delete slide", () => {
+    return mutate("DELETE", `${base}/slides/${String(slideId)}`, undefined, "Failed to delete slide", () => {
       setActiveSlideIndex(Math.max(0, safeSlideIndex - 1));
       setSelectedPanelId(null);
       onToast("Deleted slide");
@@ -131,9 +133,9 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
       if (nextIdx >= 0) setActiveSlideIndex(nextIdx);
     });
 
-  const changeLayout = async (preset: string, customLayout?: ProjectPanelGeometry[]) => {
-    if (!currentSlide) return;
-    await mutate(
+  const changeLayout = async (preset: string, customLayout?: ProjectPanelGeometry[]): Promise<boolean> => {
+    if (!currentSlide) return false;
+    return mutate(
       "PATCH",
       `${base}/slides/${String(currentSlide.id)}`,
       { layout_preset: preset, custom_layout: customLayout ?? null },
@@ -144,14 +146,19 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
     );
   };
 
-  const updateSlideDuration = async (duration: number | null) => {
-    if (!currentSlide) return;
-    await mutate("PATCH", `${base}/slides/${String(currentSlide.id)}`, { duration_override: duration }, "Failed to update duration");
+  const updateSlideDuration = async (duration: number | null): Promise<boolean> => {
+    if (!currentSlide) return false;
+    return mutate(
+      "PATCH",
+      `${base}/slides/${String(currentSlide.id)}`,
+      { duration_override: duration },
+      "Failed to update duration",
+    );
   };
 
-  const fillSlide = async (mediaIds: number[]) => {
-    if (!currentSlide || mediaIds.length === 0) return;
-    await mutate(
+  const fillSlide = async (mediaIds: number[]): Promise<boolean> => {
+    if (!currentSlide || mediaIds.length === 0) return false;
+    return mutate(
       "POST",
       `${base}/slides/${String(currentSlide.id)}/fill`,
       { media_ids: mediaIds },
@@ -306,8 +313,9 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
         <PanelRuleModal
           panel={editingRulePanel}
           onSave={async (panelId, updates) => {
-            await updatePanel(panelId, updates);
-            onToast("Saved panel rule");
+            const ok = await updatePanel(panelId, updates);
+            if (ok) onToast("Saved panel rule");
+            return ok;
           }}
           onClose={() => {
             setEditingRulePanel(null);
@@ -335,8 +343,9 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
           canvasHeight={loadedProject.height}
           initialPanels={currentSlide.panels.map((p) => p.geometry)}
           onApply={async (panels) => {
-            await changeLayout("custom", panels);
-            onToast("Applied custom layout");
+            const ok = await changeLayout("custom", panels);
+            if (ok) onToast("Applied custom layout");
+            return ok;
           }}
           onToast={onToast}
           onClose={() => {

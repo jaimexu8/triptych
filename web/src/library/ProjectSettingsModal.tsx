@@ -1,6 +1,6 @@
 import { useId, useState, type SyntheticEvent } from "react";
 import { Modal } from "./Modal";
-import { CANVAS_PRESETS } from "./ProjectsPage";
+import { CANVAS_PRESETS } from "./projectGeometry";
 import type { Project } from "./types";
 
 interface Props {
@@ -15,7 +15,7 @@ interface Props {
     default_fit: "cover" | "contain";
     default_image_duration: number;
     crossfade: number;
-  }) => Promise<void>;
+  }) => Promise<boolean>;
   onClose: () => void;
 }
 
@@ -53,18 +53,20 @@ export function ProjectSettingsModal({ project, onSave, onClose }: Props) {
     if (!name.trim() || busy) return;
     setBusy(true);
     try {
-      await onSave({
+      const ok = await onSave({
         name: name.trim(),
         width: Math.max(320, Math.min(7680, Math.round(width) || project.width)),
         height: Math.max(320, Math.min(7680, Math.round(height) || project.height)),
         bg_color: bgColor,
-        gap,
-        margin,
+        gap: Number.isFinite(gap) ? Math.max(0, Math.min(64, Math.round(gap))) : project.gap,
+        margin: Number.isFinite(margin) ? Math.max(0, Math.min(128, Math.round(margin))) : project.margin,
         default_fit: defaultFit,
-        default_image_duration: defaultDur,
-        crossfade: Math.max(0, Math.min(1, crossfade)),
+        default_image_duration: Number.isFinite(defaultDur)
+          ? Math.max(1, Math.min(30, defaultDur))
+          : project.default_image_duration,
+        crossfade: Number.isFinite(crossfade) ? Math.max(0, Math.min(1, crossfade)) : project.crossfade,
       });
-      onClose();
+      if (ok) onClose();
     } finally {
       setBusy(false);
     }

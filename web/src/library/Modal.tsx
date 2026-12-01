@@ -3,6 +3,8 @@ import { useEffect, useId, useRef, type ReactNode, type SyntheticEvent } from "r
 const FOCUSABLE =
   'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
+const modalStack: symbol[] = [];
+
 interface ModalProps {
   title: string;
   onClose: () => void;
@@ -31,6 +33,8 @@ export function Modal({
   }, [onClose]);
 
   useEffect(() => {
+    const token = Symbol("modal");
+    modalStack.push(token);
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
     if (dialog && !dialog.contains(document.activeElement)) {
@@ -38,9 +42,10 @@ export function Modal({
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (modalStack[modalStack.length - 1] !== token) return;
       if (e.key === "Escape") {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         onCloseRef.current();
         return;
       }
@@ -68,6 +73,8 @@ export function Modal({
 
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
+      const idx = modalStack.lastIndexOf(token);
+      if (idx >= 0) modalStack.splice(idx, 1);
       window.removeEventListener("keydown", onKeyDown, true);
       if (previousFocus?.isConnected) {
         previousFocus.focus();

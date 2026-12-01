@@ -27,6 +27,12 @@ function buildInitialDraft(slide: ProjectSlide): PanelRuleDraft {
   return draft;
 }
 
+function parseAppendCount(raw: string): number {
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return 1;
+  return Math.max(1, Math.min(20, parsed));
+}
+
 export function AutoPlaceModal({
   projectId,
   slide,
@@ -37,7 +43,7 @@ export function AutoPlaceModal({
   onClose,
 }: Props) {
   const [scope, setScope] = useState<"current" | "append_n" | "append_until_exhausted">("current");
-  const [appendCount, setAppendCount] = useState(3);
+  const [appendCountInput, setAppendCountInput] = useState("3");
   const [noRepeats, setNoRepeats] = useState(true);
   const [sharedPools, setSharedPools] = useState(true);
   const [inheritLibraryFilter, setInheritLibraryFilter] = useState(false);
@@ -82,7 +88,7 @@ export function AutoPlaceModal({
         {
           slide_id: slide.id,
           scope,
-          count: appendCount,
+          count: parseAppendCount(appendCountInput),
           no_repeats: noRepeats,
           shared_pools: sharedPools,
           keep_manual_picks: keepManualPicks,
@@ -213,9 +219,12 @@ export function AutoPlaceModal({
             aria-label="Number of slides to append"
             min={1}
             max={20}
-            value={appendCount}
+            value={appendCountInput}
             onChange={(e) => {
-              setAppendCount(Math.max(1, Number(e.target.value)));
+              setAppendCountInput(e.target.value);
+            }}
+            onBlur={() => {
+              setAppendCountInput(String(parseAppendCount(appendCountInput)));
             }}
           />
           <span>slide(s)</span>

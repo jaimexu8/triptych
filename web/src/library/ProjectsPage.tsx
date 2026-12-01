@@ -3,6 +3,7 @@ import { getJson, send } from "../api";
 import { ConfirmModal } from "./FileModals";
 import { formatDate } from "./format";
 import { Modal } from "./Modal";
+import { CANVAS_PRESETS } from "./projectGeometry";
 import type { Nav } from "./Chrome";
 import type { ProjectSummary } from "./types";
 
@@ -11,13 +12,6 @@ interface Props {
   onOpenProject: (projectId: number, projectName?: string) => void;
   onToast: (message: string, undoBatchId?: string) => void;
 }
-
-export const CANVAS_PRESETS: readonly { id: string; label: string; width: number; height: number }[] = [
-  { id: "16:9", label: "16:9 Widescreen (1920 × 1080)", width: 1920, height: 1080 },
-  { id: "4:3", label: "4:3 Classic (1440 × 1080)", width: 1440, height: 1080 },
-  { id: "1:1", label: "1:1 Square (1080 × 1080)", width: 1080, height: 1080 },
-  { id: "9:16", label: "9:16 Vertical (1080 × 1920)", width: 1080, height: 1920 },
-];
 
 export function ProjectsPage({ onOpenProject, onToast }: Props) {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);

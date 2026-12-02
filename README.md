@@ -9,7 +9,7 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 **Library and triage**
 
 - Browse Google Drive and local folders in one grid or list, with thumbnails and hover video reels. Triptych opens on Google Drive when it's connected, and on All files otherwise. Spinners and placeholder shapes show while folders, previews, and files load. Folders and zips with at least four images or videos show a 2x2 mosaic of evenly spaced contents, and hovering shows a larger preview. `Ctrl`/`Cmd` `+` and `-` change the thumbnail size (`0` resets it).
-- A large media viewer with its controls in a bar above the media, an optional, collapsible strip of thumbnails for the other files in the folder (`S`), and an option to show the previous and next files beside the current one, at the same size, when their shapes leave room (`N`).
+- A large media viewer with its controls in a bar above the media, an optional, collapsible strip of thumbnails for the other files in the folder (`S`), and an option to show the previous and next files beside the current one, at the same size, when their shapes leave room (`N`). The next few files in the direction you're moving are loaded in the background and kept in memory, so stepping through a folder shows them without waiting.
 - Triage with one key per action: tag, mark Favorite (`F`; ★ shown next to the name in the grid and list), rename, move, trash. Every hotkey can be rebound in Settings; press `?` for the cheat sheet. The hotbar holds the actions on the selection and hides and reappears from its own place at the bottom of the window (`H`). Auto-advance after an action is toggled from the status bar (`A`).
 - Cut, copy, paste, drag and drop onto folders, batch rename with patterns (default `file_{n}`; `{name}`, `{ext}`, `{date}`, and padded counters like `{n:03}` are available), and a right-click menu.
 - Full undo and redo for every action, from the top bar or the keyboard, listed in the History panel until you quit.
@@ -18,6 +18,7 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 **Tags, search, and saved views**
 
 - Nested tag groups, exclusive groups (one tag per group), custom colors, and pinned tags 1–9 on the hotbar.
+- Tag folders the same way as files. A folder's tags show in the viewer and the list view, are stored on Drive for Drive folders, and `tag:` searches also find the files inside a tagged folder.
 - Mark files, folders, and zips as Favorites directly, through a tag, a parent folder, or a saved view. Favorite folders and zips are listed in the Favorites section alongside files. Everything inside a favorite folder, including subfolders and files added later (such as extracted zips), shows the star too.
 - A search language with `AND`, `OR`, `NOT`, grouping, and filters such as `tag:beach -tag:blurry`, `type:video duration:<30s`, `size:>10MB`, `is:favorite`, and `is:untagged`. A filter panel builds queries visually.
 - Save any query and sort order as a named view in the sidebar.
@@ -25,7 +26,7 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 **Google Drive**
 
 - Browse and search all of My Drive without downloading it. Files can stay cloud-only, be cached on demand, or be kept synced locally.
-- Renames, moves, tags, and favorites sync back to Drive in the background and work offline until Drive is reachable.
+- Renames, moves, tags, favorites, and uploads sync back to Drive in the background and work offline until Drive is reachable. Uploads run several at a time over reused connections, and anything still waiting resumes the next time you unlock Triptych.
 - Tags and projects are stored on Drive, so every computer sees the same library.
 
 **Archive**
@@ -37,6 +38,7 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 
 - Open a zip as a read-only folder, view entries without extracting, extract one entry, or extract several zips at once.
 - Extraction runs in the background with progress in the status bar. The new folder appears at once and fills in as files are extracted, and finished files can be used while the rest extract. A zip whose contents sit inside one top-level folder extracts straight into a folder named after the zip, without the extra level.
+- Zips on Google Drive extract on your computer: each file is saved to the encrypted local cache and shows up right away, then uploads to Drive in the background (the status bar shows how many are waiting). Files waiting to upload are never evicted from the cache, and an upload cut off by quitting or a network drop resumes without making a duplicate.
 - Extract + archive (`Shift+E`) extracts zips and then moves them to the Drive Archive.
 - Find exact duplicates across local folders and Drive, and clean them up.
 
@@ -44,6 +46,7 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 
 - Build slides from layouts of panels, by hand or automatically from tag rules that fill panels until matches run out. Double-click a panel or a file in the editor's library drawer to preview it, with video playback, in a large window.
 - Play projects fullscreen in the browser, or export them as MP4, a PDF with one page per slide, or a single PNG or JPEG.
+- The Projects page lists past exports with their status, a download link, and Show in library, which opens the folder holding the file when it's on Drive or in a library folder.
 
 **Privacy and safety**
 

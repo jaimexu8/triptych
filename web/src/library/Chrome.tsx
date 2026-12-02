@@ -118,6 +118,36 @@ export function Sidebar({
   return (
     <nav className="sidebar" aria-label="Library">
       <button
+        aria-current={current("all")}
+        onClick={() => {
+          onNavigate({ view: "all", folderId: null, flat: true });
+        }}
+      >
+        All files
+      </button>
+      {drive?.connected && (
+        <>
+          <div className="group">Google Drive</div>
+          {drive.root_folder_id === null ? (
+            <span className="indent muted">{drive.last_error ? "Can't reach Drive" : "Reading Drive…"}</span>
+          ) : (
+            <FolderButton
+              folderId={drive.root_folder_id}
+              target={target}
+              className="indent"
+              title={drive.account ?? undefined}
+              aria-current={current("folder", drive.root_folder_id)}
+              onClick={() => {
+                onNavigate({ view: "folder", folderId: drive.root_folder_id, flat: false });
+              }}
+            >
+              My Drive
+            </FolderButton>
+          )}
+        </>
+      )}
+      <div className="group" />
+      <button
         aria-current={current("sources")}
         onClick={() => {
           onNavigate({ view: "sources", folderId: null, flat: false });
@@ -142,36 +172,7 @@ export function Sidebar({
           </FolderButton>
         ),
       )}
-      {drive?.connected && (
-        <>
-          <div className="group">Google Drive</div>
-          {drive.root_folder_id === null ? (
-            <span className="indent muted">{drive.last_error ? "Can't reach Drive" : "Reading Drive…"}</span>
-          ) : (
-            <FolderButton
-              folderId={drive.root_folder_id}
-              target={target}
-              className="indent"
-              title={drive.account ?? undefined}
-              aria-current={current("folder", drive.root_folder_id)}
-              onClick={() => {
-                onNavigate({ view: "folder", folderId: drive.root_folder_id, flat: false });
-              }}
-            >
-              My Drive
-            </FolderButton>
-          )}
-          <div className="group" />
-        </>
-      )}
-      <button
-        aria-current={current("all")}
-        onClick={() => {
-          onNavigate({ view: "all", folderId: null, flat: true });
-        }}
-      >
-        All files
-      </button>
+      <div className="group" />
       <button
         aria-current={current("recent")}
         onClick={() => {

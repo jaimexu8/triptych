@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from triptych.blobs import BlobStore
 from triptych.catalog.db import Catalog, Connection, natural_key, transaction
 from triptych.drive.client import ChangesTokenExpiredError, DriveClient, DriveError, DriveNotFoundError
 from triptych.drive.model import DriveFile
@@ -31,6 +32,47 @@ class SyncResult:
     changed: int
 
 
+def reset_drive_catalog(
+    conn: Connection,
+    *,
+    blobs: BlobStore | None = None,
+    thumbs: BlobStore | None = None,
+) -> None:
+    file_blob_ids = [
+        str(r["blob_id"])
+        for r in conn.execute("SELECT blob_id FROM media WHERE source = 'drive' AND blob_id IS NOT NULL").fetchall()
+    ]
+    asset_blob_ids = [
+        str(r["blob_id"])
+        for r in conn.execute(
+            "SELECT a.blob_id FROM asset a JOIN media m ON m.id = a.media_id WHERE m.source = 'drive'"
+        ).fetchall()
+    ]
+    with transaction(conn):
+        conn.execute("DELETE FROM sync_queue")
+        conn.execute("DELETE FROM media WHERE source = 'drive'")
+        conn.execute("DELETE FROM folder WHERE source = 'drive'")
+        conn.execute(
+            """
+            UPDATE drive_state
+            SET account = NULL,
+                root_folder_id = NULL,
+                changes_token = NULL,
+                indexed_at = NULL,
+                synced_at = NULL,
+                last_error = NULL,
+                pinned_folders = NULL
+            WHERE id = 1
+            """
+        )
+    if blobs is not None:
+        for bid in file_blob_ids:
+            blobs.delete(bid)
+    if thumbs is not None:
+        for bid in asset_blob_ids:
+            thumbs.delete(bid)
+
+
 class DriveSync:
     def __init__(
         self,
@@ -38,16 +80,34 @@ class DriveSync:
         client: DriveClient,
         on_change: Callable[[], None],
         folder_stores: dict[int, FolderStore] | None = None,
+        *,
+        blobs: BlobStore | None = None,
+        thumbs: BlobStore | None = None,
     ) -> None:
         self._catalog = catalog
         self._client = client
         self._on_change = on_change
         self._folder_stores = folder_stores
+        self._blobs = blobs
+        self._thumbs = thumbs
         self._lock = threading.Lock()
 
     def _state(self, conn: Connection) -> tuple[str | None, str | None]:
         row = conn.execute("SELECT changes_token, root_folder_id FROM drive_state WHERE id = 1").fetchone()
         return row["changes_token"], row["root_folder_id"]
+
+    def _ensure_matching_account(self, conn: Connection) -> None:
+        row = conn.execute("SELECT account, root_folder_id FROM drive_state WHERE id = 1").fetchone()
+        if row is None:
+            return
+        saved_account = row["account"]
+        saved_root = row["root_folder_id"]
+        if (saved_account and saved_account != self._client.account()) or (
+            saved_root and saved_root != self._client.root_id()
+        ):
+            log.info("drive account changed; resetting cached drive catalog")
+            reset_drive_catalog(conn, blobs=self._blobs, thumbs=self._thumbs)
+            self._on_change()
 
     def _sync_definitions(self, conn: Connection) -> None:
         try:
@@ -96,6 +156,7 @@ class DriveSync:
     def run_once(self) -> SyncResult:
         with self._lock:
             conn = self._catalog.conn()
+            self._ensure_matching_account(conn)
             self._sync_definitions(conn)
             token, _ = self._state(conn)
             try:

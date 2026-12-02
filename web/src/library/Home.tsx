@@ -59,7 +59,7 @@ const STATUS_POLL_MS = 2000;
 const TOAST_MS = 6000;
 const CONFIRM_TRASH_AT = 10;
 const RECENT_TARGETS = 5;
-const HOME: Nav = { view: "sources", folderId: null, flat: false };
+const HOME: Nav = { view: "all", folderId: null, flat: true };
 const NO_TARGETS: Targets = { media_ids: [], folder_ids: [] };
 
 interface Remembered {

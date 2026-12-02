@@ -117,7 +117,7 @@ def test_build_auth_flow_uses_pkce_and_offline_access() -> None:
     assert params["client_id"] == ["cid-1"]
     assert params["redirect_uri"] == ["http://127.0.0.1:8000/api/drive/oauth/callback"]
     assert params["access_type"] == ["offline"]
-    assert params["prompt"] == ["consent"]
+    assert params["prompt"] == ["select_account consent"]
     assert params["code_challenge_method"] == ["S256"]
     assert params["state"] == [flow.state]
     assert "https://www.googleapis.com/auth/drive" in params["scope"][0]
@@ -483,3 +483,90 @@ def test_oauth_api_flow_persists_encrypted_and_disconnects(config: Config) -> No
     st.lock()
     st.unlock(PASSPHRASE)
     assert authed.get("/api/drive").json()["connected"] is False
+
+
+def test_switching_google_drive_accounts_resets_cached_drive_data(config: Config) -> None:
+    active_account = ["first@example.com"]
+    active_root = ["root-first"]
+    files_by_account: dict[str, list[dict[str, Any]]] = {
+        "first@example.com": [_sample_file("f-first", "first_only.jpg", parents=["root-first"])],
+        "second@example.com": [_sample_file("f-second", "second_only.jpg", parents=["root-second"])],
+    }
+
+    def handler(method: str, url: str, headers: Mapping[str, str], body: bytes | None) -> HttpResponse:
+        del method, headers, body
+        if "oauth2.googleapis.com/token" in url:
+            return _json_resp(
+                {
+                    "access_token": f"tok-{active_account[0]}",
+                    "refresh_token": f"ref-{active_account[0]}",
+                    "expires_in": 3600,
+                }
+            )
+        if "oauth2.googleapis.com/revoke" in url:
+            return HttpResponse(200, {}, b"")
+        if "/drive/v3/about" in url:
+            return _json_resp({"user": {"emailAddress": active_account[0]}})
+        if "/drive/v3/files/root" in url:
+            return _json_resp({"id": active_root[0]})
+        if "/drive/v3/changes/startPageToken" in url:
+            return _json_resp({"startPageToken": "10"})
+        if "/drive/v3/files" in url:
+            parsed = urllib.parse.urlparse(url)
+            qs = urllib.parse.parse_qs(parsed.query)
+            if qs.get("spaces") == ["appDataFolder"]:
+                return _json_resp({"files": []})
+            return _json_resp({"files": files_by_account[active_account[0]]})
+        raise AssertionError(f"unexpected URL: {url}")
+
+    transport = StubTransport(handler)
+    st = AppState(config, start_background=False, drive_transport=transport)
+    st.setup(PASSPHRASE)
+    app = create_app(config, st)
+    authed = TestClient(app, cookies={"triptych_session": config.token})
+    unauthed = TestClient(app)
+
+    def connect(client_id: str) -> None:
+        cfg_json = json.dumps({"installed": {"client_id": client_id, "client_secret": "sec"}})
+        auth_url = str(authed.post("/api/drive/oauth/start", json={"client_json": cfg_json}).json()["auth_url"])
+        oauth_state = urllib.parse.parse_qs(urllib.parse.urlparse(auth_url).query)["state"][0]
+        res = unauthed.get("/api/drive/oauth/callback", params={"code": "c", "state": oauth_state})
+        assert res.status_code == 200
+
+    # Connect and sync first account.
+    connect("cid-first")
+    sync_first = st.services().drive_sync
+    assert sync_first is not None
+    sync_first.run_once()
+    conn = st.services().catalog.conn()
+    assert [r["name"] for r in conn.execute("SELECT name FROM media WHERE source = 'drive'")] == ["first_only.jpg"]
+    assert authed.get("/api/drive").json()["account"] == "first@example.com"
+
+    # Disconnect clears cached Drive files and drive_state.
+    authed.post("/api/drive/disconnect")
+    assert conn.execute("SELECT count(*) FROM media WHERE source = 'drive'").fetchone()[0] == 0
+    assert conn.execute("SELECT account, changes_token FROM drive_state WHERE id = 1").fetchone()["account"] is None
+
+    # Connect and sync second account.
+    active_account[0] = "second@example.com"
+    active_root[0] = "root-second"
+    connect("cid-second")
+    assert authed.get("/api/drive").json()["account"] == "second@example.com"
+    sync_second = st.services().drive_sync
+    assert sync_second is not None
+    sync_second.run_once()
+    assert [r["name"] for r in conn.execute("SELECT name FROM media WHERE source = 'drive'")] == ["second_only.jpg"]
+
+    # Even if drive_state still had stale metadata from the first account (pre-fix catalog),
+    # DriveSync.run_once() automatically detects the mismatch and re-indexes the connected account.
+    conn.execute(
+        "UPDATE drive_state SET account = 'first@example.com', root_folder_id = 'root-first', changes_token = '999' "
+        "WHERE id = 1"
+    )
+    conn.commit()
+    sync_second.run_once()
+    state_row = conn.execute("SELECT account, root_folder_id FROM drive_state WHERE id = 1").fetchone()
+    assert state_row["account"] == "second@example.com"
+    assert state_row["root_folder_id"] == "root-second"
+    assert [r["name"] for r in conn.execute("SELECT name FROM media WHERE source = 'drive'")] == ["second_only.jpg"]
+    st.lock()

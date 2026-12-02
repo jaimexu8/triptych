@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { previewSummary } from "./FolderPopover";
-import type { FolderPreview } from "./types";
+import { describe, expect, it, vi } from "vitest";
+import type { FolderPreview, MediaItem } from "./types";
+
+vi.mock("../api", () => ({ getJson: vi.fn(), send: vi.fn(() => Promise.resolve()) }));
+
+import { getJson } from "../api";
+import { loadFolderPreview, previewSummary } from "./FolderPopover";
+
+const mockedGetJson = vi.mocked(getJson);
 
 function makePreview(overrides: Partial<FolderPreview> = {}): FolderPreview {
   return {
@@ -42,5 +48,26 @@ describe("previewSummary", () => {
         }),
       ),
     ).toBe("1,200 images, 2 zips, 3 folders · 1.5 MB");
+  });
+});
+
+describe("loadFolderPreview", () => {
+  const sample = (has_thumb: boolean) => ({ id: 1, has_thumb }) as MediaItem;
+
+  it("reuses a recent preview whose samples all have thumbnails", async () => {
+    mockedGetJson.mockResolvedValue(makePreview({ samples: [sample(true)] }));
+    await loadFolderPreview(7, 1_000);
+    await loadFolderPreview(7, 2_000);
+    expect(mockedGetJson).toHaveBeenCalledTimes(1);
+    await loadFolderPreview(7, 40_000);
+    expect(mockedGetJson).toHaveBeenCalledTimes(2);
+  });
+
+  it("refetches while samples are still missing thumbnails", async () => {
+    mockedGetJson.mockClear();
+    mockedGetJson.mockResolvedValue(makePreview({ samples: [sample(false)] }));
+    await loadFolderPreview(8, 1_000);
+    await loadFolderPreview(8, 2_000);
+    expect(mockedGetJson).toHaveBeenCalledTimes(2);
   });
 });

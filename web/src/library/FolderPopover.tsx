@@ -2,10 +2,30 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { getJson } from "../api";
 import { formatBytes, formatCount } from "./format";
-import { thumbUrl } from "./media";
+import { requestThumbs, thumbUrl } from "./media";
 import type { FolderPreview } from "./types";
 
 const WIDTH = 300;
+const CACHE_MS = 30_000;
+
+const cache = new Map<number, { at: number; preview: Promise<FolderPreview> }>();
+
+export function loadFolderPreview(folderId: number, now: number = Date.now()): Promise<FolderPreview> {
+  const hit = cache.get(folderId);
+  if (hit && now - hit.at < CACHE_MS) return hit.preview;
+  const preview = getJson<FolderPreview>(`/api/folders/${String(folderId)}/preview`);
+  cache.set(folderId, { at: now, preview });
+  preview.then(
+    (p) => {
+      if (p.samples.some((m) => !m.has_thumb)) {
+        cache.delete(folderId);
+        requestThumbs(p.samples);
+      }
+    },
+    () => cache.delete(folderId),
+  );
+  return preview;
+}
 
 export function previewSummary(preview: FolderPreview): string {
   const parts: string[] = [];
@@ -23,7 +43,7 @@ export function FolderPopover({ folderId, anchor }: { folderId: number; anchor: 
 
   useEffect(() => {
     let cancelled = false;
-    getJson<FolderPreview>(`/api/folders/${String(folderId)}/preview`)
+    loadFolderPreview(folderId)
       .then((p) => {
         if (!cancelled) setPreview(p);
       })

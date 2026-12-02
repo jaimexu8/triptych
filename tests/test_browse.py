@@ -159,6 +159,20 @@ def test_breadcrumb_and_preview(conn: Connection) -> None:
     assert preview["folders"] == 2
 
 
+def test_preview_prefers_media_with_thumbnails(conn: Connection) -> None:
+    with transaction(conn):
+        conn.execute(
+            "INSERT INTO asset (media_id, kind, blob_id, bytes, source_mtime, source_size, created_at) "
+            "VALUES (99, 'thumb', 'b99', 1, 1, 7, 0), (6, 'thumb', 'b6', 1, 60, 50, 0)"
+        )
+    preview = browse.folder_preview(conn, 1, samples=3)
+    names = [s["name"] for s in preview["samples"]]
+    assert names[:2] == ["anim.gif", "deep.jpg"]
+    assert [s["has_thumb"] for s in preview["samples"]] == [True, True, False]
+    assert len(names) == 3
+    assert preview["more"] == preview["total"] - 3
+
+
 def test_drive_folder_preview(conn: Connection) -> None:
     with transaction(conn):
         conn.execute(

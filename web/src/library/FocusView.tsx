@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { getJson, send, toQuery } from "../api";
 import { markActive } from "../activity";
-import { previewSummary } from "./FolderPopover";
+import { loadFolderPreview, previewSummary } from "./FolderPopover";
 import { formatBytes, formatDate, formatDuration } from "./format";
 import { BROWSER_IMAGE, fileUrl, thumbUrl } from "./media";
 import { type Box, layoutNeighbors, type NeighborLayout } from "./neighborLayout";
@@ -526,7 +526,7 @@ function FolderSheet({ folderId, name }: { folderId: number; name: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    void getJson<FolderPreview>(`/api/folders/${String(folderId)}/preview`).then((p) => {
+    void loadFolderPreview(folderId).then((p) => {
       if (!cancelled) setPreview(p);
     });
     const query = toQuery({ view: "folder", folder_id: folderId, flat: true, limit: SHEET_LIMIT });

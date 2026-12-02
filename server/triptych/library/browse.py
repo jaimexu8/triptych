@@ -350,6 +350,15 @@ def breadcrumb(conn: Connection, folder_id: int) -> list[dict[str, object]]:
     return list(reversed(chain))
 
 
+def _spread_ids(conn: Connection, where: str, args: tuple[object, ...], limit: int) -> list[int]:
+    rows = conn.execute(
+        f"SELECT id FROM (SELECT m.id, row_number() OVER (ORDER BY m.rel_path) - 1 AS rn, count(*) OVER () AS n "
+        f"FROM media m {_THUMB_JOIN} WHERE {where}) WHERE rn % ((n + ? - 1) / ?) = 0 ORDER BY rn LIMIT ?",
+        (*args, limit, limit, limit),
+    ).fetchall()
+    return [int(r[0]) for r in rows]
+
+
 def folder_preview(conn: Connection, folder_id: int, samples: int = 9) -> FolderPreview:
     folder = _folder_row(conn, folder_id)
     rel = folder["rel_path"]
@@ -363,19 +372,20 @@ def folder_preview(conn: Connection, folder_id: int, samples: int = 9) -> Folder
         )
     }
     total = sum(n for n, _ in by_type.values())
+    visual = f"{where} AND m.type IN ('image', 'video')"
+    ids = _spread_ids(conn, f"{visual} AND t.id IS NOT NULL", args, samples)
+    if len(ids) < samples:
+        missing = f"{visual} AND t.id IS NULL"
+        ids += _spread_ids(conn, missing, args, samples - len(ids))
     picks: list[dict[str, object]] = []
-    if total:
-        if total <= samples:
-            wanted = list(range(total))
-        else:
-            wanted = sorted({round(i * (total - 1) / (samples - 1)) for i in range(samples)})
-        for index in wanted:
-            row = conn.execute(
-                f"SELECT {MEDIA_COLUMNS} FROM media m {_THUMB_JOIN} WHERE {where} ORDER BY m.rel_path LIMIT 1 OFFSET ?",
-                (*args, index),
-            ).fetchone()
-            if row is not None:
-                picks.append(media_item(row))
+    if ids:
+        marks = ", ".join("?" * len(ids))
+        rows = conn.execute(
+            f"SELECT {MEDIA_COLUMNS} FROM media m {_THUMB_JOIN} WHERE m.id IN ({marks}) "
+            "ORDER BY (t.id IS NULL), m.rel_path",
+            ids,
+        ).fetchall()
+        picks = [media_item(r) for r in rows]
     archived = "" if is_archived_path(folder["source"], rel) else f" AND NOT {archived_folder()}"
     subfolders = conn.execute(
         "SELECT count(*) FROM folder f WHERE f.source = ? AND f.local_folder_id IS ? AND f.rel_path != ? "

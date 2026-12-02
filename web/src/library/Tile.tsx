@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { getJson } from "../api";
-import { FolderPopover } from "./FolderPopover";
+import { FolderPopover, loadFolderPreview } from "./FolderPopover";
 import { ImportantMark } from "./ImportantMark";
 import { formatDuration } from "./format";
 import { type ItemHandlers, useItemEvents } from "./itemEvents";
@@ -71,6 +71,7 @@ function TileImpl(props: TileProps) {
       {...events}
       onPointerMove={() => {
         if (!hoverPreviews || hovering || timer.current !== null) return;
+        if (item.kind === "folder") void loadFolderPreview(item.id).catch(() => undefined);
         timer.current = window.setTimeout(() => {
           setAnchor(ref.current?.getBoundingClientRect() ?? null);
           setHovering(true);

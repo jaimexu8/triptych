@@ -12,7 +12,14 @@ from PIL import Image
 from conftest import PASSPHRASE, FakeClock
 from triptych.api.app import create_app
 from triptych.config import Config
-from triptych.library.archives import inspect_zip, open_zip_archive, read_zip_entry
+from triptych.library.archives import (
+    RangeSeekableFile,
+    extract_archive,
+    inspect_zip,
+    open_zip_archive,
+    plan_extraction,
+    read_zip_entry,
+)
 from triptych.session import AppState
 
 
@@ -120,14 +127,72 @@ def test_extract_single_zip_entry(api: tuple[TestClient, AppState, int], library
 
 
 def test_extract_zip_archive(api: tuple[TestClient, AppState, int], library: Path) -> None:
-    client, _, zip_id = api
+    client, state, zip_id = api
 
-    # Extract media only
-    res = client.post(f"/api/zip/{zip_id}/extract", json={"media_only": True}).json()
-    assert res["extracted_files"] == 2  # Only 2 images, readme.txt skipped
-    assert res["folder_name"] == "bundle"
+    res = client.post("/api/zip/extract", json={"media_ids": [zip_id], "media_only": True})
+    assert res.status_code == 202
+    job = res.json()["job"]
+    assert job["kind"] == "extract"
+    assert job["total"] == 2
+    assert [j["id"] for j in client.get("/api/status").json()["active_jobs"]] == [job["id"]]
 
-    # Verify extracted files exist on disk
+    state.services().work.drain()
+    done = client.get(f"/api/jobs/{job['id']}").json()
+    assert done["status"] == "completed"
+    assert done["done"] == 2
+    assert done["result"]["extracted"] == [{"media_id": zip_id, "folder_name": "bundle", "files": 2}]
+    assert done["result"]["failed"] == []
+
     assert (library / "bundle" / "photo1.png").is_file()
     assert (library / "bundle" / "sub" / "photo2.png").is_file()
     assert not (library / "bundle" / "readme.txt").exists()
+
+
+def test_extract_strips_single_wrapping_folder_and_junk(api: tuple[TestClient, AppState, int], library: Path) -> None:
+    _, state, _ = api
+    png = _make_sample_png()
+    with zipfile.ZipFile(library / "chicken.zip", "w") as zf:
+        zf.writestr("monkey/", "")
+        zf.writestr("monkey/a.png", png)
+        zf.writestr("monkey/sub/b.png", png)
+        zf.writestr("monkey/.DS_Store", "junk")
+        zf.writestr("__MACOSX/monkey/._a.png", "resource fork")
+    services = state.services()
+    conn = services.catalog.conn()
+    lf_id = int(conn.execute("SELECT id FROM local_folder").fetchone()["id"])
+    services.indexer.scan(conn, lf_id)
+    services.indexer.run_until_idle()
+    chicken = int(conn.execute("SELECT id FROM media WHERE name = 'chicken.zip'").fetchone()["id"])
+
+    res = extract_archive(services, chicken, media_only=False)
+
+    assert res["extracted_files"] == 2
+    assert sorted(p.relative_to(library / "chicken").as_posix() for p in (library / "chicken").rglob("*")) == [
+        "a.png",
+        "sub",
+        "sub/b.png",
+    ]
+    assert not (library / "__MACOSX").exists()
+
+
+def test_reading_many_small_entries_uses_few_range_reads() -> None:
+    png = _make_sample_png()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for i in range(300):
+            zf.writestr(f"album/photo_{i:03d}.png", png)
+    data = buf.getvalue()
+    calls: list[tuple[int, int]] = []
+
+    def read_range(start: int, length: int) -> bytes:
+        calls.append((start, length))
+        return data[start : start + length]
+
+    with zipfile.ZipFile(RangeSeekableFile(len(data), read_range)) as zf:
+        plan = plan_extraction(zf, media_only=True)
+        assert len(plan) == 300
+        assert all(len(e.parts) == 1 for e in plan)
+        for entry in plan:
+            assert zf.read(entry.info) == png
+
+    assert len(calls) <= 5

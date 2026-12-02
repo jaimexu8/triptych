@@ -17,6 +17,7 @@ export type ActionId =
   | "cheatSheet"
   | "autoAdvance"
   | "extract"
+  | "extractArchive"
   | "toggleSidebar"
   | "toggleHotbar"
   | "back"
@@ -51,6 +52,7 @@ export const ACTIONS: readonly ActionSpec[] = [
   { id: "project", label: "Add to project", defaults: ["P"] },
   { id: "newFolder", label: "New folder", defaults: ["Shift+N"] },
   { id: "extract", label: "Extract zip archive", defaults: ["E"] },
+  { id: "extractArchive", label: "Extract zip and archive it", defaults: ["Shift+E"] },
   { id: "cut", label: "Cut", defaults: ["Mod+X"] },
   { id: "copy", label: "Copy", defaults: ["Mod+C"] },
   { id: "paste", label: "Paste", defaults: ["Mod+V"] },

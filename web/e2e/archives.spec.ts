@@ -57,7 +57,7 @@ test.describe.serial("Zip archives", () => {
 
     const zip2019 = page.getByRole("gridcell", { name: "2019.zip", exact: true });
     const zip2018 = page.getByRole("gridcell", { name: "2018.zip", exact: true });
-    const extractBtn = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /Extract/ });
+    const extractBtn = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /^Extract\s*E$/ });
 
     await zip2019.click();
     await zip2018.click({ modifiers: ["ControlOrMeta"] });
@@ -97,7 +97,7 @@ test.describe.serial("Zip archives", () => {
     await zipTile.click();
 
     // Extract button in hotbar should be visible
-    const extractBtn = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /Extract/ });
+    const extractBtn = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /^Extract\s*E$/ });
     await expect(extractBtn).toBeVisible();
 
     // Click extract
@@ -114,5 +114,29 @@ test.describe.serial("Zip archives", () => {
     // Confirm moving to trash
     await modal.getByRole("button", { name: "Move to trash" }).click();
     await expect(page.locator(".toast").filter({ hasText: /Moved 1 item to trash/ })).toBeVisible();
+
+    // The zip's single wrapping folder is not recreated inside the extracted folder
+    await page.getByRole("gridcell", { name: "2019", exact: true }).dblclick();
+    await expect(page.getByRole("gridcell", { name: "photo_001.jpg", exact: true })).toBeVisible();
+    await expect(page.getByRole("gridcell", { name: "inside", exact: true })).toHaveCount(0);
+  });
+
+  test("Extract + archive extracts a zip and moves it to the Drive Archive", async ({ page, enter }) => {
+    await enter();
+    await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+    await page.getByRole("gridcell", { name: "Trips", exact: true }).dblclick();
+
+    const zip2018 = page.getByRole("gridcell", { name: "2018.zip", exact: true });
+    await zip2018.click();
+    await page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /Extract \+ archive/ }).click();
+
+    await expect(
+      page.locator(".toast").filter({ hasText: "Extracted 1 file into 2018 and archived the zip" }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(zip2018).toHaveCount(0);
+    await expect(page.locator(".modal-backdrop")).toHaveCount(0);
+
+    await page.getByRole("gridcell", { name: "2018", exact: true }).dblclick();
+    await expect(page.getByRole("gridcell", { name: "photo_2018.jpg", exact: true })).toBeVisible();
   });
 });

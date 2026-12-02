@@ -244,15 +244,22 @@ export interface ListColumns {
 
 export interface BatchJob {
   id: string;
-  kind: "tag" | "important" | "move" | "copy" | "trash" | "batch_rename" | "archive";
+  kind: "tag" | "important" | "move" | "copy" | "trash" | "batch_rename" | "archive" | "extract";
   label: string;
   status: "queued" | "running" | "completed" | "cancelled" | "failed";
   done: number;
   total: number;
   batch_id: string;
   error: string | null;
+  result: ExtractResult | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface ExtractResult {
+  extracted: { media_id: number; folder_name: string; files: number }[];
+  failed: string[];
+  archive_failed: string[];
 }
 
 export interface Status {
@@ -427,6 +434,13 @@ export interface ExportJob {
   progress: number;
   output_path: string | null;
   error: string | null;
+  result: ExtractResult | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface ExtractResult {
+  extracted: { media_id: number; folder_name: string; files: number }[];
+  failed: string[];
+  archive_failed: string[];
 }

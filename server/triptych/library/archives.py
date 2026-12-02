@@ -7,7 +7,7 @@ import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, TYPE_CHECKING, Any
 
 from triptych.catalog.db import Row
 from triptych.contained import open_contained_dir, open_contained_fd
@@ -16,7 +16,9 @@ from triptych.library import actions
 from triptych.library.actions import generate_batch_id
 from triptych.media import imaging
 from triptych.media.formats import classify, ext_of
-from triptych.session import Services
+
+if TYPE_CHECKING:
+    from triptych.session import Services
 
 log = logging.getLogger(__name__)
 
@@ -29,17 +31,27 @@ class ZipPasswordError(Exception):
     pass
 
 
+READ_AHEAD_BYTES = 8 * 1024 * 1024
+_COPY_CHUNK = 1024 * 1024
+_JUNK_ROOTS = frozenset({"__MACOSX"})
+_JUNK_NAMES = frozenset({".DS_Store"})
+
+
 class RangeSeekableFile(io.BufferedIOBase):
     def __init__(
         self,
         size: int,
         read_range: Callable[[int, int], bytes],
         on_close: Callable[[], None] | None = None,
+        block_size: int = READ_AHEAD_BYTES,
     ) -> None:
         self._size = size
         self._read_range = read_range
         self._on_close = on_close
+        self._block_size = block_size
         self._pos = 0
+        self._buf = b""
+        self._buf_start = 0
 
     def close(self) -> None:
         if not self.closed and self._on_close is not None:
@@ -68,27 +80,30 @@ class RangeSeekableFile(io.BufferedIOBase):
     def tell(self) -> int:
         return self._pos
 
-    def readinto(self, b: Any) -> int:
-        if self._pos >= self._size:
-            return 0
-        want = len(b)
+    def _take(self, want: int) -> bytes:
         length = min(want, self._size - self._pos)
         if length <= 0:
-            return 0
-        data = self._read_range(self._pos, length)
-        actual = len(data)
-        b[:actual] = data
-        self._pos += actual
-        return actual
-
-    def read(self, size: int | None = -1) -> bytes:
-        if self._pos >= self._size or size == 0:
             return b""
-        want = size if size is not None and size >= 0 else (self._size - self._pos)
-        length = min(want, self._size - self._pos)
-        data = self._read_range(self._pos, length)
+        offset = self._pos - self._buf_start
+        if offset < 0 or offset + length > len(self._buf):
+            fetch = min(max(length, self._block_size), self._size - self._pos)
+            self._buf = self._read_range(self._pos, fetch)
+            self._buf_start = self._pos
+            offset = 0
+        data = self._buf[offset : offset + length]
         self._pos += len(data)
         return data
+
+    def readinto(self, b: Any) -> int:
+        data = self._take(len(b))
+        b[: len(data)] = data
+        return len(data)
+
+    def read(self, size: int | None = -1) -> bytes:
+        if size == 0:
+            return b""
+        want = size if size is not None and size >= 0 else self._size - self._pos
+        return self._take(want)
 
 
 @dataclass(frozen=True)
@@ -223,197 +238,217 @@ def inspect_zip(zf: zipfile.ZipFile) -> dict[str, Any]:
     }
 
 
-def read_zip_entry(zf: zipfile.ZipFile, entry_path: str, password: str | None = None) -> bytes:
-    # Path traversal protection
-    parts = [p for p in entry_path.replace("\\", "/").split("/") if p and p != "."]
-    if any(p == ".." for p in parts):
-        raise ValueError("Invalid entry path (path traversal refused)")
+def _entry_parts(entry_path: str) -> list[str]:
+    return [p for p in entry_path.replace("\\", "/").split("/") if p and p != "."]
 
-    info = next((i for i in zf.infolist() if _decode_filename(i) == entry_path or i.filename == entry_path), None)
-    if info is None:
-        raise FileNotFoundError(f"Entry {entry_path} not found in zip archive")
 
-    # Zip bomb guard
+def _is_dir(info: zipfile.ZipInfo, entry_path: str) -> bool:
+    return info.is_dir() or entry_path.endswith("/")
+
+
+def _check_bomb(info: zipfile.ZipInfo, entry_path: str) -> None:
     if info.file_size > 100 * max(1, info.compress_size) and info.file_size > 50_000_000:
         raise ZipBombError(f"Entry {entry_path} exceeds safe compression ratio (potential zip bomb)")
 
+
+def _open_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo, password: str | None) -> IO[bytes]:
     pwd = password.encode("utf-8") if password else None
     try:
-        return zf.read(info, pwd=pwd)
+        return zf.open(info, pwd=pwd)
     except RuntimeError as exc:
         if "password" in str(exc).lower():
             raise ZipPasswordError("Zip entry is password protected") from exc
         raise
 
 
+def read_zip_entry(zf: zipfile.ZipFile, entry_path: str, password: str | None = None) -> bytes:
+    if any(p == ".." for p in _entry_parts(entry_path)):
+        raise ValueError("Invalid entry path (path traversal refused)")
+
+    info = next((i for i in zf.infolist() if _decode_filename(i) == entry_path or i.filename == entry_path), None)
+    if info is None:
+        raise FileNotFoundError(f"Entry {entry_path} not found in zip archive")
+    _check_bomb(info, entry_path)
+    with _open_entry(zf, info, password) as src:
+        return src.read()
+
+
 def render_zip_entry_thumbnail(data: bytes) -> bytes:
     return imaging.thumbnail_from_bytes(data)
+
+
+@dataclass(frozen=True)
+class _PlannedEntry:
+    info: zipfile.ZipInfo
+    entry_path: str
+    parts: list[str]
+    is_dir: bool
+
+
+def plan_extraction(zf: zipfile.ZipFile, media_only: bool) -> list[_PlannedEntry]:
+    planned: list[_PlannedEntry] = []
+    for info in zf.infolist():
+        entry_path = _decode_filename(info)
+        parts = _entry_parts(entry_path)
+        if not parts or any(p == ".." for p in parts) or parts[0] in _JUNK_ROOTS or parts[-1] in _JUNK_NAMES:
+            continue
+        planned.append(_PlannedEntry(info, entry_path, parts, _is_dir(info, entry_path)))
+
+    tops = {e.parts[0] for e in planned}
+    if len(tops) == 1 and not any(len(e.parts) == 1 and not e.is_dir for e in planned):
+        planned = [_PlannedEntry(e.info, e.entry_path, e.parts[1:], e.is_dir) for e in planned if len(e.parts) > 1]
+
+    return [e for e in planned if e.is_dir or not media_only or classify(e.parts[-1]) in ("image", "video")]
+
+
+def count_extractable(zf: zipfile.ZipFile, media_only: bool) -> int:
+    return sum(1 for e in plan_extraction(zf, media_only) if not e.is_dir)
 
 
 def extract_archive(
     services: Services,
     media_id: int,
-    target_folder_id: int | None = None,
     media_only: bool = True,
     password: str | None = None,
+    *,
+    batch_id: str | None = None,
+    advance: Callable[[int], None] = lambda _: None,
+    is_cancelled: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
     with services.edits:
         zf, row = open_zip_archive(services, media_id)
         with zf:
-            return _extract_open_archive(services, zf, row, media_only=media_only, password=password)
-
-
-def _extract_open_archive(
-    services: Services,
-    zf: zipfile.ZipFile,
-    row: Row,
-    *,
-    media_only: bool,
-    password: str | None,
-) -> dict[str, Any]:
-    archive_name = str(row["name"])
-    base_name = Path(archive_name).stem
-    conn = services.catalog.conn()
-    bid = generate_batch_id()
-
-    created_files = 0
-    created_bytes = 0
-
-    if row["source"] == "drive":
-        if services.drive is None:
-            raise DriveError("Google Drive is not connected")
-        parent_id = str(row["drive_parent_id"]) if row["drive_parent_id"] else services.drive.root_id()
-        dest_folder = services.drive.create_folder(base_name, parent_id)
-        folder_map: dict[str, str] = {"": dest_folder.id}
-
-        for info in zf.infolist():
-            entry_path = _decode_filename(info)
-            parts = [p for p in entry_path.replace("\\", "/").split("/") if p and p != "."]
-            if any(p == ".." for p in parts):
-                continue
-
-            if info.is_dir() or entry_path.endswith("/"):
-                curr = ""
-                for part in parts:
-                    nxt = f"{curr}/{part}".lstrip("/")
-                    if nxt not in folder_map:
-                        created_sub = services.drive.create_folder(part, folder_map[curr])
-                        folder_map[nxt] = created_sub.id
-                    curr = nxt
-                continue
-
-            name = parts[-1]
-            mtype = classify(name) or "other"
-            if media_only and mtype not in ("image", "video"):
-                continue
-
-            dir_path = "/".join(parts[:-1])
-            curr = ""
-            for part in parts[:-1]:
-                nxt = f"{curr}/{part}".lstrip("/")
-                if nxt not in folder_map:
-                    created_sub = services.drive.create_folder(part, folder_map[curr])
-                    folder_map[nxt] = created_sub.id
-                curr = nxt
-
-            parent_drive_id = folder_map[dir_path]
-            data = read_zip_entry(zf, entry_path, password)
-            created_file = services.drive.upload(name, data, parent_drive_id)
-            created_files += 1
-            created_bytes += len(data)
-
-            actions.log_action(
-                conn,
-                bid,
-                "copy",
-                None,
-                None,
-                before=None,
-                after={"drive_file_id": created_file.id, "name": name},
-            )
-        if services.drive_sync:
-            services.drive_sync.run_once()
-    else:
-        root = services.roots.get(int(row["local_folder_id"]))
-        if root is None:
-            raise FileNotFoundError("Local root not found")
-        parent_p = Path(str(row["rel_path"])).parent
-        parent_dir = "" if str(parent_p) == "." else str(parent_p)
-        dest_dir_rel = f"{parent_dir}/{base_name}".lstrip("/")
-
-        root_dir_fd = open_contained_dir(root, parent_dir)
-        try:
-            os.mkdir(base_name, dir_fd=root_dir_fd)
-        except FileExistsError:
-            pass
-        finally:
-            os.close(root_dir_fd)
-
-        for info in zf.infolist():
-            entry_path = _decode_filename(info)
-            parts = [p for p in entry_path.replace("\\", "/").split("/") if p and p != "."]
-            if any(p == ".." for p in parts):
-                continue
-
-            if info.is_dir() or entry_path.endswith("/"):
-                curr = dest_dir_rel
-                for part in parts:
-                    nxt = f"{curr}/{part}"
-                    sub_dir_fd = open_contained_dir(root, curr)
-                    try:
-                        os.mkdir(part, dir_fd=sub_dir_fd)
-                    except FileExistsError:
-                        pass
-                    finally:
-                        os.close(sub_dir_fd)
-                    curr = nxt
-                continue
-
-            name = parts[-1]
-            mtype = classify(name) or "other"
-            if media_only and mtype not in ("image", "video"):
-                continue
-
-            dir_parts = parts[:-1]
-            curr = dest_dir_rel
-            for part in dir_parts:
-                nxt = f"{curr}/{part}"
-                sub_dir_fd = open_contained_dir(root, curr)
-                try:
-                    os.mkdir(part, dir_fd=sub_dir_fd)
-                except FileExistsError:
-                    pass
-                finally:
-                    os.close(sub_dir_fd)
-                curr = nxt
-
-            data = read_zip_entry(zf, entry_path, password)
-            entry_dir_fd = open_contained_dir(root, curr)
-            try:
-                file_fd = os.open(
-                    name,
-                    os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
-                    0o644,
-                    dir_fd=entry_dir_fd,
+            plan = plan_extraction(zf, media_only)
+            bid = batch_id or generate_batch_id()
+            if row["source"] == "drive":
+                created_files, created_bytes = _extract_to_drive(
+                    services, zf, row, plan, password=password, bid=bid, advance=advance, is_cancelled=is_cancelled
                 )
-                try:
-                    os.write(file_fd, data)
-                finally:
-                    os.close(file_fd)
-            finally:
-                os.close(entry_dir_fd)
-
-            created_files += 1
-            created_bytes += len(data)
-
-        services.indexer.scan(conn, int(row["local_folder_id"]))
-
+            else:
+                created_files, created_bytes = _extract_to_local(
+                    services, zf, row, plan, password=password, advance=advance, is_cancelled=is_cancelled
+                )
     return {
         "batch_id": bid,
         "extracted_files": created_files,
         "extracted_bytes": created_bytes,
-        "folder_name": base_name,
+        "folder_name": Path(str(row["name"])).stem,
     }
+
+
+def _extract_to_drive(
+    services: Services,
+    zf: zipfile.ZipFile,
+    row: Row,
+    plan: list[_PlannedEntry],
+    *,
+    password: str | None,
+    bid: str,
+    advance: Callable[[int], None],
+    is_cancelled: Callable[[], bool],
+) -> tuple[int, int]:
+    drive = services.drive
+    if drive is None:
+        raise DriveError("Google Drive is not connected")
+    conn = services.catalog.conn()
+    parent_id = str(row["drive_parent_id"]) if row["drive_parent_id"] else drive.root_id()
+    dest_folder = drive.create_folder(Path(str(row["name"])).stem, parent_id)
+    folder_map: dict[tuple[str, ...], str] = {(): dest_folder.id}
+
+    def ensure_dir(dir_parts: list[str]) -> str:
+        for depth in range(1, len(dir_parts) + 1):
+            key = tuple(dir_parts[:depth])
+            if key not in folder_map:
+                folder_map[key] = drive.create_folder(dir_parts[depth - 1], folder_map[key[:-1]]).id
+        return folder_map[tuple(dir_parts)]
+
+    created_files = 0
+    created_bytes = 0
+    for entry in plan:
+        if is_cancelled():
+            break
+        if entry.is_dir:
+            ensure_dir(entry.parts)
+            continue
+        parent = ensure_dir(entry.parts[:-1])
+        _check_bomb(entry.info, entry.entry_path)
+        with _open_entry(zf, entry.info, password) as src:
+            data = src.read()
+        name = entry.parts[-1]
+        created_file = drive.upload(name, data, parent)
+        created_files += 1
+        created_bytes += len(data)
+        actions.log_action(
+            conn, bid, "copy", None, None, before=None, after={"drive_file_id": created_file.id, "name": name}
+        )
+        advance(1)
+    if services.drive_sync:
+        services.drive_sync.run_once()
+    return created_files, created_bytes
+
+
+def _extract_to_local(
+    services: Services,
+    zf: zipfile.ZipFile,
+    row: Row,
+    plan: list[_PlannedEntry],
+    *,
+    password: str | None,
+    advance: Callable[[int], None],
+    is_cancelled: Callable[[], bool],
+) -> tuple[int, int]:
+    conn = services.catalog.conn()
+    root = services.roots.get(int(row["local_folder_id"]))
+    if root is None:
+        raise FileNotFoundError("Local root not found")
+    parent_p = Path(str(row["rel_path"])).parent
+    parent_dir = "" if str(parent_p) == "." else str(parent_p)
+    dest_rel = f"{parent_dir}/{Path(str(row['name'])).stem}".lstrip("/")
+    made: set[str] = set()
+
+    def ensure_dir(rel: str) -> None:
+        if rel in made:
+            return
+        head, _, tail = rel.rpartition("/")
+        if head:
+            ensure_dir(head)
+        dir_fd = open_contained_dir(root, head)
+        try:
+            os.mkdir(tail, dir_fd=dir_fd)
+        except FileExistsError:
+            pass
+        finally:
+            os.close(dir_fd)
+        made.add(rel)
+
+    ensure_dir(dest_rel)
+    created_files = 0
+    created_bytes = 0
+    for entry in plan:
+        if is_cancelled():
+            break
+        if entry.is_dir:
+            ensure_dir("/".join([dest_rel, *entry.parts]))
+            continue
+        entry_dir = "/".join([dest_rel, *entry.parts[:-1]])
+        ensure_dir(entry_dir)
+        _check_bomb(entry.info, entry.entry_path)
+        dir_fd = open_contained_dir(root, entry_dir)
+        try:
+            file_fd = os.open(
+                entry.parts[-1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd
+            )
+            with os.fdopen(file_fd, "wb") as dst, _open_entry(zf, entry.info, password) as src:
+                while chunk := src.read(_COPY_CHUNK):
+                    dst.write(chunk)
+                    created_bytes += len(chunk)
+        finally:
+            os.close(dir_fd)
+        created_files += 1
+        advance(1)
+
+    services.indexer.scan(conn, int(row["local_folder_id"]))
+    return created_files, created_bytes
 
 
 def extract_single_entry(

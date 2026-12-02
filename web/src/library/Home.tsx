@@ -106,6 +106,11 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
+interface TrackedJob {
+  id: string;
+  onFinish: ((job: BatchJob) => void) | undefined;
+}
+
 export function zipsOnly(items: Iterable<Item | undefined>): MediaItem[] {
   const zips: MediaItem[] = [];
   for (const item of items) {
@@ -672,10 +677,10 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     [addToast, refreshAfterAction],
   );
 
-  const [trackedJobIds, setTrackedJobIds] = useState<string[]>([]);
+  const [trackedJobs, setTrackedJobs] = useState<TrackedJob[]>([]);
 
-  const trackJob = useCallback((jobId: string) => {
-    setTrackedJobIds((prev) => (prev.includes(jobId) ? prev : [...prev, jobId]));
+  const trackJob = useCallback((jobId: string, onFinish?: (job: BatchJob) => void) => {
+    setTrackedJobs((prev) => (prev.some((t) => t.id === jobId) ? prev : [...prev, { id: jobId, onFinish }]));
   }, []);
 
   const onCancelJob = useCallback((jobId: string) => {
@@ -685,36 +690,38 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   useEffect(() => {
     const active = status?.active_jobs ?? [];
     const activeSet = new Set(active.map((j) => j.id));
-    const finishedIds = trackedJobIds.filter((id) => !activeSet.has(id));
-    if (finishedIds.length === 0) return;
+    const finished = trackedJobs.filter((t) => !activeSet.has(t.id));
+    if (finished.length === 0) return;
     let cancelled = false;
-    for (const id of finishedIds) {
+    for (const { id, onFinish } of finished) {
       void getJson<BatchJob>(`/api/jobs/${id}`)
         .then((job) => {
-          if (cancelled) return;
-          setTrackedJobIds((prev) => prev.filter((x) => x !== id));
+          if (cancelled || job.status === "queued" || job.status === "running") return;
+          setTrackedJobs((prev) => prev.filter((t) => t.id !== id));
           list.refresh();
           checkHistory();
           loadTagsAndViews();
-          if (job.status === "completed") {
+          if (onFinish) {
+            onFinish(job);
+          } else if (job.status === "completed") {
             addToast(`${job.label} finished`, job.batch_id);
           } else if (job.status === "cancelled") {
             addToast(
               job.done > 0 ? `${job.label} cancelled (${String(job.done)}/${String(job.total)} done)` : `${job.label} cancelled`,
               job.done > 0 ? job.batch_id : undefined,
             );
-          } else if (job.status === "failed") {
+          } else {
             addToast(`${job.label} failed: ${job.error ?? "error"}`);
           }
         })
         .catch(() => {
-          if (!cancelled) setTrackedJobIds((prev) => prev.filter((x) => x !== id));
+          if (!cancelled) setTrackedJobs((prev) => prev.filter((t) => t.id !== id));
         });
     }
     return () => {
       cancelled = true;
     };
-  }, [status?.active_jobs, trackedJobIds, list, checkHistory, loadTagsAndViews, addToast]);
+  }, [status?.active_jobs, trackedJobs, list, checkHistory, loadTagsAndViews, addToast]);
 
   const toggleImportant = useCallback(
     async (targets?: Targets, nextImportant?: boolean) => {
@@ -1014,35 +1021,30 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
       : zipsOnly(focusItem ? [focusItem] : []);
   const canExtract = extractZips.length > 0;
 
-  const onExtract = useCallback(async () => {
-    if (extractZips.length === 0) return;
-    await run(async () => {
-      const extracted: MediaItem[] = [];
-      const failed: string[] = [];
-      let files = 0;
-      let lastBatch = "";
-      let lastFolder = "";
-      for (const zip of extractZips) {
-        try {
-          const res = await send<{ extracted_files: number; folder_name: string; batch_id: string }>(
-            "POST",
-            `/api/zip/${String(zip.id)}/extract`,
-            { media_only: true },
-          );
-          extracted.push(zip);
-          files += res.extracted_files;
-          lastBatch = res.batch_id;
-          lastFolder = res.folder_name;
-        } catch (err: unknown) {
-          failed.push(`${zip.name}: ${errorText(err, "Extraction failed")}`);
-        }
+  const finishExtract = useCallback(
+    (job: BatchJob, zips: MediaItem[], archive: boolean) => {
+      if (job.status === "failed") {
+        addToast(`${job.label} failed: ${job.error ?? "error"}`);
+        return;
       }
-      if (extracted.length === 1 && extractZips.length === 1) {
-        addToast(`Extracted ${plural(files, "file")} into ${lastFolder}`, lastBatch);
-      } else if (extracted.length > 0) {
-        addToast(`Extracted ${plural(files, "file")} from ${plural(extracted.length, "archive")}`);
+      const result = job.result ?? { extracted: [], failed: [], archive_failed: [] };
+      const files = result.extracted.reduce((sum, e) => sum + e.files, 0);
+      const [first] = result.extracted;
+      const archivedNote = archive && result.archive_failed.length === 0 ? " and archived the zip" : "";
+      if (first && result.extracted.length === 1 && zips.length === 1) {
+        addToast(`Extracted ${plural(files, "file")} into ${first.folder_name}${archivedNote}`, job.batch_id);
+      } else if (first) {
+        addToast(
+          `Extracted ${plural(files, "file")} from ${plural(result.extracted.length, "archive")}${archive && result.archive_failed.length === 0 ? " and archived them" : ""}`,
+          job.batch_id,
+        );
       }
-      for (const failure of failed) addToast(failure);
+      if (job.status === "cancelled") addToast(`${job.label} cancelled`);
+      for (const failure of result.failed) addToast(failure);
+      for (const name of result.archive_failed) addToast(`Couldn't archive ${name}`);
+      if (archive || job.status === "cancelled") return;
+      const done = new Set(result.extracted.map((e) => e.media_id));
+      const extracted = zips.filter((z) => done.has(z.id));
       const [only] = extracted;
       if (!only) return;
       setConfirm({
@@ -1054,8 +1056,28 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         confirmLabel: "Move to trash",
         onConfirm: () => void trashTargets({ media_ids: extracted.map((z) => z.id), folder_ids: [] }),
       });
-    }, "Extraction failed");
-  }, [extractZips, run, addToast, trashTargets]);
+    },
+    [addToast, trashTargets],
+  );
+
+  const onExtract = useCallback(
+    async (archive: boolean) => {
+      const zips = extractZips;
+      if (zips.length === 0 || (archive && !canArchive)) return;
+      await run(async () => {
+        const res = await send<{ job: BatchJob }>("POST", "/api/zip/extract", {
+          media_ids: zips.map((z) => z.id),
+          media_only: true,
+          archive,
+        });
+        trackJob(res.job.id, (job) => {
+          finishExtract(job, zips, archive);
+        });
+        addToast(`${res.job.label}…`);
+      }, "Extraction failed");
+    },
+    [extractZips, canArchive, run, trackJob, finishExtract, addToast],
+  );
 
   const handleUndo = useCallback(async () => {
     await run(async () => {
@@ -1126,7 +1148,13 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           return true;
         case "extract":
           if (canExtract) {
-            void onExtract();
+            void onExtract(false);
+            return true;
+          }
+          return false;
+        case "extractArchive":
+          if (canExtract && canArchive) {
+            void onExtract(true);
             return true;
           }
           return false;
@@ -1659,7 +1687,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           {menuAction("Rename…", () => void onRename())}
           {menuAction("Move to…", () => void onMove())}
           {canArchive && menuAction("Archive", () => void archiveSelected())}
-          {canExtract && menuAction("Extract", () => void onExtract())}
+          {canExtract && menuAction("Extract", () => void onExtract(false))}
+          {canExtract && canArchive && menuAction("Extract and archive", () => void onExtract(true))}
           <hr />
           {menuAction("Cut", () => void toClipboard("cut"))}
           {menuAction("Copy", () => void toClipboard("copy"))}
@@ -1734,7 +1763,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
             onRename={() => void onRename()}
             onMove={() => void onMove()}
             canExtract={canExtract}
-            onExtract={() => void onExtract()}
+            onExtract={() => void onExtract(false)}
+            onExtractArchive={() => void onExtract(true)}
             onTrash={() => void trashSelected()}
             canArchive={canArchive}
             onArchive={() => void archiveSelected()}

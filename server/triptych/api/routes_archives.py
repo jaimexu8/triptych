@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
 from triptych.api.http import bytes_response, range_response
-from triptych.library import archives, browse
+from triptych.library import archives, batch_jobs, browse
 from triptych.library.archives import ZipBombError, ZipPasswordError
 from triptych.media.formats import MIME, ext_of
 
@@ -110,36 +110,20 @@ def zip_entry_raw(
 
 
 class ExtractBody(BaseModel):
-    target_folder_id: int | None = None
+    media_ids: list[int]
     media_only: bool = True
+    archive: bool = False
     password: str | None = None
 
 
-@router.post("/{media_id}/extract")
-def extract_archive(
-    media_id: int,
-    body: ExtractBody,
-    services: ServicesDep,
-    st: StateDep,
-) -> dict[str, Any]:
-    try:
-        res = archives.extract_archive(
-            services,
-            media_id,
-            target_folder_id=body.target_folder_id,
-            media_only=body.media_only,
-            password=body.password,
-        )
-        st.bump()
-        return res
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="Archive not found") from exc
-    except ZipPasswordError as exc:
-        raise HTTPException(status_code=401, detail="Password required") from exc
-    except ZipBombError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Extraction failed: {exc}") from exc
+@router.post("/extract", status_code=202)
+def extract_archives(body: ExtractBody, services: ServicesDep) -> dict[str, Any]:
+    if not body.media_ids:
+        raise HTTPException(status_code=400, detail="No archives selected")
+    if body.archive and services.drive is None:
+        raise HTTPException(status_code=409, detail="Connect Google Drive to archive files")
+    job = batch_jobs.enqueue_extract(services, body.media_ids, body.media_only, body.archive, body.password)
+    return {"queued": True, "job": job}
 
 
 class ExtractEntryBody(BaseModel):

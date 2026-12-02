@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,7 @@ import pytest
 from conftest import PASSPHRASE, FakeClock
 from triptych.config import Config
 from triptych.drive.fake import FakeDrive
-from triptych.library import actions, archiving, browse, duplicates
+from triptych.library import actions, archiving, batch_jobs, browse, duplicates
 from triptych.library.archive_scope import archive_folder_id
 from triptych.session import AppState, Services
 
@@ -163,3 +164,31 @@ def test_archiving_local_items_uploads_them_and_trashes_the_originals(
 def test_archive_needs_drive(services: Services) -> None:
     with pytest.raises(ValueError, match="Connect Google Drive"):
         archiving.archive_items(services, [1], [])
+
+
+def test_extract_then_archive_moves_the_zip_into_archive(srv: Services, drive: FakeDrive, library: Path) -> None:
+    with zipfile.ZipFile(library / "pack.zip", "w") as zf:
+        zf.writestr("pack/one.png", (library / "square.png").read_bytes())
+    conn = srv.catalog.conn()
+    lf_id = int(conn.execute("SELECT id FROM local_folder").fetchone()["id"])
+    srv.indexer.scan(conn, lf_id)
+    srv.indexer.run_until_idle()
+    zip_id = row_id(srv, "media", "local", "pack.zip")
+
+    job = batch_jobs.enqueue_extract(srv, [zip_id], media_only=True, archive=True, password=None)
+    assert job["total"] == 2
+    srv.work.drain()
+    assert srv.batch_jobs is not None
+    done = srv.batch_jobs.get(job["id"])
+    assert done is not None
+    assert done["status"] == "completed"
+    assert done["result"] == {
+        "extracted": [{"media_id": zip_id, "folder_name": "pack", "files": 1}],
+        "failed": [],
+        "archive_failed": [],
+    }
+
+    assert (library / "pack" / "one.png").is_file()
+    assert not (library / "pack.zip").exists()
+    flush(srv)
+    assert remote_parent(drive, "pack.zip") == [("Archive", False)]

@@ -624,6 +624,7 @@ interface HotbarProps {
   onRename: () => void;
   onMove: () => void;
   onExtract?: () => void;
+  onExtractArchive?: () => void;
   canExtract?: boolean;
   onTrash: () => void;
   onArchive?: () => void;
@@ -747,6 +748,16 @@ export function Hotbar(props: HotbarProps) {
           title="Extract selected zip archives (E)"
         >
           Extract<kbd>E</kbd>
+        </button>
+      )}
+
+      {props.canExtract && props.canArchive && props.onExtractArchive && (
+        <button
+          onClick={props.onExtractArchive}
+          disabled={!props.hasSelection}
+          title="Extract selected zip archives, then move the zips to the Archive folder (Shift+E)"
+        >
+          Extract + archive<kbd>⇧E</kbd>
         </button>
       )}
 

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from triptych.jobs import Priority, WorkQueue
-from triptych.library import actions, archiving
+from triptych.library import actions, archives, archiving
 
 if TYPE_CHECKING:
     from triptych.session import Services
@@ -17,7 +17,7 @@ BATCH_BACKGROUND_THRESHOLD = 50
 CHUNK_SIZE = 25
 MAX_FINISHED_HISTORY = 20
 
-BatchJobKind = Literal["tag", "important", "move", "copy", "trash", "batch_rename", "archive"]
+BatchJobKind = Literal["tag", "important", "move", "copy", "trash", "batch_rename", "archive", "extract"]
 BatchJobStatus = Literal["queued", "running", "completed", "cancelled", "failed"]
 
 
@@ -41,6 +41,7 @@ class BatchJob:
     status: BatchJobStatus = "queued"
     done: int = 0
     error: str | None = None
+    result: dict[str, Any] | None = None
     created_at: int = field(default_factory=_now_ms)
     updated_at: int = field(default_factory=_now_ms)
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -55,6 +56,7 @@ class BatchJob:
             "total": self.total,
             "batch_id": self.batch_id,
             "error": self.error,
+            "result": self.result,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -302,6 +304,69 @@ def enqueue_archive(services: Services, media_ids: list[int], folder_ids: list[i
             archiving.archive_items(services, media_ids, folder_ids, batch_id=job.batch_id, advance=advance)
 
     return _manager(services).submit("archive", f"Archiving {total} items", total, run)
+
+
+def _count_extractable(services: Services, media_id: int, media_only: bool) -> int:
+    try:
+        zf, _ = archives.open_zip_archive(services, media_id)
+    except Exception:
+        return 0
+    with zf:
+        return archives.count_extractable(zf, media_only)
+
+
+def enqueue_extract(
+    services: Services, media_ids: list[int], media_only: bool, archive: bool, password: str | None
+) -> dict[str, Any]:
+    names = {
+        int(r["id"]): str(r["name"])
+        for r in services.catalog.conn().execute(
+            f"SELECT id, name FROM media WHERE id IN ({','.join('?' for _ in media_ids)})", media_ids
+        )
+    }
+    total = sum(_count_extractable(services, mid, media_only) for mid in media_ids)
+    if archive:
+        total += len(media_ids)
+
+    def run(job: BatchJob, is_cancelled: Callable[[], bool], advance: ChunkFn) -> None:
+        extracted: list[dict[str, Any]] = []
+        failed: list[str] = []
+        archive_failed: list[str] = []
+        job.result = {"extracted": extracted, "failed": failed, "archive_failed": archive_failed}
+        for mid in media_ids:
+            if is_cancelled():
+                return
+            name = names.get(mid, str(mid))
+            try:
+                res = archives.extract_archive(
+                    services,
+                    mid,
+                    media_only,
+                    password,
+                    batch_id=job.batch_id,
+                    advance=advance,
+                    is_cancelled=is_cancelled,
+                )
+            except Exception as exc:
+                failed.append(f"{name}: {exc}")
+                continue
+            extracted.append({"media_id": mid, "folder_name": res["folder_name"], "files": res["extracted_files"]})
+            if not archive or is_cancelled():
+                continue
+            try:
+                archived = archiving.archive_items(services, [mid], [], batch_id=job.batch_id)
+            except Exception:
+                archived = {"count": 0}
+            if not archived.get("count"):
+                archive_failed.append(name)
+            advance(1)
+
+    label = (
+        f"Extracting {names[media_ids[0]]}"
+        if len(media_ids) == 1 and media_ids[0] in names
+        else (f"Extracting {len(media_ids)} archives")
+    )
+    return _manager(services).submit("extract", label, total, run)
 
 
 def enqueue_batch_rename(

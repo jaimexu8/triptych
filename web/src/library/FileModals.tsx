@@ -102,7 +102,7 @@ export function BatchRenameModal({
   onClose: () => void;
   onApplied: (desc: string, batchId?: string, queuedJobId?: string) => void;
 }) {
-  const [pattern, setPattern] = useState("file_{n:03}");
+  const [pattern, setPattern] = useState("file_{n}");
   const [start, setStart] = useState(1);
   const [step, setStep] = useState(1);
   const [previews, setPreviews] = useState<RenamePreviewItem[]>([]);

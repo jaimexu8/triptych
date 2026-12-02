@@ -231,6 +231,15 @@ test("Export dialog opens on seeded slide, runs background export, and displays 
 
   await exportDialog.getByRole("button", { name: "Done", exact: true }).click();
   await expect(exportDialog).not.toBeVisible();
+
+  await sidebar.getByRole("button", { name: "Projects" }).click();
+  const exports = page.getByRole("region", { name: "Exports" });
+  const row = exports.getByRole("listitem").filter({ hasText: "Export Test Deck" }).first();
+  await expect(row).toContainText("Saved to Google Drive");
+  await expect(row.getByRole("link", { name: "Download" })).toHaveAttribute("href", /\/api\/projects\/exports\/\d+\/download/);
+  await row.getByRole("button", { name: "Show in library" }).click();
+  await expect(page.getByLabel("Path").getByRole("button", { name: "Triptych Exports", exact: true })).toBeVisible();
+  await expect(page.getByRole("gridcell", { name: /^Export_Test_Deck_\d+\.png$/ })).toBeVisible();
 });
 
 test("double-clicking media in the project editor opens a preview", async ({ page }) => {

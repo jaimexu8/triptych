@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type SyntheticEvent } from "react";
 import { getJson, send } from "../api";
+import { ExportsList } from "./ExportsList";
 import { ConfirmModal } from "./FileModals";
 import { formatDate } from "./format";
 import { Modal } from "./Modal";
@@ -14,7 +15,7 @@ interface Props {
   onToast: (message: string, undoBatchId?: string) => void;
 }
 
-export function ProjectsPage({ onOpenProject, onToast }: Props) {
+export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [newModalOpen, setNewModalOpen] = useState(false);
@@ -239,6 +240,8 @@ export function ProjectsPage({ onOpenProject, onToast }: Props) {
             })}
           </div>
         )}
+
+        <ExportsList onNavigate={onNavigate} />
       </div>
 
       {newModalOpen && (

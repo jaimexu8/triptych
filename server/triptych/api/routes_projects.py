@@ -204,6 +204,11 @@ def create_project_endpoint(body: CreateProjectBody, services: ServicesDep) -> d
         return projects.create_project(services.catalog.conn(), **body.model_dump())
 
 
+@router.get("/exports")
+def list_exports_endpoint(services: ServicesDep) -> list[dict[str, Any]]:
+    return exporter.list_export_jobs(services)
+
+
 @router.get("/layouts/custom")
 def list_custom_layouts_endpoint(services: ServicesDep) -> list[dict[str, Any]]:
     return projects.list_custom_layouts(services.catalog.conn())

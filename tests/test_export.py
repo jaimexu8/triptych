@@ -519,6 +519,15 @@ def test_export_defaults_to_drive_triptych_exports_folder(config: Config, clock:
         with Image.open(io.BytesIO(dl.content)) as img:
             assert img.size == (320, 180)
 
+        listed = client.get("/api/projects/exports").json()
+        assert listed[0]["id"] == job_id
+        assert listed[0]["project_name"] == "My Holiday"
+        assert listed[0]["destination"] == "drive"
+        assert listed[0]["file_name"] == uploaded_name
+        exports_folder = conn.execute("SELECT id FROM folder WHERE name = 'Triptych Exports'").fetchone()
+        assert listed[0]["folder_id"] == exports_folder["id"]
+        assert listed[0]["media_id"] is not None
+
         # Second export reuses existing "Triptych Exports" folder without duplicating it
         res2 = client.post(f"/api/projects/{pid}/export", json={"format": "png", "settings": {"slide_index": 0}})
         assert res2.status_code == 200
@@ -952,3 +961,36 @@ def test_export_video_slideshow(
     )
     assert out_mp4.exists()
     assert out_mp4.stat().st_size > 2000
+
+
+def test_export_list_points_local_exports_at_their_library_folder(
+    state: AppState, library: Path, sample_project_with_media: dict[str, object], tmp_path: Path
+) -> None:
+    client = TestClient(
+        create_app(state.config, state), base_url="http://127.0.0.1", cookies={"triptych_session": state.config.token}
+    )
+    pid = int(str(sample_project_with_media["id"]))
+    inside = library / "Exports"
+    outside = tmp_path / "elsewhere"
+    for target in (inside, outside):
+        res = client.post(
+            f"/api/projects/{pid}/export",
+            json={"format": "png", "settings": {"destination": "local", "output_dir": str(target), "slide_index": 0}},
+        )
+        assert res.status_code == 200
+        state.services().work.drain()
+    srv = state.services()
+    lf_id = int(srv.catalog.conn().execute("SELECT id FROM local_folder").fetchone()["id"])
+    srv.indexer.scan(srv.catalog.conn(), lf_id)
+    srv.indexer.run_until_idle()
+
+    listed = client.get("/api/projects/exports").json()
+
+    assert [e["destination"] for e in listed] == ["local", "local"]
+    outside_entry, inside_entry = listed
+    assert outside_entry["folder_id"] is None
+    assert outside_entry["media_id"] is None
+    folder = srv.catalog.conn().execute("SELECT id FROM folder WHERE rel_path = 'Exports'").fetchone()
+    assert inside_entry["folder_id"] == folder["id"]
+    assert inside_entry["media_id"] is not None
+    assert inside_entry["file_name"].endswith(".png")

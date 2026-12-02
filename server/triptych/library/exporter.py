@@ -19,7 +19,7 @@ import zipfile
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, cast
 
 from PIL import Image, ImageOps
@@ -1796,6 +1796,60 @@ def get_export_job(conn: Connection, job_id: int) -> dict[str, Any]:
         "created_at": int(row["created_at"]),
         "updated_at": int(row["updated_at"]),
     }
+
+
+def list_export_jobs(services: Services, limit: int = 100) -> list[dict[str, Any]]:
+    conn = services.catalog.conn()
+    rows = conn.execute(
+        """
+        SELECT j.id, j.project_id, p.name AS project_name, j.format, j.status, j.progress, j.output_path, j.error,
+               j.created_at, j.updated_at
+        FROM export_job j JOIN project p ON p.id = j.project_id
+        ORDER BY j.created_at DESC, j.id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [{**dict(r), **_export_location(services, r["output_path"])} for r in rows]
+
+
+def _export_location(services: Services, output_path: str | None) -> dict[str, Any]:
+    if not output_path:
+        return {"file_name": None, "destination": None, "folder_id": None, "media_id": None}
+    conn = services.catalog.conn()
+    drive_ref = parse_drive_output_path(output_path)
+    if drive_ref is not None:
+        drive_id, name = drive_ref
+        row = conn.execute(
+            "SELECT m.id, m.folder_id FROM media m WHERE m.drive_file_id = ? AND m.status != 'missing'", (drive_id,)
+        ).fetchone()
+        return {
+            "file_name": name,
+            "destination": "drive",
+            "folder_id": row["folder_id"] if row else None,
+            "media_id": row["id"] if row else None,
+        }
+    path = Path(output_path)
+    for lf_id, root in services.roots.items():
+        try:
+            rel = path.relative_to(root.path).as_posix()
+        except ValueError:
+            continue
+        parent = str(PurePosixPath(rel).parent)
+        media = conn.execute(
+            "SELECT id, folder_id FROM media WHERE local_folder_id = ? AND rel_path = ? AND status != 'missing'",
+            (lf_id, rel),
+        ).fetchone()
+        folder = conn.execute(
+            "SELECT id FROM folder WHERE local_folder_id = ? AND rel_path = ?", (lf_id, "" if parent == "." else parent)
+        ).fetchone()
+        return {
+            "file_name": path.name,
+            "destination": "local",
+            "folder_id": media["folder_id"] if media else (folder["id"] if folder else None),
+            "media_id": media["id"] if media else None,
+        }
+    return {"file_name": path.name, "destination": "local", "folder_id": None, "media_id": None}
 
 
 def update_export_job(

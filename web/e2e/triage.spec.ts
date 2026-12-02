@@ -215,6 +215,7 @@ test("typing the correct passphrase unlocks automatically without pressing Enter
   await expect(input).toHaveValue("wrong-pass");
   await expect(page.getByRole("navigation", { name: "Library" })).toHaveCount(0);
 
-  await input.fill("correct-passphrase");
+  await input.fill("");
+  await input.pressSequentially("correct-passphrase", { delay: 15 });
   await expect(page.getByRole("navigation", { name: "Library" })).toBeVisible({ timeout: 5_000 });
 });

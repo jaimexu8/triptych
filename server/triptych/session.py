@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
 import os
@@ -54,6 +55,7 @@ log = logging.getLogger(__name__)
 State = Literal["setup", "locked", "unlocked"]
 FREE_ATTEMPTS = 5
 THROTTLE_STEP_S = 2.0
+MAX_AUTO_PREFIX_STEPS = 64
 
 
 class LockedError(Exception):
@@ -155,6 +157,9 @@ class AppState:
         self._services: Services | None = None
         self._failures = 0
         self._next_attempt = 0.0
+        self._auto_prefix_hash: bytes | None = None
+        self._auto_prefix_len = 0
+        self._auto_prefix_steps = 0
         self._last_activity = clock()
         self._history_started = False
         self.generation = 0
@@ -188,25 +193,52 @@ class AppState:
             _, key = VaultFile.create(self.config.vault_file, passphrase, self.config.kdf)
             self._open(key, passphrase)
 
-    def unlock(self, passphrase: str) -> None:
+    def unlock(self, passphrase: str, *, auto: bool = False) -> None:
         with self._lock:
             if self._services is not None:
                 return
-            self._open(self._check_passphrase(passphrase), passphrase)
+            self._open(self._check_passphrase(passphrase, auto=auto), passphrase)
 
-    def _check_passphrase(self, passphrase: str) -> SecretKey:
+    def _clear_auto_prefix(self) -> None:
+        self._auto_prefix_hash = None
+        self._auto_prefix_len = 0
+        self._auto_prefix_steps = 0
+
+    def _is_auto_prefix_extension(self, passphrase: str) -> bool:
+        if (
+            self._auto_prefix_hash is None
+            or len(passphrase) <= self._auto_prefix_len
+            or self._auto_prefix_steps >= MAX_AUTO_PREFIX_STEPS
+        ):
+            return False
+        prefix_hash = hashlib.sha256(passphrase[: self._auto_prefix_len].encode("utf-8")).digest()
+        return hmac.compare_digest(prefix_hash, self._auto_prefix_hash)
+
+    def _check_passphrase(self, passphrase: str, *, auto: bool = False) -> SecretKey:
         wait = self.retry_after()
         if wait > 0:
             raise ThrottledError(wait)
         try:
             key = VaultFile.load(self.config.vault_file).unlock(passphrase)
         except WrongPassphraseError:
+            if auto and self._is_auto_prefix_extension(passphrase):
+                self._auto_prefix_steps += 1
+                self._auto_prefix_hash = hashlib.sha256(passphrase.encode("utf-8")).digest()
+                self._auto_prefix_len = len(passphrase)
+                raise
             self._failures += 1
+            if auto:
+                self._auto_prefix_hash = hashlib.sha256(passphrase.encode("utf-8")).digest()
+                self._auto_prefix_len = len(passphrase)
+                self._auto_prefix_steps = 0
+            else:
+                self._clear_auto_prefix()
             if self._failures >= FREE_ATTEMPTS:
                 self._next_attempt = self._clock() + THROTTLE_STEP_S * (self._failures - FREE_ATTEMPTS + 1)
             raise
         self._failures = 0
         self._next_attempt = 0.0
+        self._clear_auto_prefix()
         return key
 
     def change_passphrase(self, old: str, new: str) -> None:
@@ -605,6 +637,7 @@ class AppState:
     def lock(self) -> None:
         with self._lock:
             self._pending_oauth = None
+            self._clear_auto_prefix()
             services = self._services
             if services is None:
                 return

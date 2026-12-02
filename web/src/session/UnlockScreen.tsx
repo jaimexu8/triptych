@@ -6,7 +6,6 @@ interface Props {
 }
 
 export const MIN_AUTO_UNLOCK_LENGTH = 8;
-export const AUTO_UNLOCK_DEBOUNCE_MS = 350;
 
 export function shouldAutoUnlock(
   value: string,
@@ -28,12 +27,12 @@ export function UnlockScreen({ onUnlocked }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
   const inFlight = useRef(false);
+  const latestValue = useRef("");
   const lastAttempted = useRef("");
   const [value, setValue] = useState("");
   const [shake, setShake] = useState(0);
   const [busy, setBusy] = useState(false);
   const [waitUntil, setWaitUntil] = useState(0);
-  const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
     mounted.current = true;
@@ -63,17 +62,46 @@ export function UnlockScreen({ onUnlocked }: Props) {
     }
   }, []);
 
+  async function drainAuto() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    const isMounted = () => mounted.current;
+    try {
+      while (isMounted()) {
+        const candidate = latestValue.current;
+        if (!shouldAutoUnlock(candidate, lastAttempted.current, busy, false, waitUntil)) return;
+        lastAttempted.current = candidate;
+        try {
+          await send("POST", "/api/unlock", { passphrase: candidate, auto: true });
+          if (!isMounted()) return;
+          latestValue.current = "";
+          setValue("");
+          onUnlocked();
+          return;
+        } catch (error) {
+          if (!isMounted()) return;
+          applyRetryHeader(error);
+          if (error instanceof ApiError && error.status === 429) return;
+        }
+      }
+    } finally {
+      inFlight.current = false;
+    }
+  }
+
   async function submit() {
     if (!value || busy || waitUntil) return;
     setBusy(true);
     lastAttempted.current = value;
     try {
-      await send("POST", "/api/unlock", { passphrase: value });
+      await send("POST", "/api/unlock", { passphrase: value, auto: false });
       if (!mounted.current) return;
+      latestValue.current = "";
       setValue("");
       onUnlocked();
     } catch (error) {
       if (!mounted.current) return;
+      latestValue.current = "";
       setValue("");
       lastAttempted.current = "";
       setShake((n) => n + 1);
@@ -82,33 +110,6 @@ export function UnlockScreen({ onUnlocked }: Props) {
       if (mounted.current) setBusy(false);
     }
   }
-
-  useEffect(() => {
-    if (value.length < MIN_AUTO_UNLOCK_LENGTH || busy || waitUntil > 0) return;
-    const candidate = value;
-    const timer = window.setTimeout(() => {
-      if (!shouldAutoUnlock(candidate, lastAttempted.current, busy, inFlight.current, waitUntil)) return;
-      inFlight.current = true;
-      lastAttempted.current = candidate;
-      void send("POST", "/api/unlock", { passphrase: candidate })
-        .then(() => {
-          if (!mounted.current) return;
-          setValue("");
-          onUnlocked();
-        })
-        .catch((error: unknown) => {
-          if (!mounted.current) return;
-          applyRetryHeader(error);
-        })
-        .finally(() => {
-          inFlight.current = false;
-          if (mounted.current) setRetryTick((n) => n + 1);
-        });
-    }, AUTO_UNLOCK_DEBOUNCE_MS);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [value, busy, waitUntil, retryTick, onUnlocked, applyRetryHeader]);
 
   return (
     <div
@@ -130,7 +131,10 @@ export function UnlockScreen({ onUnlocked }: Props) {
         value={value}
         disabled={busy || waitUntil > 0}
         onChange={(e) => {
-          setValue(e.target.value);
+          const next = e.target.value;
+          latestValue.current = next;
+          setValue(next);
+          void drainAuto();
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter") void submit();

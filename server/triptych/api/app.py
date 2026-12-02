@@ -42,6 +42,11 @@ class Passphrase(BaseModel):
     passphrase: str
 
 
+class UnlockBody(BaseModel):
+    passphrase: str
+    auto: bool = False
+
+
 class QuitBody(BaseModel):
     empty_trash: bool = True
 
@@ -122,9 +127,9 @@ def create_app(config: Config, state: AppState | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail="already set up") from exc
 
     @app.post("/api/unlock")
-    def unlock(body: Passphrase, st: StateDep) -> Response:
+    def unlock(body: UnlockBody, st: StateDep) -> Response:
         try:
-            st.unlock(body.passphrase)
+            st.unlock(body.passphrase, auto=body.auto)
         except WrongPassphraseError:
             return Response(status_code=401, headers={"Retry-After-Ms": str(int(st.retry_after() * 1000))})
         except ThrottledError as exc:

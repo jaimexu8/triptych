@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -11,7 +12,7 @@ from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
 from triptych.catalog.db import transaction
 from triptych.contained import UnsafePathError
 from triptych.drive.shared import queue_definitions
-from triptych.library import actions, batch_jobs, tags
+from triptych.library import actions, archiving, batch_jobs, tags
 
 router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
 
@@ -163,6 +164,31 @@ def trash(body: ItemsBody, services: ServicesDep) -> dict[str, Any] | JSONRespon
     except _REFUSED as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"batch_id": res["batch_id"], "trashed_count": res["count"]}
+
+
+@router.post("/actions/archive", response_model=None)
+def archive(body: ItemsBody, services: ServicesDep) -> dict[str, Any] | JSONResponse:
+    total = len(body.media_ids) + len(body.folder_ids)
+    if total == 0:
+        return {"batch_id": None, "count": 0, "failed": []}
+    has_local = (
+        services.catalog.conn()
+        .execute(
+            "SELECT EXISTS (SELECT 1 FROM media WHERE source = 'local' AND id IN (SELECT value FROM json_each(?))) "
+            "OR EXISTS (SELECT 1 FROM folder WHERE source = 'local' AND id IN (SELECT value FROM json_each(?)))",
+            (json.dumps(body.media_ids), json.dumps(body.folder_ids)),
+        )
+        .fetchone()[0]
+    )
+    if services.drive is None:
+        raise HTTPException(status_code=409, detail="Connect Google Drive to archive files")
+    if has_local or batch_jobs.should_background(total, body.background):
+        job = batch_jobs.enqueue_archive(services, body.media_ids, body.folder_ids)
+        return JSONResponse({"queued": True, "job": job, "batch_id": job["batch_id"], "count": 0}, status_code=202)
+    try:
+        return archiving.archive_items(services, body.media_ids, body.folder_ids)
+    except _REFUSED as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/trash/local")

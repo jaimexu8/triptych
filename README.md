@@ -6,9 +6,16 @@ Everything durable is encrypted using SQLCipher and AES-GCM vault files unlocked
 
 ---
 
-## Current Status: Milestones 1–7 complete on `main`
+## Current Status: Milestones 1–7 complete, plus post-milestone features
 
-Library, tags/filters, Google Drive (production OAuth + Drive v3 client, plus `FakeDrive` in dev/tests), local `.triptych/` tag read-back, cached video transcode proxies, background batch action jobs, local trash handoff on quit, archives/duplicates, projects, auto-placement, and image/PDF/video export are all implemented on `main` and verified with `make check`, slow media tests, and Playwright e2e.
+Library, tags/filters, Google Drive (production OAuth + Drive v3 client, plus `FakeDrive` in dev/tests), local `.triptych/` tag read-back, cached video transcode proxies, background batch action jobs, local trash handoff on quit, zip archives, duplicates, projects, auto-placement, and image/PDF/video export are all implemented and verified with `make check`, slow media tests, and Playwright e2e.
+
+Added since Milestone 7:
+
+- **Archive**: Archive files or folders from anywhere (`Shift+A`, the hotbar, or the right-click menu) into a top-level `Archive` folder in Google Drive. Drive items are moved; local items are uploaded with a streaming resumable upload, then the originals go to Triptych's trash. Both are undoable. Archived items drop out of All files, Recent, Important, search, Duplicates, auto-placement, and background warming. Inside the Archive (sidebar, between Projects and Duplicates), previews load only when you select, hover-preview, or open a file, unless the whole Drive is kept offline.
+- **Zip browsing**: Double-click a zip to browse it as a read-only virtual folder. A zip whose only top-level entry is a folder opens straight into that folder. View or extract single entries, or select several zips and extract them all at once.
+- **Browser history navigation**: Folder and view changes are pushed to browser history, so trackpad swipes and back/forward buttons move through the library.
+- **Auto-unlock**: The vault unlocks as soon as the correct passphrase is typed, without pressing Enter.
 
 Milestone 2 turned the library viewer into a triage and organization tool:
 

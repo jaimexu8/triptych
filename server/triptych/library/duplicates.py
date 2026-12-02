@@ -7,6 +7,7 @@ from typing import Any, Literal
 from triptych.catalog.db import Connection, transaction
 from triptych.library import actions, tags
 from triptych.library.actions import generate_batch_id
+from triptych.library.archive_scope import archived_media
 from triptych.session import Services
 
 log = logging.getLogger(__name__)
@@ -39,12 +40,12 @@ class DuplicateGroup:
 
 def list_duplicate_groups(conn: Connection) -> list[DuplicateGroup]:
     groups_rows = conn.execute(
-        """
+        f"""
         SELECT content_hash, size_bytes, count(*) as cnt,
                (size_bytes * (count(*) - 1)) as wasted_bytes,
                min(id) as sample_id
-        FROM media
-        WHERE content_hash IS NOT NULL AND status = 'ok'
+        FROM media m
+        WHERE content_hash IS NOT NULL AND status = 'ok' AND NOT {archived_media()}
         GROUP BY content_hash, size_bytes
         HAVING cnt > 1
         ORDER BY wasted_bytes DESC, size_bytes DESC
@@ -61,12 +62,12 @@ def list_duplicate_groups(conn: Connection) -> list[DuplicateGroup]:
         sample_id = int(gr["sample_id"])
 
         copies_rows = conn.execute(
-            """
+            f"""
             SELECT m.id, m.name, m.rel_path, m.source, m.mtime, m.size_bytes,
                    m.important_effective, m.folder_id, lf.host_path
             FROM media m
             LEFT JOIN local_folder lf ON lf.id = m.local_folder_id
-            WHERE m.content_hash = ? AND m.size_bytes = ? AND m.status = 'ok'
+            WHERE m.content_hash = ? AND m.size_bytes = ? AND m.status = 'ok' AND NOT {archived_media()}
             ORDER BY m.id ASC
             """,
             (chash, size),

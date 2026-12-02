@@ -42,6 +42,8 @@ export interface MediaItem {
   location: "local" | "cloud" | "cached" | "pinned";
   has_thumb: boolean;
   is_duplicate?: boolean;
+  archived?: boolean;
+  defer_load?: boolean;
 }
 
 export type Item = FolderItem | MediaItem;
@@ -56,6 +58,7 @@ export interface DriveStatus {
   connected: boolean;
   account: string | null;
   root_folder_id: number | null;
+  archive_folder_id: number | null;
   indexed: boolean;
   synced_at: number | null;
   last_error: string | null;
@@ -241,7 +244,7 @@ export interface ListColumns {
 
 export interface BatchJob {
   id: string;
-  kind: "tag" | "important" | "move" | "copy" | "trash" | "batch_rename";
+  kind: "tag" | "important" | "move" | "copy" | "trash" | "batch_rename" | "archive";
   label: string;
   status: "queued" | "running" | "completed" | "cancelled" | "failed";
   done: number;

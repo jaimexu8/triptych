@@ -41,6 +41,7 @@ export function ZipView({
   const [loading, setLoading] = useState(true);
   const [password, setPassword] = useState("");
   const [extracting, setExtracting] = useState(false);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -177,7 +178,7 @@ export function ZipView({
   const activeFile = viewerIndex !== null ? listing.files[viewerIndex] : undefined;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+    <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, height: "100%", overflow: "hidden" }}>
       <div
         className="topbar"
         style={{ borderBottom: "1px solid var(--border)", gap: 8, flexWrap: "wrap" }}
@@ -347,110 +348,79 @@ export function ZipView({
         <div
           role="grid"
           aria-label={data.name}
-          style={{
-            flex: 1,
-            overflow: "auto",
-            padding: 16,
-            display: "grid",
-            gridTemplateColumns: `repeat(auto-fill, minmax(${String(Math.max(120, thumbSize))}px, 1fr))`,
-            gap: 12,
-            alignContent: "start",
+          className="scroller zip-grid"
+          style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${String(thumbSize)}px, 1fr))` }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSelectedKey(null);
           }}
         >
-          {listing.folders.map((folder) => (
-            <button
-              key={`zdir:${folder.subpath}`}
-              type="button"
-              role="gridcell"
-              className="tile"
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                padding: 12,
-                gap: 6,
-                minHeight: Math.max(120, thumbSize),
-                textAlign: "center",
-              }}
-              onDoubleClick={() => {
-                navigateSubpath(folder.subpath);
-              }}
-              onClick={() => {
-                navigateSubpath(folder.subpath);
-              }}
-            >
-              <div className="folder-glyph" aria-hidden="true" style={{ width: 64, height: 48 }} />
-              <span className="tile-name" style={{ wordBreak: "break-word" }}>
-                {folder.name}
-              </span>
-              <span className="muted" style={{ fontSize: 11 }}>
-                {formatCount(folder.fileCount)} item{folder.fileCount === 1 ? "" : "s"}
-              </span>
-            </button>
-          ))}
-          {listing.files.map((entry) => (
-            <button
-              key={`zfile:${entry.path}`}
-              type="button"
-              role="gridcell"
-              className="tile"
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                padding: 6,
-                gap: 6,
-                minHeight: Math.max(120, thumbSize),
-                textAlign: "left",
-              }}
-              onClick={() => {
-                onEntryChange(entry.path);
-              }}
-              onDoubleClick={() => {
-                onEntryChange(entry.path);
-              }}
-            >
+          {listing.folders.map((folder) => {
+            const key = `zdir:${folder.subpath}`;
+            const open = () => {
+              navigateSubpath(folder.subpath);
+            };
+            return (
               <div
-                style={{
-                  flex: 1,
-                  width: "100%",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  overflow: "hidden",
-                  borderRadius: 6,
-                  background: "var(--surface)",
-                  minHeight: Math.max(84, thumbSize - 44),
+                key={key}
+                role="gridcell"
+                tabIndex={0}
+                aria-label={folder.name}
+                aria-selected={selectedKey === key}
+                className={selectedKey === key ? "tile selected" : "tile"}
+                title={`${folder.name} (${formatCount(folder.fileCount)} item${folder.fileCount === 1 ? "" : "s"})`}
+                onClick={() => {
+                  setSelectedKey(key);
+                }}
+                onDoubleClick={open}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") open();
                 }}
               >
-                {entry.type === "image" ? (
-                  <img
-                    src={`/api/zip/${String(mediaId)}/entry/thumb?${entryQuery(entry.path)}`}
-                    alt={entry.name}
-                    loading="lazy"
-                    style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                  />
-                ) : (
-                  <span className="muted" style={{ textTransform: "uppercase", fontSize: 12 }}>
-                    {entry.ext || entry.type}
-                  </span>
-                )}
+                <div className="tile-frame">
+                  <div className="folder-glyph" />
+                </div>
+                <div className="tile-name">{folder.name}</div>
               </div>
-              <span
-                className="tile-name"
-                style={{
-                  fontSize: 12,
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  width: "100%",
+            );
+          })}
+          {listing.files.map((entry) => {
+            const key = `zfile:${entry.path}`;
+            const open = () => {
+              onEntryChange(entry.path);
+            };
+            return (
+              <div
+                key={key}
+                role="gridcell"
+                tabIndex={0}
+                aria-label={entry.name}
+                aria-selected={selectedKey === key}
+                className={selectedKey === key ? "tile selected" : "tile"}
+                title={entry.name}
+                onClick={() => {
+                  setSelectedKey(key);
                 }}
-                title={entry.path}
+                onDoubleClick={open}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") open();
+                }}
               >
-                {entry.name}
-              </span>
-            </button>
-          ))}
+                <div className="tile-frame">
+                  {entry.type === "image" ? (
+                    <img
+                      src={`/api/zip/${String(mediaId)}/entry/thumb?${entryQuery(entry.path)}`}
+                      alt=""
+                      draggable={false}
+                      loading="lazy"
+                    />
+                  ) : (
+                    <div className="placeholder">{entry.ext || entry.type}</div>
+                  )}
+                </div>
+                <div className="tile-name">{entry.name}</div>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

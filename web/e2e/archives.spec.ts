@@ -15,17 +15,28 @@ test.describe.serial("Zip archives", () => {
     await expect(zipTile).toBeVisible();
     await zipTile.dblclick();
 
-    // Virtual folder shows nested "inside" directory inside 2019.zip
+    // The single top-level "inside" folder is unwrapped, so its files show at the archive root
     const archiveGrid = page.getByRole("grid", { name: "2019.zip" });
     await expect(archiveGrid).toBeVisible();
-    const insideFolder = archiveGrid.getByRole("gridcell", { name: /inside/ });
-    await expect(insideFolder).toBeVisible();
-    await insideFolder.click();
-
-    // Inside subfolder, photo_001.jpg is visible and opens in the read-only viewer
+    await expect(archiveGrid.getByRole("gridcell", { name: "inside" })).toHaveCount(0);
     const photoTile = archiveGrid.getByRole("gridcell", { name: "photo_001.jpg" });
+    const readmeTile = archiveGrid.getByRole("gridcell", { name: "readme.txt" });
     await expect(photoTile).toBeVisible();
+    await expect(readmeTile).toBeVisible();
+
+    const photoBox = await photoTile.boundingBox();
+    const readmeBox = await readmeTile.boundingBox();
+    expect(photoBox).not.toBeNull();
+    expect(readmeBox).not.toBeNull();
+    if (photoBox && readmeBox) {
+      const overlapX = photoBox.x < readmeBox.x + readmeBox.width && readmeBox.x < photoBox.x + photoBox.width;
+      const overlapY = photoBox.y < readmeBox.y + readmeBox.height && readmeBox.y < photoBox.y + photoBox.height;
+      expect(overlapX && overlapY).toBe(false);
+    }
+
     await photoTile.click();
+    await expect(photoTile).toHaveAttribute("aria-selected", "true");
+    await photoTile.dblclick();
 
     const extractOneBtn = page.getByRole("toolbar", { name: "Archive item actions" }).getByRole("button", {
       name: "Extract this item",
@@ -37,6 +48,33 @@ test.describe.serial("Zip archives", () => {
     // Navigate back to Trips via breadcrumb
     await page.getByRole("navigation", { name: "Archive path" }).getByRole("button", { name: "Trips" }).click();
     await expect(page.getByRole("gridcell", { name: "photo_001.jpg", exact: true })).toBeVisible();
+  });
+
+  test("Selecting several zip archives offers Extract for all of them", async ({ page, enter }) => {
+    await enter();
+    await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+    await page.getByRole("gridcell", { name: "Trips", exact: true }).dblclick();
+
+    const zip2019 = page.getByRole("gridcell", { name: "2019.zip", exact: true });
+    const zip2018 = page.getByRole("gridcell", { name: "2018.zip", exact: true });
+    const extractBtn = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /Extract/ });
+
+    await zip2019.click();
+    await zip2018.click({ modifiers: ["ControlOrMeta"] });
+    await expect(extractBtn).toBeVisible();
+
+    await page.getByRole("gridcell", { name: "2024", exact: true }).click({ modifiers: ["ControlOrMeta"] });
+    await expect(extractBtn).toHaveCount(0);
+    await page.getByRole("gridcell", { name: "2024", exact: true }).click({ modifiers: ["ControlOrMeta"] });
+    await expect(extractBtn).toBeVisible();
+
+    await extractBtn.click();
+    await expect(page.locator(".toast").filter({ hasText: "Extracted 2 files from 2 archives" })).toBeVisible();
+    const modal = page.locator(".modal-backdrop");
+    await expect(modal.getByRole("heading", { name: "Move archives to trash?" })).toBeVisible();
+    await modal.getByRole("button", { name: "Cancel" }).click();
+    await expect(zip2019).toBeVisible();
+    await expect(zip2018).toBeVisible();
   });
 
   test("Zip archive displays preview popover on hover and extracts with trash prompt", async ({ page, enter }) => {

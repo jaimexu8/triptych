@@ -12,6 +12,7 @@ from triptych.api.http import NO_STORE
 from triptych.drive.cache import free_space, get_storage_stats, update_storage_config
 from triptych.drive.client import DriveError
 from triptych.drive.oauth import OAuthError
+from triptych.library.archive_scope import archive_folder_id
 from triptych.session import LockedError, Services
 
 router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
@@ -40,6 +41,7 @@ def _status(services: Services) -> dict[str, Any]:
         "failed": failed,
         "account": account,
         "root_folder_id": root["id"] if root else None,
+        "archive_folder_id": archive_folder_id(conn),
         "indexed": state["indexed_at"] is not None if state else False,
         "synced_at": state["synced_at"] if state else None,
         "last_error": state["last_error"] if state else None,

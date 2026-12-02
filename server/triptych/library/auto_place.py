@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from triptych.catalog.db import Connection, Row
 from triptych.library import projects
+from triptych.library.archive_scope import archived_media
 from triptych.library.projects import PickOrder, normalize_rule
 from triptych.library.search_compiler import compile_query
 
@@ -54,7 +55,7 @@ def candidate_ids(conn: Connection, rule: str, library_filter: str, pick_order: 
     rows = conn.execute(
         f"""
         SELECT m.id FROM media m
-        WHERE m.type IN ('image', 'video') AND m.status = 'ok' AND ({where})
+        WHERE m.type IN ('image', 'video') AND m.status = 'ok' AND NOT {archived_media()} AND ({where})
         ORDER BY {_ORDER_BY[pick_order]}
         """,
         [*params, *([seed] if pick_order == "random" else [])],

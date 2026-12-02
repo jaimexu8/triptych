@@ -94,6 +94,7 @@ interface SidebarProps extends DropTarget {
   sources: Source[];
   drive: DriveStatus | null;
   rootFolderId: number | null;
+  inArchive: boolean;
   savedViews: SavedView[];
   tags: Tag[];
   onNavigate: (nav: Nav) => void;
@@ -111,6 +112,7 @@ export function Sidebar({
   sources,
   drive,
   rootFolderId,
+  inArchive,
   savedViews,
   tags,
   dragType,
@@ -126,7 +128,8 @@ export function Sidebar({
 }: SidebarProps) {
   const target = { dragType, onDropOnFolder };
   const current = (view: Place, folderId: number | null = null) =>
-    nav.view === view && (folderId === null || rootFolderId === folderId) ? "page" : undefined;
+    nav.view === view && !inArchive && (folderId === null || rootFolderId === folderId) ? "page" : undefined;
+  const archiveFolderId = drive?.archive_folder_id ?? null;
 
   return (
     <nav className="sidebar" aria-label="Library">
@@ -203,20 +206,32 @@ export function Sidebar({
         ★ Important
       </button>
       <button
-        aria-current={current("duplicates")}
-        onClick={() => {
-          onNavigate({ view: "duplicates", folderId: null, flat: true });
-        }}
-      >
-        Duplicates
-      </button>
-      <button
         aria-current={current("projects") ?? current("project_editor")}
         onClick={() => {
           onNavigate({ view: "projects", folderId: null, flat: false });
         }}
       >
         Projects
+      </button>
+      {drive?.connected && (
+        <button
+          aria-current={inArchive ? "page" : undefined}
+          disabled={archiveFolderId === null}
+          title={archiveFolderId === null ? "Nothing archived yet" : "Archive folder in Google Drive"}
+          onClick={() => {
+            if (archiveFolderId !== null) onNavigate({ view: "folder", folderId: archiveFolderId, flat: false });
+          }}
+        >
+          Archive
+        </button>
+      )}
+      <button
+        aria-current={current("duplicates")}
+        onClick={() => {
+          onNavigate({ view: "duplicates", folderId: null, flat: true });
+        }}
+      >
+        Duplicates
       </button>
 
       {savedViews.length > 0 && (
@@ -336,7 +351,7 @@ const TITLES: Record<Place, string> = {
   duplicates: "Duplicates",
   projects: "Projects",
   project_editor: "Project Editor",
-  zip: "Archive",
+  zip: "Zip archive",
 };
 
 export function TopBar(props: TopBarProps) {
@@ -611,6 +626,8 @@ interface HotbarProps {
   onExtract?: () => void;
   canExtract?: boolean;
   onTrash: () => void;
+  onArchive?: () => void;
+  canArchive?: boolean;
   onProject: () => void;
   openProjectName?: string | null | undefined;
   onUndo: () => void;
@@ -727,9 +744,19 @@ export function Hotbar(props: HotbarProps) {
         <button
           onClick={props.onExtract}
           disabled={!props.hasSelection}
-          title="Extract zip archive (E)"
+          title="Extract selected zip archives (E)"
         >
           Extract<kbd>E</kbd>
+        </button>
+      )}
+
+      {props.canArchive && props.onArchive && (
+        <button
+          onClick={props.onArchive}
+          disabled={!props.hasSelection}
+          title="Move to the Archive folder in Google Drive (Shift+A)"
+        >
+          Archive<kbd>⇧A</kbd>
         </button>
       )}
 

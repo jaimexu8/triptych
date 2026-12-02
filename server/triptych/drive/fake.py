@@ -6,6 +6,7 @@ import itertools
 import threading
 from dataclasses import replace
 from pathlib import Path
+from typing import BinaryIO
 
 from PIL import Image
 
@@ -130,6 +131,15 @@ class FakeDrive:
             return self._record(DriveFile(f"folder-{next(self._ids)}", name, FOLDER_MIME, (parent,)))
 
     def upload(self, name: str, data: bytes, parent: str) -> DriveFile:
+        return self.add_file(name, data, parent)
+
+    def upload_stream(self, name: str, stream: BinaryIO, size: int, parent: str) -> DriveFile:
+        with self._lock:
+            self._call("upload")
+            self._live(parent)
+        data = stream.read()
+        if len(data) != size:
+            raise DriveError("file changed during upload")
         return self.add_file(name, data, parent)
 
     def copy(self, file_id: str, parent: str, name: str) -> DriveFile:

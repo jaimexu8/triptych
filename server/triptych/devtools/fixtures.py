@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw
 
 from triptych.media import imaging
 
-FIXTURE_VERSION = "1"
+FIXTURE_VERSION = "2"
 MARKER = ".fixture-version"
 
 PALETTE = [
@@ -131,11 +131,12 @@ def write_video(path: Path, seconds: int, codec: list[str], index: int) -> None:
     subprocess.run(cmd, check=True, timeout=300)
 
 
-def write_zip(path: Path) -> None:
+def write_zip(path: Path, photo: str = "photo_001.jpg") -> None:
     buf = io.BytesIO()
     _draw(ImageSpec("inside.jpg", (640, 480)), 4).save(buf, format="JPEG")
+    path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr("inside/photo_001.jpg", buf.getvalue())
+        zf.writestr(f"inside/{photo}", buf.getvalue())
         zf.writestr("inside/readme.txt", "zip fixture")
 
 
@@ -150,6 +151,7 @@ def build(root: Path, videos: bool = True) -> Path:
     (root / "broken.jpg").write_bytes(b"\xff\xd8\xff\xe0 this is not really a jpeg")
     (root / "notes.txt").write_text("not media")
     write_zip(root / "Trips/2019.zip")
+    write_zip(root / "Trips/2018.zip", photo="photo_2018.jpg")
     if videos:
         for index, (rel, seconds, codec) in enumerate(VIDEOS):
             write_video(root / rel, seconds, codec, index)

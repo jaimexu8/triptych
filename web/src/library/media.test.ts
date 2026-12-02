@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { fileUrl, thumbUrl, wantsThumb } from "./media";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fileUrl, requestThumbOnInteraction, requestThumbs, thumbUrl, wantsThumb } from "./media";
 import type { MediaItem } from "./types";
+
+const sent = vi.hoisted(() => [] as unknown[]);
+vi.mock("../api", () => ({
+  send: (_method: string, _path: string, body: unknown) => {
+    sent.push(body);
+    return Promise.resolve();
+  },
+}));
 
 function makeMedia(overrides: Partial<MediaItem> = {}): MediaItem {
   return {
@@ -43,5 +51,28 @@ describe("media helpers", () => {
     expect(wantsThumb(makeMedia({ type: "image", status: "missing", has_thumb: false }))).toBe(false);
     expect(wantsThumb(makeMedia({ type: "zip", status: "ok", has_thumb: false }))).toBe(false);
     expect(wantsThumb(makeMedia({ type: "other", status: "ok", has_thumb: false }))).toBe(false);
+  });
+
+  describe("archived items that load on demand", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      sent.length = 0;
+    });
+
+    it("are skipped by background thumbnail requests and fetched only on interaction", () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("window", globalThis);
+      const archived = makeMedia({ id: 41, key: "m:41", defer_load: true });
+      expect(wantsThumb(archived)).toBe(false);
+
+      requestThumbs([archived, makeMedia({ id: 42, key: "m:42" })], 0);
+      vi.advanceTimersByTime(200);
+      expect(sent).toEqual([{ ids: [42] }]);
+
+      requestThumbOnInteraction(archived, 0);
+      vi.advanceTimersByTime(200);
+      expect(sent).toEqual([{ ids: [42] }, { ids: [41] }]);
+    });
   });
 });

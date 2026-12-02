@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from triptych.jobs import Priority, WorkQueue
-from triptych.library import actions
+from triptych.library import actions, archiving
 
 if TYPE_CHECKING:
     from triptych.session import Services
@@ -17,7 +17,7 @@ BATCH_BACKGROUND_THRESHOLD = 50
 CHUNK_SIZE = 25
 MAX_FINISHED_HISTORY = 20
 
-BatchJobKind = Literal["tag", "important", "move", "copy", "trash", "batch_rename"]
+BatchJobKind = Literal["tag", "important", "move", "copy", "trash", "batch_rename", "archive"]
 BatchJobStatus = Literal["queued", "running", "completed", "cancelled", "failed"]
 
 
@@ -292,6 +292,16 @@ def enqueue_trash(services: Services, media_ids: list[int], folder_ids: list[int
             advance(len(chunk))
 
     return _manager(services).submit("trash", f"Trashing {total} items", total, run)
+
+
+def enqueue_archive(services: Services, media_ids: list[int], folder_ids: list[int]) -> dict[str, Any]:
+    total = len(media_ids) + len(folder_ids)
+
+    def run(job: BatchJob, is_cancelled: Callable[[], bool], advance: ChunkFn) -> None:
+        if not is_cancelled():
+            archiving.archive_items(services, media_ids, folder_ids, batch_id=job.batch_id, advance=advance)
+
+    return _manager(services).submit("archive", f"Archiving {total} items", total, run)
 
 
 def enqueue_batch_rename(

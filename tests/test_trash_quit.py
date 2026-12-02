@@ -49,8 +49,13 @@ def test_local_trash_summary_lock_preserves_and_direct_quit_empties(config: Conf
     st.unlock(PASSPHRASE)
     assert client.get("/api/trash/local").json()["count"] == 1
 
-    # Quitting with empty_trash=True empties .triptych/trash/ and clears history.
-    assert client.post("/api/quit", json={"empty_trash": True}).status_code == 204
+    # Quitting with empty_trash=True closes the connection, empties .triptych/trash/, clears history, and triggers exit.
+    exited: list[bool] = []
+    app.state.request_exit = lambda: exited.append(True)
+    quit_resp = client.post("/api/quit", json={"empty_trash": True})
+    assert quit_resp.status_code == 204
+    assert quit_resp.headers.get("connection") == "close"
+    assert exited == [True]
     assert list(trash_dir.iterdir()) == []
     assert not config.quit_trash_file.exists()
 

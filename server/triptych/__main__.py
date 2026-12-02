@@ -35,9 +35,10 @@ def main() -> None:
             reload=True,
             reload_dirs=[str(Path(__file__).parent)],
             access_log=False,
+            timeout_graceful_shutdown=2,
         )
         return
-    uvicorn.run(build_app(), host=config.host, port=config.port, access_log=False)
+    uvicorn.run(build_app(), host=config.host, port=config.port, access_log=False, timeout_graceful_shutdown=2)
 
 
 if __name__ == "__main__":

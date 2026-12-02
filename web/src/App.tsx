@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { getJson, onLocked } from "./api";
+import { getJson, onLocked, send } from "./api";
 import { startActivityReporting } from "./activity";
 import { Home } from "./library/Home";
 import { SetupScreen } from "./session/SetupScreen";
 import { UnlockScreen } from "./session/UnlockScreen";
 
-type SessionState = "loading" | "setup" | "locked" | "unlocked" | "unreachable";
+export type SessionState = "loading" | "setup" | "locked" | "unlocked" | "unreachable" | "stopped";
 
 interface SessionInfo {
   state: "setup" | "locked" | "unlocked";
@@ -15,38 +15,65 @@ interface SessionInfo {
 
 const POLL_MS = 5000;
 
+export function nextStateOnLock(current: SessionState): SessionState {
+  return current === "stopped" ? "stopped" : "locked";
+}
+
+export function nextStateOnSession(current: SessionState, server: SessionInfo["state"]): SessionState {
+  return current === "stopped" ? "stopped" : server;
+}
+
+export function nextStateOnPollError(current: SessionState): SessionState {
+  if (current === "stopped") return "stopped";
+  return current === "unlocked" ? "locked" : "unreachable";
+}
+
 export function App() {
   const [state, setState] = useState<SessionState>("loading");
 
   const refresh = useCallback(() => {
     getJson<SessionInfo>("/api/session")
       .then((info) => {
-        setState(info.state);
+        setState((current) => nextStateOnSession(current, info.state));
       })
       .catch(() => {
-        setState((current) => (current === "unlocked" ? "locked" : "unreachable"));
+        setState((current) => nextStateOnPollError(current));
       });
   }, []);
 
   useEffect(() => {
     document.title = "";
     onLocked(() => {
-      setState("locked");
+      setState((current) => nextStateOnLock(current));
     });
+  }, []);
+
+  const stopped = state === "stopped";
+
+  useEffect(() => {
+    if (stopped) return;
     refresh();
     const timer = window.setInterval(refresh, POLL_MS);
     return () => {
       window.clearInterval(timer);
     };
-  }, [refresh]);
+  }, [stopped, refresh]);
 
   useEffect(() => {
     if (state !== "unlocked") return;
     return startActivityReporting();
   }, [state]);
 
-  if (state === "loading") return <div className="blank" />;
-  if (state === "unreachable") return <div className="blank" />;
+  const handleQuit = useCallback((emptyTrash: boolean) => {
+    setState("stopped");
+    void send("POST", "/api/quit", { empty_trash: emptyTrash })
+      .catch(() => undefined)
+      .finally(() => {
+        window.close();
+      });
+  }, []);
+
+  if (state === "loading" || state === "unreachable" || state === "stopped") return <div className="blank" />;
   if (state === "setup") return <SetupScreen onDone={refresh} />;
   if (state === "locked") return <UnlockScreen onUnlocked={refresh} />;
   return (
@@ -54,6 +81,7 @@ export function App() {
       onLock={() => {
         setState("locked");
       }}
+      onQuit={handleQuit}
     />
   );
 }

@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
@@ -141,9 +141,15 @@ def create_app(config: Config, state: AppState | None = None) -> FastAPI:
             st.touch()
 
     @app.post("/api/quit", status_code=204)
-    def quit_app(request: Request, st: StateDep, body: QuitBody | None = None) -> None:
+    def quit_app(
+        request: Request,
+        st: StateDep,
+        background: BackgroundTasks,
+        body: QuitBody | None = None,
+    ) -> Response:
         st.quit(empty_trash=body.empty_trash if body is not None else True)
-        request.app.state.request_exit()
+        background.add_task(request.app.state.request_exit)
+        return Response(status_code=204, headers={**NO_STORE, "Connection": "close"})
 
     app.include_router(routes_library.router)
     app.include_router(routes_settings.router)

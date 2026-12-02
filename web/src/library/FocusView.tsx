@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { getJson, send, toQuery } from "../api";
 import { markActive } from "../activity";
 import { previewSummary } from "./FolderPopover";
 import { formatBytes, formatDate, formatDuration } from "./format";
 import { BROWSER_IMAGE, fileUrl, thumbUrl } from "./media";
+import { type Box, layoutNeighbors, type NeighborLayout } from "./neighborLayout";
 import type { PagedList } from "./pagedList";
 import type { BrowsePage, FolderPreview, Item, MediaInfo, MediaItem, Tag, TagGroup } from "./types";
 
@@ -13,12 +14,14 @@ interface Props {
   showInfo: boolean;
   loop: boolean;
   muted: boolean;
+  neighbors?: boolean;
   tags?: Tag[];
   tagGroups?: TagGroup[];
   onToggleTag?: ((mediaId: number, tagId: number) => Promise<void>) | undefined;
   onToggleImportant?: ((mediaId: number, important: boolean) => Promise<void>) | undefined;
   onTagCreated?: ((tag: Tag) => void) | undefined;
   onOpenZip?: ((mediaId: number) => void) | undefined;
+  onSelect?: ((index: number) => void) | undefined;
   onVideo: (video: HTMLVideoElement | null) => void;
 }
 
@@ -41,18 +44,22 @@ export function FocusView({
   showInfo,
   loop,
   muted,
+  neighbors = false,
   tags = [],
   tagGroups = [],
   onToggleTag,
   onToggleImportant,
   onTagCreated,
   onOpenZip,
+  onSelect,
   onVideo,
 }: Props) {
   const item = list.item(index);
+  const prev = list.item(index - 1);
+  const next = list.item(index + 1);
 
   useEffect(() => {
-    if (!item) list.ensure(index, index);
+    list.ensure(Math.max(0, index - 1), index + 1);
     prefetch(list.item(index + 1));
     prefetch(list.item(index - 1));
   }, [list, index, item]);
@@ -69,16 +76,63 @@ export function FocusView({
           showInfo={showInfo}
           loop={loop}
           muted={muted}
+          prev={neighbors ? mediaOf(prev) : undefined}
+          next={neighbors ? mediaOf(next) : undefined}
           tags={tags}
           tagGroups={tagGroups}
           onToggleTag={onToggleTag}
           onToggleImportant={onToggleImportant}
           onTagCreated={onTagCreated}
           onOpenZip={onOpenZip}
+          onStep={(offset) => {
+            onSelect?.(index + offset);
+          }}
           onVideo={onVideo}
         />
       )}
     </div>
+  );
+}
+
+function mediaOf(item: Item | undefined): MediaItem | undefined {
+  return item?.kind === "media" ? item : undefined;
+}
+
+function dimensions(item: MediaItem | undefined): Box | null {
+  if (item?.status !== "ok" || (item.type !== "image" && item.type !== "video")) return null;
+  return item.width && item.height ? { w: item.width, h: item.height } : null;
+}
+
+function useContentSize(ref: RefObject<HTMLElement | null>): Box | null {
+  const [size, setSize] = useState<Box | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setSize({ w: entry.contentRect.width, h: entry.contentRect.height });
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
+  }, [ref]);
+  return size;
+}
+
+function NeighborMedia({ item, box, label, onClick }: { item: MediaItem; box: Box; label: string; onClick: () => void }) {
+  const full = item.type === "image" && !item.defer_load && BROWSER_IMAGE.has(item.ext);
+  const src = full ? fileUrl(item.id) : item.has_thumb ? thumbUrl(item) : null;
+  return (
+    <button
+      type="button"
+      className="focus-neighbor"
+      aria-label={`${label}: ${item.name}`}
+      title={item.name}
+      style={{ width: box.w, height: box.h }}
+      onClick={onClick}
+    >
+      {src ? <img src={src} alt="" draggable={false} /> : <span className="placeholder">{item.ext}</span>}
+    </button>
   );
 }
 
@@ -87,18 +141,24 @@ function MediaStage({
   showInfo,
   loop,
   muted,
+  prev,
+  next,
   tags,
   tagGroups,
   onToggleTag,
   onToggleImportant,
   onTagCreated,
   onOpenZip,
+  onStep,
   onVideo,
 }: {
   item: MediaItem;
   showInfo: boolean;
   loop: boolean;
   muted: boolean;
+  prev: MediaItem | undefined;
+  next: MediaItem | undefined;
+  onStep: (offset: -1 | 1) => void;
   tags: Tag[];
   tagGroups: TagGroup[];
   onToggleTag?: ((mediaId: number, tagId: number) => Promise<void>) | undefined;
@@ -110,6 +170,8 @@ function MediaStage({
   const [info, setInfo] = useState<MediaInfo | null>(null);
   const [failed, setFailed] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const stageSize = useContentSize(stageRef);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -191,9 +253,51 @@ function MediaStage({
     );
   }
 
+  const viewable = info !== null && info.view !== "none" && !failed && item.status !== "error";
+  const current = dimensions(item);
+  let layout: NeighborLayout | null = null;
+  if (viewable && stageSize && current && (prev || next)) {
+    const fitted = layoutNeighbors(stageSize, current, dimensions(prev), dimensions(next));
+    if (fitted.prev || fitted.next) layout = fitted;
+  }
+
   return (
     <>
-      <div className="focus-stage">{stage}</div>
+      <div ref={stageRef} className="focus-stage">
+        {layout ? (
+          <div className="focus-row">
+            <div className="focus-side prev">
+              {layout.prev && prev && (
+                <NeighborMedia
+                  item={prev}
+                  box={layout.prev}
+                  label="Previous"
+                  onClick={() => {
+                    onStep(-1);
+                  }}
+                />
+              )}
+            </div>
+            <div className="focus-current" style={{ width: layout.current.w, height: layout.current.h }}>
+              {stage}
+            </div>
+            <div className="focus-side next">
+              {layout.next && next && (
+                <NeighborMedia
+                  item={next}
+                  box={layout.next}
+                  label="Next"
+                  onClick={() => {
+                    onStep(1);
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        ) : (
+          stage
+        )}
+      </div>
       {showInfo && info && (
         <InfoPanel
           info={info}
@@ -272,7 +376,7 @@ function InfoPanel({
           type="button"
           aria-pressed={info.important}
           onClick={() => { void onToggleImportant(); }}
-          title={info.important ? "Remove importance" : "Mark as important"}
+          title={info.important ? "Remove from favorites" : "Add to favorites"}
           style={{ fontSize: 16, padding: "2px 6px" }}
         >
           ★

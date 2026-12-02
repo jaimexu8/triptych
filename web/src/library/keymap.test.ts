@@ -20,6 +20,8 @@ describe("bindingOf", () => {
   it("drops Shift for symbols the shift key produced", () => {
     expect(bindingOf(key("?", { shift: true }))).toBe("?");
     expect(bindingOf(key("/"))).toBe("/");
+    expect(bindingOf(key("+", { meta: true, shift: true }))).toBe("Mod+Plus");
+    expect(bindingOf(key("-", { ctrl: true }))).toBe("Mod+-");
   });
 
   it("names space and ignores lone modifiers", () => {

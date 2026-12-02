@@ -133,6 +133,24 @@ export function Sidebar({
 
   return (
     <nav className="sidebar" aria-label="Library">
+      {drive?.connected &&
+        (drive.root_folder_id === null ? (
+          <span className="muted" title={drive.last_error ?? undefined}>
+            {drive.last_error ? "Can't reach Google Drive" : "Reading Google Drive…"}
+          </span>
+        ) : (
+          <FolderButton
+            folderId={drive.root_folder_id}
+            target={target}
+            title={drive.account ?? undefined}
+            aria-current={current("folder", drive.root_folder_id)}
+            onClick={() => {
+              onNavigate({ view: "folder", folderId: drive.root_folder_id, flat: false });
+            }}
+          >
+            Google Drive
+          </FolderButton>
+        ))}
       <button
         aria-current={current("all")}
         onClick={() => {
@@ -141,27 +159,6 @@ export function Sidebar({
       >
         All files
       </button>
-      {drive?.connected && (
-        <>
-          <div className="group">Google Drive</div>
-          {drive.root_folder_id === null ? (
-            <span className="indent muted">{drive.last_error ? "Can't reach Drive" : "Reading Drive…"}</span>
-          ) : (
-            <FolderButton
-              folderId={drive.root_folder_id}
-              target={target}
-              className="indent"
-              title={drive.account ?? undefined}
-              aria-current={current("folder", drive.root_folder_id)}
-              onClick={() => {
-                onNavigate({ view: "folder", folderId: drive.root_folder_id, flat: false });
-              }}
-            >
-              My Drive
-            </FolderButton>
-          )}
-        </>
-      )}
       <div className="group" />
       <button
         aria-current={current("sources")}
@@ -203,7 +200,7 @@ export function Sidebar({
           onNavigate({ view: "important", folderId: null, flat: true });
         }}
       >
-        ★ Important
+        ★ Favorites
       </button>
       <button
         aria-current={current("projects") ?? current("project_editor")}
@@ -259,7 +256,7 @@ export function Sidebar({
                 className="ghost"
                 aria-pressed={v.important}
                 style={{ padding: "0 4px", fontSize: 11, color: v.important ? "var(--hl)" : "var(--muted)" }}
-                title={v.important ? "Files in this view are Important. Click to stop." : "Make files in this view Important"}
+                title={v.important ? "Files in this view are Favorites. Click to stop." : "Make files in this view Favorites"}
                 onClick={() => {
                   onToggleSavedViewImportant(v);
                 }}
@@ -320,22 +317,18 @@ interface TopBarProps extends DropTarget {
   nav: Nav;
   crumbs: Crumb[];
   viewMode: "grid" | "list";
-  thumbSize: number;
   sortField: SortField;
   sortDesc: boolean;
   sidebarVisible: boolean;
-  hotbarVisible: boolean;
   search: string;
   searchRef: RefObject<HTMLInputElement | null>;
   tags: Tag[];
   tagGroups: TagGroup[];
   onNavigate: (nav: Nav) => void;
   onViewMode: (mode: "grid" | "list") => void;
-  onThumbSize: (size: number) => void;
   onSort: (field: SortField, desc: boolean) => void;
   onReshuffle: () => void;
   onToggleSidebar: () => void;
-  onToggleHotbar: () => void;
   onFlat: (flat: boolean) => void;
   onSearch: (query: string) => void;
   onSavedViewCreated: () => void;
@@ -346,7 +339,7 @@ const TITLES: Record<Place, string> = {
   folder: "Local folders",
   all: "All files",
   recent: "Recent",
-  important: "Important",
+  important: "Favorites",
   settings: "Settings",
   duplicates: "Duplicates",
   projects: "Projects",
@@ -355,7 +348,7 @@ const TITLES: Record<Place, string> = {
 };
 
 export function TopBar(props: TopBarProps) {
-  const { nav, crumbs, viewMode, thumbSize, sortField, sortDesc } = props;
+  const { nav, crumbs, viewMode, sortField, sortDesc } = props;
   const [sortOpen, setSortOpen] = useState(false);
   const browsing = isLibraryView(nav.view);
   const target = { dragType: props.dragType, onDropOnFolder: props.onDropOnFolder };
@@ -381,7 +374,7 @@ export function TopBar(props: TopBarProps) {
           {onDrive ? "Google Drive" : TITLES[nav.view]}
         </button>
         {nav.view === "folder" &&
-          crumbs.map((c) => (
+          (onDrive ? crumbs.slice(1) : crumbs).map((c) => (
             <span key={c.id} style={{ display: "contents" }}>
               <span className="sep">›</span>
               <FolderButton
@@ -420,19 +413,6 @@ export function TopBar(props: TopBarProps) {
             >
               Flat
             </button>
-          )}
-          {viewMode === "grid" && (
-            <input
-              type="range"
-              min={96}
-              max={400}
-              step={8}
-              value={thumbSize}
-              aria-label="Thumbnail size"
-              onChange={(e) => {
-                props.onThumbSize(Number(e.target.value));
-              }}
-            />
           )}
           <button
             aria-pressed={viewMode === "grid"}
@@ -511,11 +491,6 @@ export function TopBar(props: TopBarProps) {
             )}
           </div>
         </div>
-      )}
-      {browsing && (
-        <button className="ghost" aria-pressed={props.hotbarVisible} title="Toggle hotbar (H)" onClick={props.onToggleHotbar}>
-          ▭
-        </button>
       )}
     </header>
   );
@@ -633,6 +608,11 @@ interface HotbarProps {
   openProjectName?: string | null | undefined;
   onUndo: () => void;
   onRedo: () => void;
+  onHide: () => void;
+  showFilmstrip: boolean;
+  showNeighbors: boolean;
+  onFilmstrip: () => void;
+  onNeighbors: () => void;
 }
 
 const PIN_TYPE = "application/x-triptych-pin";
@@ -647,6 +627,16 @@ export function Hotbar(props: HotbarProps) {
           </button>
           <button aria-pressed={props.showInfo} onClick={props.onInfo}>
             Info
+          </button>
+          <button aria-pressed={props.showFilmstrip} onClick={props.onFilmstrip} title="Show thumbnails of the other files (S)">
+            Thumbnails<kbd>S</kbd>
+          </button>
+          <button
+            aria-pressed={props.showNeighbors}
+            onClick={props.onNeighbors}
+            title="Show the previous and next files beside this one when they fit (N)"
+          >
+            Prev / Next<kbd>N</kbd>
           </button>
           {props.isVideo && (
             <>
@@ -720,9 +710,9 @@ export function Hotbar(props: HotbarProps) {
         aria-pressed={props.isImportant}
         onClick={props.onToggleImportant}
         disabled={!props.hasSelection}
-        title="Toggle Important (I)"
+        title="Toggle Favorite (F)"
       >
-        ★<kbd>I</kbd>
+        ★<kbd>F</kbd>
       </button>
 
       <button
@@ -807,6 +797,20 @@ export function Hotbar(props: HotbarProps) {
         title="Redo (Ctrl+Y)"
       >
         Redo<kbd>⌘Y</kbd>
+      </button>
+
+      <button className="ghost" aria-label="Hide hotbar" title="Hide hotbar (H)" onClick={props.onHide}>
+        ▾
+      </button>
+    </div>
+  );
+}
+
+export function HotbarTab({ onShow }: { onShow: () => void }) {
+  return (
+    <div className="hotbar-tab">
+      <button className="ghost" aria-label="Show hotbar" title="Show hotbar (H)" onClick={onShow}>
+        ▴ Hotbar<kbd>H</kbd>
       </button>
     </div>
   );

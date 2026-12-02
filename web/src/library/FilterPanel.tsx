@@ -145,10 +145,10 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
               <button
                 type="button"
                 className="tag-badge"
-                aria-pressed={hasClause(draft, "is:important")}
-                onClick={() => { toggle("is:important"); }}
+                aria-pressed={hasClause(draft, "is:favorite")}
+                onClick={() => { toggle("is:favorite"); }}
               >
-                ★ Important
+                ★ Favorite
               </button>
               <button
                 type="button"

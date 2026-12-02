@@ -209,7 +209,7 @@ class Compiler:
 
     def _compile_flag(self, name: str) -> str:
         match name:
-            case "important":
+            case "favorite" | "important":
                 return "m.important_effective = 1"
             case "untagged":
                 return "m.tag_count = 0"

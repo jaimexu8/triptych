@@ -4,10 +4,16 @@ from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
 from triptych.catalog.db import Connection, Row
-from triptych.library.archive_scope import ARCHIVE_NAME, archived_media, deferred_media, is_archived_path
+from triptych.library.archive_scope import (
+    ARCHIVE_NAME,
+    archived_folder,
+    archived_media,
+    deferred_media,
+    is_archived_path,
+)
 from triptych.library.search_compiler import compile_query
 
-View = Literal["sources", "folder", "all", "recent"]
+View = Literal["sources", "folder", "all", "recent", "important"]
 SortField = Literal[
     "name", "type", "modified", "size", "duration", "resolution", "aspect", "tags", "random", "taken", "importance"
 ]
@@ -110,6 +116,20 @@ def _folder_row(conn: Connection, folder_id: int) -> Row:
     return row
 
 
+def _subtree_media(folder: Row) -> tuple[str, tuple[object, ...]]:
+    visible = "m.status != 'missing'"
+    rel = folder["rel_path"]
+    if not is_archived_path(folder["source"], rel):
+        visible = f"{visible} AND NOT {archived_media()}"
+    if folder["source"] == "drive":
+        scope: tuple[str, tuple[object, ...]] = ("m.source = 'drive'", ())
+    else:
+        scope = ("m.source = 'local' AND m.local_folder_id = ?", (folder["local_folder_id"],))
+    if not rel:
+        return f"{visible} AND {scope[0]}", scope[1]
+    return f"{visible} AND {scope[0]} AND m.rel_path >= ? AND m.rel_path < ?", (*scope[1], rel + "/", rel + "0")
+
+
 def _media_where(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, ...]] | None:
     visible = "m.status != 'missing'"
     active = f"{visible} AND NOT {archived_media()}"
@@ -122,27 +142,13 @@ def _media_where(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, .
         base = (f"{active} AND m.type IN ('image', 'video')", ())
     elif q.view == "recent":
         base = (f"{active} AND m.last_opened_at IS NOT NULL", ())
+    elif q.view == "important":
+        base = (f"{active} AND m.important_effective = 1 AND m.type IN ('image', 'video', 'zip')", ())
     elif q.folder_id is None:
         raise UnknownFolderError(None)
     else:
         folder = _folder_row(conn, q.folder_id)
-        if not q.flat:
-            base = (f"{visible} AND m.folder_id = ?", (q.folder_id,))
-        else:
-            rel = folder["rel_path"]
-            if not is_archived_path(folder["source"], rel):
-                visible = active
-            if folder["source"] == "drive":
-                scope: tuple[str, tuple[object, ...]] = ("m.source = 'drive'", ())
-            else:
-                scope = ("m.local_folder_id = ?", (folder["local_folder_id"],))
-            if not rel:
-                base = (f"{visible} AND {scope[0]}", scope[1])
-            else:
-                base = (
-                    f"{visible} AND {scope[0]} AND m.rel_path >= ? AND m.rel_path < ?",
-                    (*scope[1], rel + "/", rel + "0"),
-                )
+        base = _subtree_media(folder) if q.flat else (f"{visible} AND m.folder_id = ?", (q.folder_id,))
 
     if base is None:
         return None
@@ -155,6 +161,8 @@ def _media_where(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, .
 
 
 def _folder_where(q: BrowseQuery) -> tuple[str, tuple[object, ...]] | None:
+    if q.view == "important" and not q.search:
+        return f"f.important = 1 AND NOT {archived_folder()}", ()
     if q.view == "sources":
         return "f.parent_id IS NULL AND f.source = 'local'", ()
     if q.view == "folder" and not q.flat:
@@ -345,11 +353,7 @@ def breadcrumb(conn: Connection, folder_id: int) -> list[dict[str, object]]:
 def folder_preview(conn: Connection, folder_id: int, samples: int = 9) -> FolderPreview:
     folder = _folder_row(conn, folder_id)
     rel = folder["rel_path"]
-    where = "m.local_folder_id = ? AND m.status != 'missing'"
-    args: tuple[object, ...] = (folder["local_folder_id"],)
-    if rel:
-        where += " AND m.rel_path >= ? AND m.rel_path < ?"
-        args += (rel + "/", rel + "0")
+    where, args = _subtree_media(folder)
     by_type = {
         r["type"]: (int(r["n"]), int(r["bytes"]))
         for r in conn.execute(
@@ -367,16 +371,16 @@ def folder_preview(conn: Connection, folder_id: int, samples: int = 9) -> Folder
             wanted = sorted({round(i * (total - 1) / (samples - 1)) for i in range(samples)})
         for index in wanted:
             row = conn.execute(
-                f"SELECT {MEDIA_COLUMNS} FROM media m {_THUMB_JOIN} WHERE {where} "
-                "ORDER BY m.local_folder_id, m.rel_path LIMIT 1 OFFSET ?",
+                f"SELECT {MEDIA_COLUMNS} FROM media m {_THUMB_JOIN} WHERE {where} ORDER BY m.rel_path LIMIT 1 OFFSET ?",
                 (*args, index),
             ).fetchone()
             if row is not None:
                 picks.append(media_item(row))
+    archived = "" if is_archived_path(folder["source"], rel) else f" AND NOT {archived_folder()}"
     subfolders = conn.execute(
-        "SELECT count(*) FROM folder WHERE local_folder_id = ? AND rel_path != ? "
-        "AND (? = '' OR (rel_path >= ? AND rel_path < ?))",
-        (folder["local_folder_id"], rel, rel, rel + "/", rel + "0"),
+        "SELECT count(*) FROM folder f WHERE f.source = ? AND f.local_folder_id IS ? AND f.rel_path != ? "
+        f"AND (? = '' OR (f.rel_path >= ? AND f.rel_path < ?)){archived}",
+        (folder["source"], folder["local_folder_id"], rel, rel, rel + "/", rel + "0"),
     ).fetchone()[0]
     return {
         "samples": picks,

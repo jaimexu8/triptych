@@ -1,4 +1,4 @@
-export type View = "sources" | "folder" | "all" | "recent";
+export type View = "sources" | "folder" | "all" | "recent" | "important";
 export type SortField =
   | "name"
   | "type"
@@ -142,6 +142,9 @@ export interface Settings {
   sort_desc: boolean;
   list_columns: ListColumns;
   focus_info_visible: boolean;
+  filmstrip_visible: boolean;
+  filmstrip_collapsed: boolean;
+  focus_neighbors: boolean;
   video_loop: boolean;
   video_muted: boolean;
   auto_advance: boolean;
@@ -296,7 +299,7 @@ export const SORT_LABELS: Record<SortField, string> = {
   tags: "Tag count",
   random: "Random",
   taken: "Date taken",
-  importance: "Importance",
+  importance: "Favorite",
 };
 
 export interface Targets {

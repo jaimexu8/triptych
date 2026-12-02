@@ -1,17 +1,18 @@
 import { expect, test } from "./fixtures";
 
-test("My Drive browses without downloading and shows Drive thumbnails", async ({ page, enter }) => {
+test("Google Drive browses without downloading and shows Drive thumbnails", async ({ page, enter }) => {
   await enter();
   const sidebar = page.getByRole("navigation", { name: "Library" });
   await expect(sidebar.getByRole("button", { name: "All files" })).toHaveAttribute("aria-current", "page");
-  await expect(sidebar.getByRole("button", { name: "My Drive" })).toBeVisible();
+  await expect(sidebar.getByRole("button", { name: "Google Drive" })).toBeVisible();
+  await expect(sidebar.getByText("My Drive")).toHaveCount(0);
   const navButtons = await sidebar.getByRole("button").allInnerTexts();
-  expect(navButtons[0]).toBe("All files");
-  expect(navButtons.indexOf("My Drive")).toBeGreaterThan(navButtons.indexOf("All files"));
-  expect(navButtons.indexOf("Local folders")).toBeGreaterThan(navButtons.indexOf("My Drive"));
+  expect(navButtons.slice(0, 3)).toEqual(["Google Drive", "All files", "Local folders"]);
 
-  await sidebar.getByRole("button", { name: "My Drive" }).click();
-  await expect(page.getByLabel("Path").getByRole("button", { name: "Google Drive" })).toBeVisible();
+  await sidebar.getByRole("button", { name: "Google Drive" }).click();
+  const path = page.getByLabel("Path");
+  await expect(path.getByRole("button", { name: "Google Drive" })).toBeVisible();
+  await expect(path.getByRole("button", { name: "My Drive" })).toHaveCount(0);
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
   const eiffel = page.getByRole("gridcell", { name: /eiffel\.png/ });
   await expect(eiffel.getByLabel("Cloud only")).toBeVisible();
@@ -22,7 +23,7 @@ test("My Drive browses without downloading and shows Drive thumbnails", async ({
 
 test("a Drive image opens full size in the viewer", async ({ page, enter }) => {
   await enter();
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "My Drive" }).click();
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Google Drive" }).click();
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
   await page.getByRole("gridcell", { name: /eiffel\.png/ }).dblclick();
   const image = page.locator(".focus-stage img, .focus img").first();
@@ -34,7 +35,7 @@ test("a Drive image opens full size in the viewer", async ({ page, enter }) => {
 
 test("renaming and moving a Drive file updates at once and syncs in the background", async ({ page, enter }) => {
   await enter();
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "My Drive" }).click();
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Google Drive" }).click();
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
   await page.getByRole("gridcell", { name: /cafe\.gif/ }).click();
   await page.keyboard.press("F2");
@@ -49,7 +50,7 @@ test("renaming and moving a Drive file updates at once and syncs in the backgrou
   await picker.getByRole("option", { name: /^Family\s*My Drive\/Family$/ }).click();
   await picker.getByRole("button", { name: "Move here" }).click();
   await expect(page.getByRole("gridcell", { name: /bistro\.gif/ })).toHaveCount(0);
-  await page.getByLabel("Path").getByRole("button", { name: "My Drive" }).click();
+  await page.getByLabel("Path").getByRole("button", { name: "Google Drive" }).click();
   await page.getByRole("gridcell", { name: "Family", exact: true }).dblclick();
   await expect(page.getByRole("gridcell", { name: /bistro\.gif/ })).toBeVisible();
   await expect(page.getByText(/not applied/)).toHaveCount(0);
@@ -62,15 +63,15 @@ test("tagging and starring Drive items syncs and updates the view", async ({ pag
   await page.getByLabel("New tag name").fill("Postcard");
   await page.getByRole("button", { name: "Add tag" }).click();
   await page.getByRole("region", { name: "Tags" }).getByRole("button", { name: /^Postcard/ }).click();
-  await page.getByLabel("Favorite slot").selectOption("2");
+  await page.getByLabel("Pinned slot").selectOption("2");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("status")).toHaveText("Saved tag Postcard");
 
-  await sidebar.getByRole("button", { name: "My Drive" }).click();
+  await sidebar.getByRole("button", { name: "Google Drive" }).click();
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
   await page.getByRole("gridcell", { name: /eiffel\.png/ }).click();
-  await page.keyboard.press("i");
-  const starButton = page.getByRole("button", { name: "★I" });
+  await page.keyboard.press("f");
+  const starButton = page.getByRole("button", { name: "★F" });
   await expect(starButton).toHaveAttribute("aria-pressed", "true");
   const chip = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /Postcard/ });
   await page.keyboard.press("2");
@@ -81,7 +82,7 @@ test("tagging and starring Drive items syncs and updates the view", async ({ pag
   await page.keyboard.press("2");
   await expect(chip).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByText(/waiting/)).toHaveCount(0, { timeout: 10_000 });
-  await page.keyboard.press("i");
+  await page.keyboard.press("f");
   await expect(starButton).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByText(/waiting/)).toHaveCount(0, { timeout: 10_000 });
 });
@@ -97,7 +98,7 @@ test("Google Drive settings section displays storage breakdown and updates cache
   await cacheSelect.selectOption("1073741824");
   await expect(cacheSelect).toHaveValue("1073741824");
 
-  const offlineToggle = page.getByRole("checkbox", { name: "Keep Important files offline" });
+  const offlineToggle = page.getByRole("checkbox", { name: "Keep favorites offline" });
   await expect(offlineToggle).toBeVisible();
   await offlineToggle.check();
   await expect(offlineToggle).toBeChecked();

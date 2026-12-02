@@ -81,7 +81,7 @@ def test_implies_important_marks_media(catalog_conn: Connection) -> None:
     ).fetchone()
     assert row["important"] == 0
     assert row["important_effective"] == 1
-    assert row["important_reason"] == "Important via tag Portfolio"
+    assert row["important_reason"] == "Favorite via tag Portfolio"
 
     # Direct importance takes precedence
     tags.set_media_important(catalog_conn, [1], True)
@@ -90,7 +90,7 @@ def test_implies_important_marks_media(catalog_conn: Connection) -> None:
     ).fetchone()
     assert row2["important"] == 1
     assert row2["important_effective"] == 1
-    assert row2["important_reason"] == "Important directly"
+    assert row2["important_reason"] == "Favorite directly"
 
 
 def test_bulk_tagging_and_toggle(catalog_conn: Connection) -> None:

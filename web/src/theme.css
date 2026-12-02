@@ -446,7 +446,22 @@ a {
   flex: 1;
 }
 
-.hotbar kbd {
+.hotbar-tab {
+  display: flex;
+  justify-content: flex-end;
+  padding: 2px 12px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.hotbar-tab button {
+  font-size: 12px;
+  padding: 1px 8px;
+  color: var(--text-2);
+}
+
+.hotbar kbd,
+.hotbar-tab kbd {
   color: var(--muted);
   font: 11px ui-monospace, monospace;
   margin-left: 6px;
@@ -801,16 +816,122 @@ a {
   flex: 1;
   position: relative;
   min-width: 0;
+  min-height: 0;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   padding: 16px;
 }
 
-.focus-stage img,
-.focus-stage video {
+.focus-stage > img,
+.focus-stage > video {
   max-width: 100%;
-  max-height: calc(100vh - 190px);
+  max-height: 100%;
   object-fit: contain;
+}
+
+.focus-row {
+  justify-self: stretch;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+}
+
+.focus-side.prev {
+  justify-self: end;
+}
+
+.focus-side.next {
+  justify-self: start;
+}
+
+.focus-current {
+  display: grid;
+  place-items: center;
+}
+
+.focus-current img,
+.focus-current video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.focus-neighbor {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.focus-neighbor:hover:not(:disabled) {
+  border: 0;
+}
+
+.focus-neighbor img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.filmstrip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.filmstrip.collapsed {
+  padding: 2px 12px;
+}
+
+.filmstrip-toggle {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.filmstrip-track {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.filmstrip-cell {
+  flex: none;
+  width: 72px;
+  height: 54px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: var(--raised);
+  opacity: 0.75;
+}
+
+.filmstrip-cell[aria-current="true"] {
+  opacity: 1;
+  border-color: var(--hl);
+  outline: 2px solid var(--hl);
+  outline-offset: -2px;
+}
+
+.filmstrip-cell img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.filmstrip-cell .placeholder,
+.filmstrip-cell .folder-glyph {
+  width: 60%;
 }
 
 .focus-info {

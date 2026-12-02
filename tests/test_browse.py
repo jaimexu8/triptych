@@ -124,6 +124,24 @@ def test_flat_and_all_views(conn: Connection) -> None:
     assert browse.counts(conn, BrowseQuery(view="sources")) == (1, 0)
 
 
+def test_important_view_includes_folders_and_zips(conn: Connection) -> None:
+    with transaction(conn):
+        conn.execute(
+            "INSERT INTO media (id, source, local_folder_id, folder_id, rel_path, name, name_key, type, ext, "
+            "size_bytes, mtime, status, important_effective) VALUES "
+            "(200, 'local', 1, 1, 'pack.zip', 'pack.zip', 'pack.zip', 'zip', 'zip', 10, 1, 'ok', 1), "
+            "(201, 'local', 1, 1, 'notes.txt', 'notes.txt', 'notes.txt', 'other', 'txt', 10, 1, 'ok', 1)"
+        )
+        conn.execute("UPDATE folder SET important = 1 WHERE id = 2")
+        conn.execute(
+            "INSERT INTO folder (id, source, parent_id, rel_path, name, name_key, important) VALUES "
+            "(10, 'drive', NULL, 'Archive', 'Archive', 'archive', 1)"
+        )
+    q = BrowseQuery(view="important")
+    assert browse.keys(conn, q, 0, 100) == ["f:2", "m:200", "m:5"]
+    assert browse.counts(conn, BrowseQuery(view="important", search="walk")) == (0, 1)
+
+
 def test_selection_summary(conn: Connection) -> None:
     q = BrowseQuery(view="folder", folder_id=1)
     assert browse.summarize(conn, q, Selection(media={1, 2}, folders={2})) == (3, 1400)
@@ -139,6 +157,26 @@ def test_breadcrumb_and_preview(conn: Connection) -> None:
     assert preview["counts"] == {"image": 5, "video": 2, "zip": 0, "other": 0}
     assert len(preview["samples"]) == 7
     assert preview["folders"] == 2
+
+
+def test_drive_folder_preview(conn: Connection) -> None:
+    with transaction(conn):
+        conn.execute(
+            "INSERT INTO folder (id, source, parent_id, rel_path, name, name_key) VALUES "
+            "(20, 'drive', NULL, '', 'My Drive', 'my drive'), (21, 'drive', 20, 'Paris', 'Paris', 'paris'), "
+            "(22, 'drive', 20, 'Archive', 'Archive', 'archive')"
+        )
+        conn.execute(
+            "INSERT INTO media (id, source, folder_id, rel_path, name, name_key, type, ext, size_bytes, mtime, status) "
+            "VALUES (300, 'drive', 21, 'Paris/eiffel.png', 'eiffel.png', 'eiffel.png', 'image', 'png', 5, 1, 'ok'), "
+            "(301, 'drive', 22, 'Archive/old.png', 'old.png', 'old.png', 'image', 'png', 5, 1, 'ok')"
+        )
+    paris = browse.folder_preview(conn, 21)
+    assert (paris["total"], paris["counts"]["image"], paris["bytes"]) == (1, 1, 5)
+    assert [s["name"] for s in paris["samples"]] == ["eiffel.png"]
+    root = browse.folder_preview(conn, 20)
+    assert (root["total"], root["folders"]) == (1, 1)
+    assert browse.folder_preview(conn, 22)["total"] == 1
 
 
 def test_selection_summary_handles_huge_selections(tmp_path: Path) -> None:

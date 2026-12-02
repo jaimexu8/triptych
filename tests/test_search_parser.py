@@ -103,6 +103,7 @@ TABLE_TEST_CASES: list[tuple[str, Node]] = [
     ),
     # Flags
     ("is:important", FlagNode("important")),
+    ("is:favorite", FlagNode("favorite")),
     ("is:video", FlagNode("video")),
     ("is:untagged", FlagNode("untagged")),
     ("is:portrait", FlagNode("portrait")),

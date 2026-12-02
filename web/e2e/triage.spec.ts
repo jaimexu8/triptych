@@ -21,13 +21,13 @@ async function openSettings(page: Page) {
   await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Settings" }).click();
 }
 
-test("a favorite tag toggles with its number key and undoes with Ctrl+Z", async ({ page, enter }) => {
+test("a pinned tag toggles with its number key and undoes with Ctrl+Z", async ({ page, enter }) => {
   await enter();
   await openSettings(page);
   await page.getByLabel("New tag name").fill("Keep");
   await page.getByRole("button", { name: "Add tag" }).click();
   await page.getByRole("region", { name: "Tags" }).getByRole("button", { name: /^Keep/ }).click();
-  await page.getByLabel("Favorite slot").selectOption("1");
+  await page.getByLabel("Pinned slot").selectOption("1");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("status")).toHaveText("Saved tag Keep");
 
@@ -156,17 +156,18 @@ test("a remapped hotkey runs its action", async ({ page, enter }) => {
   await expect(row.locator("kbd")).toHaveText(["Delete", "Backspace", /Backspace/]);
 });
 
-test("marking a folder Important covers the files inside it", async ({ page, enter }) => {
+test("marking a folder Favorite lists it and covers the files inside it", async ({ page, enter }) => {
   await openFolder(page, enter);
   await tile(page, "Family").click();
-  await page.keyboard.press("i");
-  await expect(toast(page, "Marked 1 item important")).toBeVisible();
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "★ Important" }).click();
+  await page.keyboard.press("f");
+  await expect(toast(page, "Added 1 item to favorites")).toBeVisible();
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "★ Favorites" }).click();
+  await expect(tile(page, "Family")).toBeVisible();
   await expect(tile(page, "birthday.jpg")).toBeVisible();
   await expect(tile(page, "hike.jpg")).toBeVisible();
 
   await page.keyboard.press("ControlOrMeta+z");
-  await expect(page.getByText("No files marked as important yet.")).toBeVisible();
+  await expect(page.getByText("No favorites yet.")).toBeVisible();
 });
 
 test("trash auto-advances to the next file", async ({ page, enter }) => {
@@ -243,15 +244,15 @@ test("clicking empty space in the file grid clears the selection", async ({ page
   await page.keyboard.press("ControlOrMeta+z");
 });
 
-test("Important files and folders show a star in the grid and list", async ({ page, enter }) => {
+test("Favorite files and folders show a star in the grid and list", async ({ page, enter }) => {
   await openFolder(page, enter, "Paris");
-  const star = tile(page, "night.heic").getByRole("img", { name: "Important" });
+  const star = tile(page, "night.heic").getByRole("img", { name: "Favorite" });
   await expect(star).toHaveCount(0);
   await tile(page, "night.heic").click();
-  await page.keyboard.press("i");
-  await expect(toast(page, "Marked 1 item important")).toBeVisible();
+  await page.keyboard.press("f");
+  await expect(toast(page, "Added 1 item to favorites")).toBeVisible();
   await expect(star).toBeVisible();
-  await expect(tile(page, "louvre.webp").getByRole("img", { name: "Important" })).toHaveCount(0);
+  await expect(tile(page, "louvre.webp").getByRole("img", { name: "Favorite" })).toHaveCount(0);
 
   await page.keyboard.press("ControlOrMeta+z");
   await expect(star).toHaveCount(0);

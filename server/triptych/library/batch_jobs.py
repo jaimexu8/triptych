@@ -226,7 +226,7 @@ def enqueue_bulk_tag(
 def enqueue_set_importance(
     services: Services, kind: Literal["media", "folder"], ids: list[int], important: bool
 ) -> dict[str, Any]:
-    verb = "Marking important" if important else "Clearing important"
+    verb = "Adding favorites" if important else "Removing favorites"
 
     def run(job: BatchJob, is_cancelled: Callable[[], bool], advance: ChunkFn) -> None:
         for chunk in _chunks(ids):

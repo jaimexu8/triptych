@@ -28,6 +28,7 @@ FIELDS = {
 }
 
 FLAGS = {
+    "favorite",
     "important",
     "untagged",
     "image",

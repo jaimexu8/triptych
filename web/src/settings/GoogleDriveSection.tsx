@@ -238,7 +238,7 @@ export function GoogleDriveSection({
               <label className="setting-row">
                 <span className="label">
                   Cache limit
-                  <small>Maximum size for automatically cached drive files. Important files are protected.</small>
+                  <small>Maximum size for automatically cached drive files. Favorites are protected.</small>
                 </span>
                 <select
                   aria-label="Cache limit"
@@ -258,12 +258,12 @@ export function GoogleDriveSection({
 
               <label className="setting-row">
                 <span className="label">
-                  Keep Important files offline
-                  <small>Automatically pre-download and keep media marked as Important.</small>
+                  Keep favorites offline
+                  <small>Automatically pre-download and keep media marked as Favorite.</small>
                 </span>
                 <input
                   type="checkbox"
-                  aria-label="Keep Important files offline"
+                  aria-label="Keep favorites offline"
                   checked={storage.keep_important_offline}
                   onChange={(e) => {
                     void updateStorage({ keep_important_offline: e.target.checked });

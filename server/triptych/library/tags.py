@@ -743,11 +743,11 @@ def recompute_importance(
     reasons: dict[int, str | None] = {}
     for r in rows:
         if r["important"]:
-            reasons[int(r["id"])] = "Important directly"
+            reasons[int(r["id"])] = "Favorite directly"
         elif r["folder_path"] is not None:
-            reasons[int(r["id"])] = f"Important via folder {r['folder_path'] or r['folder_name']}"
+            reasons[int(r["id"])] = f"Favorite via folder {r['folder_path'] or r['folder_name']}"
         elif r["tag_name"] is not None:
-            reasons[int(r["id"])] = f"Important via tag {r['tag_name']}"
+            reasons[int(r["id"])] = f"Favorite via tag {r['tag_name']}"
         else:
             reasons[int(r["id"])] = None
 
@@ -755,7 +755,7 @@ def recompute_importance(
         for v in conn.execute(f"SELECT m.id FROM media m WHERE ({where}) {subset}", (*view_params, *params)):
             mid = int(v[0])
             if mid in reasons and reasons[mid] is None:
-                reasons[mid] = f"Important via saved view {name}"
+                reasons[mid] = f"Favorite via saved view {name}"
 
     with transaction(conn):
         conn.executemany(

@@ -28,7 +28,7 @@ test("archiving a local file uploads it to the Drive Archive, which loads previe
   await expect(archiveButton).toBeEnabled();
   await archiveButton.click();
   await expect(archiveButton).toHaveAttribute("aria-current", "page");
-  await expect(sidebar.getByRole("button", { name: "My Drive" })).not.toHaveAttribute("aria-current", "page");
+  await expect(sidebar.getByRole("button", { name: "Google Drive" })).not.toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /Archive/ })).toHaveCount(0);
 
   const archived = page.getByRole("gridcell", { name: "wide_panorama.jpg", exact: true });

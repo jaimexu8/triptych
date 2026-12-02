@@ -145,7 +145,7 @@ export function TagsSection({ onChanged }: { onChanged: () => void }) {
                 <strong>{g.name}</strong>
               </button>
               {g.exclusive && <span className="chip">one per file</span>}
-              {g.implies_important && <span className="chip">★ implies Important</span>}
+              {g.implies_important && <span className="chip">★ implies Favorite</span>}
             </div>
           )
         ) : (
@@ -199,7 +199,7 @@ export function TagsSection({ onChanged }: { onChanged: () => void }) {
                 {t.color && <span className="dot" style={{ background: t.color }} />}
                 <span>{t.name}</span>
                 {t.pinned_slot && <kbd>{t.pinned_slot}</kbd>}
-                {t.implies_important && <span title="Implies Important">★</span>}
+                {t.implies_important && <span title="Implies Favorite">★</span>}
                 <span className="muted">{t.media_count}</span>
               </button>
             ),
@@ -338,16 +338,16 @@ function TagEditor({
         />
       )}
       <select
-        aria-label="Favorite slot"
+        aria-label="Pinned slot"
         value={slot ?? ""}
         onChange={(e) => {
           setSlot(e.target.value === "" ? null : Number(e.target.value));
         }}
       >
-        <option value="">Not a favorite</option>
+        <option value="">Not pinned</option>
         {SLOTS.map((n) => (
           <option key={n} value={n}>
-            Favorite {n}
+            Pinned {n}
           </option>
         ))}
       </select>
@@ -359,7 +359,7 @@ function TagEditor({
             setImplies(e.target.checked);
           }}
         />
-        ★ Implies Important
+        ★ Implies Favorite
       </label>
       <div className="tag-editor-actions">
         <button type="submit" className="primary" disabled={!name.trim()}>
@@ -480,7 +480,7 @@ function GroupEditor({
             setImplies(e.target.checked);
           }}
         />
-        ★ Implies Important
+        ★ Implies Favorite
       </label>
       <div className="tag-editor-actions">
         <button type="submit" className="primary" disabled={!name.trim()}>
@@ -582,7 +582,7 @@ function NewTagForm({
             setImplies(e.target.checked);
           }}
         />
-        ★ Implies Important
+        ★ Implies Favorite
       </label>
       <button type="submit" className="primary" disabled={!name.trim()}>
         Add tag

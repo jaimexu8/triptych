@@ -49,7 +49,7 @@ def test_folder_importance_covers_subfolders_and_files_added_later(
     api: TestClient, state: AppState, library: Path
 ) -> None:
     api.post("/api/folders/important", json={"folder_ids": [folder_id(state, "Trips")], "important": True})
-    assert important(state, "Trips/2024/img1.jpg") == (True, "Important via folder Trips")
+    assert important(state, "Trips/2024/img1.jpg") == (True, "Favorite via folder Trips")
 
     fixtures.write_image(library / "Trips/2024/late.jpg", fixtures.ImageSpec("late.jpg", (640, 480)), 3)
     state.services().indexer.scan(state.services().catalog.conn(), next(iter(state.services().roots)))
@@ -59,7 +59,7 @@ def test_folder_importance_covers_subfolders_and_files_added_later(
 
 def test_saved_view_marked_important_marks_its_files(api: TestClient, state: AppState) -> None:
     view = api.post("/api/saved-views", json={"name": "Paris", "query": "ext:png", "important": True}).json()
-    assert important(state, "Paris/eiffel.png") == (True, "Important via saved view Paris")
+    assert important(state, "Paris/eiffel.png") == (True, "Favorite via saved view Paris")
     assert not important(state, "Paris/louvre.webp")[0]
     listed = api.get("/api/saved-views").json()["views"]
     assert listed[0]["important"] is True

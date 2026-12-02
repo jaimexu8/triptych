@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getJson, send } from "../api";
 import { SettingsPage } from "../settings/SettingsPage";
-import { Hotbar, isLibraryView, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
+import { Hotbar, HotbarTab, isLibraryView, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
 import { DRAG_TYPE } from "./drag";
 import { DuplicatesPage } from "./DuplicatesPage";
 import { ProjectEditor } from "./ProjectEditor";
@@ -15,10 +15,12 @@ import {
   NewFolderModal,
   SingleRenameModal,
 } from "./FileModals";
+import { Filmstrip } from "./Filmstrip";
 import { FocusView } from "./FocusView";
 import { formatBytes } from "./format";
 import { Grid, type GridLayout, type RubberBand } from "./Grid";
 import { bindingOf, resolveKeymap, type ActionId } from "./keymap";
+import { THUMB_DEFAULT, zoomThumb } from "./thumbZoom";
 import { ListView } from "./ListView";
 import { isHistoryEntry, NavHistoryStack, sameNav, type NavSnapshot } from "./navHistory";
 import { PagedList } from "./pagedList";
@@ -256,25 +258,20 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   }, []);
 
   const inLibrary = isLibraryView(nav.view);
-  const browseView: View = isLibraryView(nav.view) ? (nav.view === "important" ? "all" : nav.view) : "sources";
-  const effectiveSearch = useMemo(() => {
-    if (nav.view === "important") {
-      return search.trim() ? `${search.trim()} is:important` : "is:important";
-    }
-    return search.trim() || undefined;
-  }, [nav.view, search]);
+  const browseView: View = isLibraryView(nav.view) ? nav.view : "sources";
+  const effectiveSearch = search.trim() || undefined;
 
   const query: BrowseParams = useMemo(
     () => ({
       view: browseView,
       folder_id: nav.folderId,
-      flat: nav.view === "important" ? true : nav.flat,
+      flat: nav.flat,
       sort: settings?.sort_field ?? "name",
       desc: settings?.sort_desc ?? false,
       seed,
       search: effectiveSearch,
     }),
-    [browseView, nav.folderId, nav.flat, nav.view, settings?.sort_field, settings?.sort_desc, seed, effectiveSearch],
+    [browseView, nav.folderId, nav.flat, settings?.sort_field, settings?.sort_desc, seed, effectiveSearch],
   );
 
   const list = useMemo(() => new PagedList(query), [query]);
@@ -608,6 +605,18 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     [activeFocus, list],
   );
 
+  const focusAt = useCallback(
+    (next: number) => {
+      setFocusIndex(next);
+      const it = list.item(next);
+      if (it) {
+        setSelection(selectOnly(it.key, next));
+        replaceHistory({ nav, focusOpen: true, focusKey: it.key, openProject });
+      }
+    },
+    [list, nav, openProject, replaceHistory],
+  );
+
   const focusUpDown = useCallback(
     async (direction: "up" | "down") => {
       const flatView = nav.view === "all" || nav.view === "recent" || nav.view === "important" || nav.flat;
@@ -767,9 +776,9 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           }
         }
         const batch = batches.filter((b): b is string => b !== null).pop();
-        if (batch) addToast(important ? `Marked ${plural(size(t), "item")} important` : "Removed Important", batch);
-        else if (queued) addToast("Updating importance in background…");
-      }, "Couldn't change importance");
+        if (batch) addToast(important ? `Added ${plural(size(t), "item")} to favorites` : "Removed from favorites", batch);
+        else if (queued) addToast("Updating favorites in background…");
+      }, "Couldn't change favorites");
     },
     [resolveTargets, focusItem, list, run, addToast, trackJob],
   );
@@ -1106,9 +1115,9 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   const perform = useCallback(
     (action: ActionId): boolean => {
       if (!settings) return false;
-      const favorite = /^tag([1-9])$/.exec(action);
-      if (favorite) {
-        const slot = Number(favorite[1]);
+      const pinnedSlot = /^tag([1-9])$/.exec(action);
+      if (pinnedSlot) {
+        const slot = Number(pinnedSlot[1]);
         const pinned = pinnedTags.find((p) => p.slot === slot);
         if (pinned) void toggleTag(pinned.tag.id);
         return true;
@@ -1191,6 +1200,21 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         case "toggleHotbar":
           updateSettings({ hotbar_visible: !settings.hotbar_visible });
           return true;
+        case "toggleFilmstrip":
+          if (!focusOpen) return false;
+          updateSettings({ filmstrip_visible: !settings.filmstrip_visible });
+          return true;
+        case "toggleNeighbors":
+          if (!focusOpen) return false;
+          updateSettings({ focus_neighbors: !settings.focus_neighbors });
+          return true;
+        case "zoomIn":
+        case "zoomOut":
+          updateSettings({ thumb_size: zoomThumb(settings.thumb_size, action === "zoomIn" ? "in" : "out") });
+          return true;
+        case "zoomReset":
+          updateSettings({ thumb_size: THUMB_DEFAULT });
+          return true;
         case "back":
           goBack();
           return true;
@@ -1203,6 +1227,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     },
     [
       settings,
+      focusOpen,
       pinnedTags,
       hasSelection,
       toggleTag,
@@ -1259,14 +1284,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
           e.preventDefault();
           const next = step(activeFocus, e.key === "ArrowLeft" ? "left" : "right", 1, list.total);
-          if (next !== null) {
-            setFocusIndex(next);
-            const it = list.item(next);
-            if (it) {
-              setSelection(selectOnly(it.key, next));
-              replaceHistory({ nav, focusOpen: true, focusKey: it.key, openProject });
-            }
-          }
+          if (next !== null) focusAt(next);
         } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
           e.preventDefault();
           void focusUpDown(e.key === "ArrowUp" ? "up" : "down");
@@ -1332,9 +1350,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     activeSelection,
     openIndex,
     closeFocus,
-    replaceHistory,
-    nav,
-    openProject,
+    focusAt,
     focusUpDown,
     parentNav,
     navigate,
@@ -1505,8 +1521,10 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         showInfo={settings.focus_info_visible}
         loop={settings.video_loop}
         muted={settings.video_muted}
+        neighbors={settings.focus_neighbors}
         tags={tags}
         tagGroups={tagGroups}
+        onSelect={focusAt}
         onToggleTag={(mediaId, tagId) => toggleTag(tagId, mediaId)}
         onToggleImportant={(mediaId, important) => toggleImportant({ media_ids: [mediaId], folder_ids: [] }, important)}
         onTagCreated={loadTagsAndViews}
@@ -1580,11 +1598,9 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         nav={nav}
         crumbs={list.breadcrumb}
         viewMode={settings.view_mode}
-        thumbSize={settings.thumb_size}
         sortField={settings.sort_field}
         sortDesc={settings.sort_desc}
         sidebarVisible={settings.sidebar_visible}
-        hotbarVisible={settings.hotbar_visible}
         search={search}
         searchRef={searchInput}
         tags={tags}
@@ -1597,9 +1613,6 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         onViewMode={(mode) => {
           updateSettings({ view_mode: mode });
         }}
-        onThumbSize={(size) => {
-          updateSettings({ thumb_size: size });
-        }}
         onSort={(field, desc) => {
           updateSettings({ sort_field: field, sort_desc: desc });
           setSelection(EMPTY);
@@ -1609,9 +1622,6 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         }}
         onToggleSidebar={() => {
           updateSettings({ sidebar_visible: !settings.sidebar_visible });
-        }}
-        onToggleHotbar={() => {
-          updateSettings({ hotbar_visible: !settings.hotbar_visible });
         }}
         onFlat={(flat) => {
           navigate({ ...nav, flat });
@@ -1683,7 +1693,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           {menuAction("Tags…", () => {
             setTagPickerOpen(true);
           })}
-          {menuAction(focusItem?.important ? "Remove Important" : "Mark Important", () => void toggleImportant())}
+          {menuAction(focusItem?.important ? "Remove Favorite" : "Mark Favorite", () => void toggleImportant())}
           {menuAction("Rename…", () => void onRename())}
           {menuAction("Move to…", () => void onMove())}
           {canArchive && menuAction("Archive", () => void archiveSelected())}
@@ -1698,9 +1708,20 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         </FloatingMenu>
       )}
 
-      {inLibrary && settings.hotbar_visible && (
+      {inLibrary && (
         <div className="hotbar-dock">
-          {tagPickerOpen && (
+          {showFocus && settings.filmstrip_visible && (
+            <Filmstrip
+              list={list}
+              index={activeFocus}
+              collapsed={settings.filmstrip_collapsed}
+              onSelect={focusAt}
+              onCollapse={(collapsed) => {
+                updateSettings({ filmstrip_collapsed: collapsed });
+              }}
+            />
+          )}
+          {settings.hotbar_visible && tagPickerOpen && (
             <TagPicker
               tags={tags}
               tagGroups={tagGroups}
@@ -1714,8 +1735,17 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
             />
           )}
 
+          {settings.hotbar_visible && (
           <Hotbar
             focusOpen={showFocus}
+            showFilmstrip={settings.filmstrip_visible}
+            showNeighbors={settings.focus_neighbors}
+            onFilmstrip={() => {
+              updateSettings({ filmstrip_visible: !settings.filmstrip_visible });
+            }}
+            onNeighbors={() => {
+              updateSettings({ focus_neighbors: !settings.focus_neighbors });
+            }}
             position={activeFocus !== null ? `${String(activeFocus + 1)} / ${String(total)}` : ""}
             showInfo={settings.focus_info_visible}
             loop={settings.video_loop}
@@ -1772,7 +1802,18 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
             onProject={() => void onProject()}
             onUndo={() => void handleUndo()}
             onRedo={() => void handleRedo()}
+            onHide={() => {
+              updateSettings({ hotbar_visible: false });
+            }}
           />
+          )}
+          {!settings.hotbar_visible && (
+            <HotbarTab
+              onShow={() => {
+                updateSettings({ hotbar_visible: true });
+              }}
+            />
+          )}
         </div>
       )}
 
@@ -1908,6 +1949,6 @@ function EmptyState({ view, sources }: { view: Nav["view"]; sources: number }) {
   if (view === "sources" && sources === 0) text = "No local folders yet. Add one in Settings › Local folders.";
   else if (view === "recent") text = "Files you open in Triptych appear here.";
   else if (view === "all") text = "No images or videos found yet.";
-  else if (view === "important") text = "No files marked as important yet.";
+  else if (view === "important") text = "No favorites yet.";
   return <div className="empty">{text}</div>;
 }

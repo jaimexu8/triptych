@@ -20,6 +20,11 @@ export type ActionId =
   | "extractArchive"
   | "toggleSidebar"
   | "toggleHotbar"
+  | "toggleFilmstrip"
+  | "toggleNeighbors"
+  | "zoomIn"
+  | "zoomOut"
+  | "zoomReset"
   | "back"
   | "forward"
   | "tag1"
@@ -48,7 +53,7 @@ export const ACTIONS: readonly ActionSpec[] = [
   { id: "rename", label: "Rename", defaults: ["F2", "R"] },
   { id: "move", label: "Move to folder", defaults: ["M"] },
   { id: "tags", label: "All tags", defaults: ["T"] },
-  { id: "important", label: "Toggle Important", defaults: ["I"] },
+  { id: "important", label: "Toggle Favorite", defaults: ["F"] },
   { id: "project", label: "Add to project", defaults: ["P"] },
   { id: "newFolder", label: "New folder", defaults: ["Shift+N"] },
   { id: "extract", label: "Extract zip archive", defaults: ["E"] },
@@ -62,9 +67,14 @@ export const ACTIONS: readonly ActionSpec[] = [
   { id: "autoAdvance", label: "Toggle auto-advance", defaults: ["A"] },
   { id: "toggleSidebar", label: "Toggle sidebar", defaults: ["\\"] },
   { id: "toggleHotbar", label: "Toggle hotbar", defaults: ["H"] },
+  { id: "toggleFilmstrip", label: "Toggle thumbnail strip in viewer", defaults: ["S"] },
+  { id: "toggleNeighbors", label: "Toggle previous and next in viewer", defaults: ["N"] },
+  { id: "zoomIn", label: "Larger thumbnails", defaults: ["Mod+=", "Mod+Plus"] },
+  { id: "zoomOut", label: "Smaller thumbnails", defaults: ["Mod+-"] },
+  { id: "zoomReset", label: "Default thumbnail size", defaults: ["Mod+0"] },
   { id: "back", label: "Back", defaults: ["Alt+ArrowLeft", "Mod+["] },
   { id: "forward", label: "Forward", defaults: ["Alt+ArrowRight", "Mod+]"] },
-  ...TAG_SLOTS.map((n) => ({ id: `tag${String(n)}` as ActionId, label: `Favorite tag ${String(n)}`, defaults: [String(n)] })),
+  ...TAG_SLOTS.map((n) => ({ id: `tag${String(n)}` as ActionId, label: `Pinned tag ${String(n)}`, defaults: [String(n)] })),
 ];
 
 export interface KeyLike {
@@ -81,7 +91,7 @@ export function bindingOf(e: KeyLike): string | null {
   if (MODIFIER_KEYS.has(e.key)) return null;
   const letter = /^[a-z]$/i.test(e.key);
   const symbol = e.key.length === 1 && !letter && e.key !== " ";
-  const key = e.key === " " ? "Space" : letter ? e.key.toUpperCase() : e.key;
+  const key = e.key === " " ? "Space" : e.key === "+" ? "Plus" : letter ? e.key.toUpperCase() : e.key;
   const parts: string[] = [];
   if (e.ctrlKey || e.metaKey) parts.push("Mod");
   if (e.altKey) parts.push("Alt");
@@ -115,6 +125,7 @@ export function displayBinding(binding: string, mac: boolean): string {
       if (part === "Shift") return mac ? "⇧" : "Shift";
       if (part === "ArrowLeft") return "←";
       if (part === "ArrowRight") return "→";
+      if (part === "Plus") return "+";
       return part;
     })
     .join(mac ? "" : "+");

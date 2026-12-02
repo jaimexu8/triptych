@@ -129,7 +129,7 @@ export function DuplicatesPage({ onNavigate, onResolved }: Props) {
         >
           <h3 style={{ margin: "0 0 8px 0", fontSize: 15 }}>Bulk clean up duplicates</h3>
           <p className="muted" style={{ margin: "0 0 12px 0", fontSize: 13 }}>
-            Keep one copy in each group and move the other copies to trash. Tags and importance from trashed copies are merged onto the kept file.
+            Keep one copy in each group and move the other copies to trash. Tags and favorites from trashed copies are merged onto the kept file.
           </p>
           <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>

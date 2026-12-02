@@ -44,7 +44,7 @@ TagMode = Literal["assign", "remove", "toggle"]
 
 _VERBS = {
     "tag": "Tag",
-    "important": "Change importance of",
+    "important": "Change favorite on",
     "rename": "Rename",
     "move": "Move",
     "trash": "Trash",

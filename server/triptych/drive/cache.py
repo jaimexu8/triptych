@@ -7,9 +7,12 @@ from typing import Any
 
 from triptych.catalog.db import Connection, transaction
 from triptych.drive.client import DriveError
+from triptych.drive.outbox import PENDING_PREFIX
 from triptych.session import Services
 
 log = logging.getLogger(__name__)
+
+_STAGED = f"{PENDING_PREFIX}%"
 
 
 def get_storage_stats(services: Services) -> dict[str, Any]:
@@ -167,7 +170,9 @@ def evict_cached_files(services: Services, limit_bytes: int) -> int:
         SELECT COALESCE(sum(size_bytes), 0)
         FROM media
         WHERE source = 'drive' AND sync_state = 'cached' AND important_effective = 0 AND blob_id IS NOT NULL
-        """
+              AND drive_file_id NOT LIKE ?
+        """,
+        (_STAGED,),
     ).fetchone()
     total = int(total_row[0]) if total_row else 0
     if total <= limit_bytes:
@@ -178,8 +183,10 @@ def evict_cached_files(services: Services, limit_bytes: int) -> int:
         SELECT id, blob_id, size_bytes
         FROM media
         WHERE source = 'drive' AND sync_state = 'cached' AND important_effective = 0 AND blob_id IS NOT NULL
+              AND drive_file_id NOT LIKE ?
         ORDER BY COALESCE(last_opened_at, 0) ASC, id ASC
-        """
+        """,
+        (_STAGED,),
     ).fetchall()
     freed = 0
     removed = 0
@@ -205,7 +212,9 @@ def free_space(services: Services, on_change: Callable[[], None] | None = None) 
             SELECT id, blob_id, size_bytes
             FROM media
             WHERE source = 'drive' AND sync_state = 'cached' AND important_effective = 0 AND blob_id IS NOT NULL
-            """
+              AND drive_file_id NOT LIKE ?
+            """,
+            (_STAGED,),
         ).fetchall()
         freed_files = 0
         freed_bytes = 0

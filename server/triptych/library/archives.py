@@ -7,13 +7,15 @@ import time
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
-from triptych.catalog.db import Row
+from triptych.catalog.db import Connection, Row, natural_key, transaction
 from triptych.contained import open_contained_dir, open_contained_fd
 from triptych.drive.client import DriveError
-from triptych.library import actions
+from triptych.drive.outbox import enqueue, pending_id
+from triptych.library import actions, tags
 from triptych.library.actions import generate_batch_id
 from triptych.library.indexer import PathEvent
 from triptych.media import imaging
@@ -35,7 +37,6 @@ class ZipPasswordError(Exception):
 
 READ_AHEAD_BYTES = 8 * 1024 * 1024
 _COPY_CHUNK = 1024 * 1024
-_DRIVE_SYNC_EVERY_S = 1.0
 _JUNK_ROOTS = frozenset({"__MACOSX"})
 _JUNK_NAMES = frozenset({".DS_Store"})
 
@@ -371,55 +372,106 @@ def _extract_to_drive(
     advance: Callable[[int], None],
     is_cancelled: Callable[[], bool],
 ) -> tuple[int, int]:
-    drive = services.drive
-    if drive is None:
+    blobs = services.blobs
+    if services.drive is None or blobs is None:
         raise DriveError("Google Drive is not connected")
+    if row["folder_id"] is None:
+        raise DriveError("Google Drive is still loading")
     conn = services.catalog.conn()
-    parent_id = str(row["drive_parent_id"]) if row["drive_parent_id"] else drive.root_id()
+    parent_folder = int(row["folder_id"])
     with services.edits:
-        dest_folder = drive.create_folder(Path(str(row["name"])).stem, parent_id)
-    folder_map: dict[tuple[str, ...], str] = {(): dest_folder.id}
-    last_sync = 0.0
+        name = actions.free_drive_name(conn, parent_folder, Path(str(row["name"])).stem, True, set())
+        top = actions.ensure_folder(services, parent_folder, name)
+        top_row = conn.execute("SELECT * FROM folder WHERE id = ?", (top,)).fetchone()
+        actions.log_action(
+            conn,
+            bid,
+            "copy",
+            None,
+            top,
+            before={"source_media_id": int(row["id"])},
+            after={
+                "folder_id": top,
+                "parent_id": parent_folder,
+                "source": "drive",
+                "local_folder_id": None,
+                "drive_id": top_row["drive_folder_id"],
+                "rel_path": top_row["rel_path"],
+                "name": name,
+            },
+        )
+    folder_map: dict[tuple[str, ...], int] = {(): top}
 
-    def sync(force: bool = False) -> None:
-        nonlocal last_sync
-        if services.drive_sync and (force or time.monotonic() - last_sync >= _DRIVE_SYNC_EVERY_S):
-            services.drive_sync.run_once()
-            last_sync = time.monotonic()
-
-    sync(force=True)
-
-    def ensure_dir(dir_parts: list[str]) -> str:
+    def ensure_dir(dir_parts: list[str]) -> int:
         for depth in range(1, len(dir_parts) + 1):
             key = tuple(dir_parts[:depth])
             if key not in folder_map:
-                folder_map[key] = drive.create_folder(dir_parts[depth - 1], folder_map[key[:-1]]).id
+                folder_map[key] = actions.ensure_folder(services, folder_map[key[:-1]], dir_parts[depth - 1])
         return folder_map[tuple(dir_parts)]
 
-    created_files = 0
+    created: list[int] = []
     created_bytes = 0
-    for entry in plan:
-        if is_cancelled():
-            break
-        if entry.is_dir:
+    try:
+        for entry in plan:
+            if is_cancelled():
+                break
+            if entry.is_dir:
+                with services.edits:
+                    ensure_dir(entry.parts)
+                continue
+            _check_bomb(entry.info, entry.entry_path)
+            with _open_entry(zf, entry.info, password) as src:
+                data = src.read()
+            blob_id = blobs.put(data)
             with services.edits:
-                ensure_dir(entry.parts)
-            continue
-        _check_bomb(entry.info, entry.entry_path)
-        with _open_entry(zf, entry.info, password) as src:
-            data = src.read()
-        name = entry.parts[-1]
-        with services.edits:
-            created_file = drive.upload(name, data, ensure_dir(entry.parts[:-1]))
-            actions.log_action(
-                conn, bid, "copy", None, None, before=None, after={"drive_file_id": created_file.id, "name": name}
-            )
-        created_files += 1
-        created_bytes += len(data)
-        advance(1)
-        sync()
-    sync(force=True)
-    return created_files, created_bytes
+                folder_id = ensure_dir(entry.parts[:-1])
+                created.append(_stage_drive_file(conn, folder_id, entry, blob_id, len(data)))
+            created_bytes += len(data)
+            advance(1)
+    finally:
+        if created:
+            with services.edits:
+                tags.recompute_importance(conn, created, services.folder_stores)
+        if services.drive_poller is not None:
+            services.drive_poller.poke()
+    return len(created), created_bytes
+
+
+def _stage_drive_file(conn: Connection, folder_id: int, entry: _PlannedEntry, blob_id: str, size: int) -> int:
+    folder = conn.execute("SELECT drive_folder_id, rel_path FROM folder WHERE id = ?", (folder_id,)).fetchone()
+    name = entry.parts[-1]
+    drive_id = pending_id()
+    rel = f"{folder['rel_path']}/{name}" if folder["rel_path"] else name
+    with transaction(conn):
+        cur = conn.execute(
+            """
+            INSERT INTO media (source, drive_file_id, drive_parent_id, folder_id, sync_state, blob_id, rel_path,
+                               name, name_key, type, ext, size_bytes, mtime, status)
+            VALUES ('drive', ?, ?, ?, 'cached', ?, ?, ?, ?, ?, ?, ?, ?, 'ok')
+            """,
+            (
+                drive_id,
+                folder["drive_folder_id"],
+                folder_id,
+                blob_id,
+                rel,
+                name,
+                natural_key(name),
+                classify(name) or "other",
+                ext_of(name),
+                size,
+                _zip_mtime_ms(entry.info),
+            ),
+        )
+        enqueue(conn, "upload", created=drive_id, parent=folder["drive_folder_id"], name=name, blob=blob_id)
+    return int(cur.lastrowid or 0)
+
+
+def _zip_mtime_ms(info: zipfile.ZipInfo) -> int:
+    try:
+        return int(datetime(*info.date_time).timestamp() * 1000)
+    except (ValueError, OverflowError):
+        return int(time.time() * 1000)
 
 
 def _extract_to_local(

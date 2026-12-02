@@ -7,17 +7,31 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Any, Literal
 
-from triptych.catalog.db import Catalog, Connection, transaction
+from triptych.blobs import BlobCorruptError, BlobStore
+from triptych.catalog.db import Catalog, Connection, Row, transaction
 from triptych.drive.client import RETRYABLE, DriveClient, DriveError
 from triptych.drive.model import DriveFile
 
 log = logging.getLogger(__name__)
 
-Op = Literal["rename", "move", "trash", "untrash", "new_folder", "copy", "props", "appdata"]
+Op = Literal["rename", "move", "trash", "untrash", "new_folder", "copy", "props", "appdata", "upload"]
 PENDING_PREFIX = "pending:"
 MAX_BACKOFF_S = 64
+UPLOAD_WORKERS = 8
+UPLOAD_MARKER_KEY = "triptych_upload"
+
+
+@dataclass(frozen=True)
+class _Upload:
+    marker: str
+    parent: str
+    name: str
+    blob: str
+    resumed: bool
 
 
 def _now_ms() -> int:
@@ -59,12 +73,18 @@ class Outbox:
         client: DriveClient,
         on_change: Callable[[], None],
         resync: Callable[[str], None],
+        blobs: BlobStore | None = None,
     ) -> None:
         self._catalog = catalog
+        self._blobs = blobs
+        self._uploads = ThreadPoolExecutor(max_workers=UPLOAD_WORKERS, thread_name_prefix="drive-upload")
         self._client = client
         self._on_change = on_change
         self._resync = resync
         self._lock = threading.Lock()
+
+    def close(self) -> None:
+        self._uploads.shutdown(wait=True, cancel_futures=True)
 
     def counts(self) -> tuple[int, int]:
         rows = self._catalog.conn().execute("SELECT status, count(*) AS n FROM sync_queue GROUP BY status")
@@ -86,47 +106,110 @@ class Outbox:
             conn = self._catalog.conn()
             done = 0
             while True:
-                row = conn.execute("SELECT * FROM sync_queue WHERE status = 'pending' ORDER BY id LIMIT 1").fetchone()
-                if row is None or int(row["next_attempt_at"]) > _now_ms():
+                rows = self._due(conn)
+                if not rows:
                     break
-                payload: dict[str, Any] = json.loads(row["payload"])
-                try:
-                    result = self._send(conn, row["op"], payload)
-                except RETRYABLE as exc:
-                    attempts = int(row["attempts"]) + 1
-                    delay = min(MAX_BACKOFF_S, 2 ** (attempts - 1)) + secrets.randbelow(1000) / 1000
-                    with transaction(conn):
-                        conn.execute(
-                            "UPDATE sync_queue SET attempts = ?, next_attempt_at = ?, last_error = ? WHERE id = ?",
-                            (attempts, _now_ms() + int(delay * 1000), type(exc).__name__, row["id"]),
-                        )
+                if rows[0]["op"] == "upload":
+                    outcomes = self._run_uploads(conn, rows)
+                else:
+                    payload: dict[str, Any] = json.loads(rows[0]["payload"])
+                    try:
+                        outcomes = [self._send(conn, rows[0]["op"], payload)]
+                    except DriveError as exc:
+                        outcomes = [exc]
+                settled = [self._settle(conn, row, outcome) for row, outcome in zip(rows, outcomes, strict=True)]
+                if "done" in settled:
+                    done += settled.count("done")
+                    self._on_change()
+                if "retry" in settled:
                     break
-                except DriveError as exc:
-                    log.info("drive change %s was not applied: %s", row["op"], type(exc).__name__)
-                    with transaction(conn):
-                        conn.execute(
-                            "UPDATE sync_queue SET status = 'failed', last_error = ? WHERE id = ?",
-                            (type(exc).__name__, row["id"]),
-                        )
-                    self._refresh(conn, payload)
-                    continue
-                with transaction(conn):
-                    if result is not None and payload.get("created"):
-                        self._adopt(conn, payload["created"], result.id)
-                    if row["op"] == "appdata" and not payload.get("delete"):
-                        name = str(payload["name"])
-                        if name.startswith("triptych-project-") and name.endswith(".json"):
-                            uid = name[len("triptych-project-") : -len(".json")]
-                            if uid:
-                                conn.execute(
-                                    "UPDATE project SET published = 1, drive_file_id = ? WHERE uid = ?",
-                                    (name, uid),
-                                )
-                    conn.execute("DELETE FROM sync_queue WHERE id = ?", (row["id"],))
-                done += 1
-            if done:
-                self._on_change()
             return done
+
+    def _due(self, conn: Connection) -> list[Row]:
+        rows = conn.execute(
+            "SELECT * FROM sync_queue WHERE status = 'pending' ORDER BY id LIMIT ?", (UPLOAD_WORKERS,)
+        ).fetchall()
+        now = _now_ms()
+        if not rows or int(rows[0]["next_attempt_at"]) > now:
+            return []
+        if rows[0]["op"] != "upload":
+            return rows[:1]
+        batch: list[Row] = []
+        for row in rows:
+            if row["op"] != "upload" or int(row["next_attempt_at"]) > now:
+                break
+            batch.append(row)
+        return batch
+
+    def _settle(self, conn: Connection, row: Row, outcome: DriveFile | DriveError | None) -> str:
+        payload: dict[str, Any] = json.loads(row["payload"])
+        if isinstance(outcome, RETRYABLE):
+            attempts = int(row["attempts"]) + 1
+            delay = min(MAX_BACKOFF_S, 2 ** (attempts - 1)) + secrets.randbelow(1000) / 1000
+            with transaction(conn):
+                conn.execute(
+                    "UPDATE sync_queue SET attempts = ?, next_attempt_at = ?, last_error = ? WHERE id = ?",
+                    (attempts, _now_ms() + int(delay * 1000), type(outcome).__name__, row["id"]),
+                )
+            return "retry"
+        if isinstance(outcome, DriveError):
+            log.info("drive change %s was not applied: %s", row["op"], type(outcome).__name__)
+            with transaction(conn):
+                conn.execute(
+                    "UPDATE sync_queue SET status = 'failed', last_error = ? WHERE id = ?",
+                    (type(outcome).__name__, row["id"]),
+                )
+            self._refresh(conn, payload)
+            return "failed"
+        with transaction(conn):
+            if outcome is not None and payload.get("created"):
+                self._adopt(conn, payload["created"], outcome.id)
+            if row["op"] == "appdata" and not payload.get("delete"):
+                name = str(payload["name"])
+                if name.startswith("triptych-project-") and name.endswith(".json"):
+                    uid = name[len("triptych-project-") : -len(".json")]
+                    if uid:
+                        conn.execute(
+                            "UPDATE project SET published = 1, drive_file_id = ? WHERE uid = ?",
+                            (name, uid),
+                        )
+            conn.execute("DELETE FROM sync_queue WHERE id = ?", (row["id"],))
+        return "done"
+
+    def _run_uploads(self, conn: Connection, rows: list[Row]) -> list[DriveFile | DriveError]:
+        jobs: list[_Upload] = []
+        with transaction(conn):
+            for row in rows:
+                payload: dict[str, Any] = json.loads(row["payload"])
+                jobs.append(
+                    _Upload(
+                        marker=str(payload["created"]),
+                        parent=_resolve(conn, str(payload["parent"])),
+                        name=str(payload["name"]),
+                        blob=str(payload["blob"]),
+                        resumed=bool(payload.get("sent")) or int(row["attempts"]) > 0,
+                    )
+                )
+                if not payload.get("sent"):
+                    payload["sent"] = True
+                    conn.execute("UPDATE sync_queue SET payload = ? WHERE id = ?", (json.dumps(payload), row["id"]))
+        return list(self._uploads.map(self._upload, jobs))
+
+    def _upload(self, job: _Upload) -> DriveFile | DriveError:
+        try:
+            if job.resumed:
+                found = self._client.find_by_property(job.parent, UPLOAD_MARKER_KEY, job.marker)
+                if found is not None:
+                    return found
+            if self._blobs is None:
+                return DriveError("the staged file store is locked")
+            try:
+                data = self._blobs.get(job.blob)
+            except (FileNotFoundError, BlobCorruptError):
+                return DriveError("the staged file is missing or damaged")
+            return self._client.upload(job.name, data, job.parent, {UPLOAD_MARKER_KEY: job.marker})
+        except DriveError as exc:
+            return exc
 
     def _send(self, conn: Connection, op: str, payload: dict[str, Any]) -> DriveFile | None:
         def r(key: str) -> str:

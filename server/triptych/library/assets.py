@@ -226,17 +226,16 @@ class Assets:
         row = (
             self._catalog.conn()
             .execute(
-                "SELECT drive_file_id, type, mtime, size_bytes FROM media WHERE id = ? AND source = 'drive'",
+                "SELECT drive_file_id, blob_id, type, mtime, size_bytes FROM media WHERE id = ? AND source = 'drive'",
                 (media_id,),
             )
             .fetchone()
         )
-        if row is None or self._drive_reader is None or row["type"] != "image":
+        if row is None or row["type"] != "image":
             return False
-        try:
-            data = self._drive_reader.read_all(row["drive_file_id"], int(row["size_bytes"]))
-        except DriveError as exc:
-            raise NotGeneratedError(f"drive file unavailable ({type(exc).__name__})") from exc
+        data = self._drive_bytes(row)
+        if data is None:
+            return False
         try:
             rendered = imaging.thumbnail_from_bytes(data) if kind == "thumb" else imaging.display_copy(io.BytesIO(data))
         except imaging.ImageUnreadableError as exc:
@@ -258,25 +257,28 @@ class Assets:
         )
         if row is None or row["type"] != "video":
             return False
-        raw: bytes | None = None
-        if row["blob_id"] is not None and self._file_blobs is not None:
-            try:
-                raw = self._file_blobs.get(str(row["blob_id"]))
-            except FileNotFoundError:
-                raw = None
+        raw = self._drive_bytes(row)
         if raw is None:
-            if self._drive_reader is None:
-                return False
-            try:
-                raw = self._drive_reader.read_all(str(row["drive_file_id"]), int(row["size_bytes"]))
-            except DriveError as exc:
-                raise NotGeneratedError(f"drive file unavailable ({type(exc).__name__})") from exc
+            return False
         try:
             rendered = video.transcode_proxy_bytes(raw, str(row["ext"] or "mkv"))
         except video.VideoError as exc:
             raise NotGeneratedError(str(exc)) from exc
         self._store(media_id, "proxy", rendered, {}, (int(row["mtime"]), int(row["size_bytes"])))
         return True
+
+    def _drive_bytes(self, row: Row) -> bytes | None:
+        if row["blob_id"] is not None and self._file_blobs is not None:
+            try:
+                return self._file_blobs.get(str(row["blob_id"]))
+            except FileNotFoundError:
+                pass
+        if self._drive_reader is None:
+            return None
+        try:
+            return self._drive_reader.read_all(str(row["drive_file_id"]), int(row["size_bytes"]))
+        except DriveError as exc:
+            raise NotGeneratedError(f"drive file unavailable ({type(exc).__name__})") from exc
 
     def _mark_unreadable(self, media_id: int, exc: Exception) -> None:
         with transaction(self._catalog.conn()) as conn:

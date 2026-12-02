@@ -1,0 +1,281 @@
+from __future__ import annotations
+
+import io
+import json
+import threading
+import time
+import zipfile
+from collections.abc import Generator, Mapping
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import ClassVar
+
+import pytest
+from PIL import Image
+
+from conftest import PASSPHRASE, FakeClock
+from triptych.config import Config
+from triptych.drive.cache import evict_cached_files
+from triptych.drive.fake import ROOT_ID, FakeDrive
+from triptych.drive.model import DriveFile
+from triptych.drive.oauth import UrllibTransport
+from triptych.drive.outbox import PENDING_PREFIX, UPLOAD_MARKER_KEY
+from triptych.jobs import Priority
+from triptych.library import actions, archives
+from triptych.session import AppState, Services
+
+
+def _png(color: tuple[int, int, int]) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (24, 16), color=color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _zip(entries: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+class SlowDrive(FakeDrive):
+    def __init__(self) -> None:
+        super().__init__()
+        self.active = 0
+        self.peak = 0
+        self.uploads = 0
+        self._count = threading.Lock()
+
+    def upload(self, name: str, data: bytes, parent: str, app_properties: Mapping[str, str] | None = None) -> DriveFile:
+        with self._count:
+            self.active += 1
+            self.uploads += 1
+            self.peak = max(self.peak, self.active)
+        try:
+            time.sleep(0.05)
+            return super().upload(name, data, parent, app_properties)
+        finally:
+            with self._count:
+                self.active -= 1
+
+
+@pytest.fixture
+def drive() -> SlowDrive:
+    return SlowDrive()
+
+
+@pytest.fixture
+def state(config: Config, clock: FakeClock, drive: SlowDrive, library: Path) -> Generator[AppState]:
+    app_state = AppState(config, clock=clock, start_background=False, drive=drive)
+    app_state.setup(PASSPHRASE)
+    app_state.add_source(str(library), PASSPHRASE)
+    yield app_state
+    app_state.lock()
+
+
+def _sync(srv: Services) -> None:
+    assert srv.drive_sync is not None
+    srv.drive_sync.run_once()
+
+
+def _flush(srv: Services) -> None:
+    assert srv.drive_outbox is not None
+    srv.drive_outbox.flush()
+    _sync(srv)
+
+
+def _add_zip(srv: Services, drive: FakeDrive, entries: dict[str, bytes]) -> int:
+    drive.add_file("pack.zip", _zip(entries), ROOT_ID)
+    _sync(srv)
+    row = srv.catalog.conn().execute("SELECT id FROM media WHERE source = 'drive' AND name = 'pack.zip'").fetchone()
+    return int(row["id"])
+
+
+def _remote(drive: FakeDrive) -> dict[str, str]:
+    files = {f.id: f for f in drive.list_all()}
+
+    def path(f: DriveFile) -> str:
+        parent = files.get(f.parent or "")
+        return f.name if parent is None or parent.id == ROOT_ID else f"{path(parent)}/{f.name}"
+
+    return {path(f): f.id for f in files.values() if not f.trashed and f.id != ROOT_ID and not f.is_folder}
+
+
+ENTRIES = {
+    "pack/a.png": _png((255, 0, 0)),
+    "pack/sub/b.png": _png((0, 255, 0)),
+    "pack/sub/c.png": _png((0, 0, 255)),
+}
+
+
+def test_drive_extraction_is_usable_before_anything_is_uploaded(state: AppState, drive: SlowDrive) -> None:
+    srv = state.services()
+    zip_id = _add_zip(srv, drive, ENTRIES)
+
+    result = archives.extract_archive(srv, zip_id)
+
+    assert result["extracted_files"] == 3
+    assert drive.uploads == 0
+    conn = srv.catalog.conn()
+    rows = conn.execute(
+        "SELECT id, rel_path, drive_file_id, blob_id, status FROM media "
+        "WHERE source = 'drive' AND type = 'image' ORDER BY rel_path"
+    ).fetchall()
+    assert [r["rel_path"] for r in rows] == ["pack/a.png", "pack/sub/b.png", "pack/sub/c.png"]
+    assert all(r["drive_file_id"].startswith(PENDING_PREFIX) and r["blob_id"] and r["status"] == "ok" for r in rows)
+    assert srv.blobs is not None
+    assert srv.blobs.get(rows[0]["blob_id"]) == ENTRIES["pack/a.png"]
+    thumb = srv.assets.ensure(int(rows[0]["id"]), "thumb", Priority.INTERACTIVE)
+    srv.work.drain()
+    assert thumb.result() is True
+    assert drive.uploads == 0
+
+
+def test_queued_uploads_run_in_parallel_and_land_in_the_right_folders(state: AppState, drive: SlowDrive) -> None:
+    srv = state.services()
+    entries = {f"pack/photo_{i}.png": _png((i, i, i)) for i in range(12)}
+    entries["pack/sub/deep.png"] = _png((9, 9, 9))
+    zip_id = _add_zip(srv, drive, entries)
+    archives.extract_archive(srv, zip_id)
+
+    _flush(srv)
+
+    assert drive.uploads == 13
+    assert drive.peak > 1
+    remote = _remote(drive)
+    assert {p for p in remote if p.startswith("pack/")} == {f"pack/photo_{i}.png" for i in range(12)} | {
+        "pack/sub/deep.png"
+    }
+    conn = srv.catalog.conn()
+    assert conn.execute("SELECT count(*) FROM sync_queue").fetchone()[0] == 0
+    staged = conn.execute(
+        "SELECT drive_file_id, blob_id FROM media WHERE source = 'drive' AND rel_path = 'pack/sub/deep.png'"
+    ).fetchone()
+    assert staged["drive_file_id"] == remote["pack/sub/deep.png"]
+    assert staged["blob_id"] is not None
+
+
+def _queue_resumed_upload(srv: Services, staged_id: str) -> None:
+    assert srv.blobs is not None
+    blob = srv.blobs.put(b"data")
+    payload = {"created": staged_id, "parent": ROOT_ID, "name": "x.png", "blob": blob, "sent": True}
+    srv.catalog.conn().execute(
+        "INSERT INTO sync_queue (op, payload, created_at) VALUES ('upload', ?, 0)", (json.dumps(payload),)
+    )
+
+
+def test_an_upload_interrupted_after_drive_accepted_it_is_not_duplicated(state: AppState, drive: SlowDrive) -> None:
+    srv = state.services()
+    _queue_resumed_upload(srv, "pending:interrupted")
+    already = drive.upload("x.png", b"data", ROOT_ID, {UPLOAD_MARKER_KEY: "pending:interrupted"})
+    assert srv.drive_outbox is not None
+
+    srv.drive_outbox.flush()
+
+    assert drive.uploads == 1
+    assert [f.id for f in drive.list_all() if f.name == "x.png"] == [already.id]
+    conn = srv.catalog.conn()
+    assert conn.execute("SELECT count(*) FROM sync_queue").fetchone()[0] == 0
+    alias = conn.execute("SELECT drive_id FROM drive_alias WHERE pending_id = 'pending:interrupted'").fetchone()
+    assert alias["drive_id"] == already.id
+
+
+def test_an_upload_interrupted_before_drive_accepted_it_is_sent_once(state: AppState, drive: SlowDrive) -> None:
+    srv = state.services()
+    _queue_resumed_upload(srv, "pending:lost")
+    assert srv.drive_outbox is not None
+
+    srv.drive_outbox.flush()
+
+    assert drive.uploads == 1
+    assert [f.app_properties.get(UPLOAD_MARKER_KEY) for f in drive.list_all() if f.name == "x.png"] == ["pending:lost"]
+
+
+def test_staged_files_are_never_evicted_before_they_upload(state: AppState, drive: SlowDrive) -> None:
+    srv = state.services()
+    zip_id = _add_zip(srv, drive, ENTRIES)
+    archives.extract_archive(srv, zip_id)
+    conn = srv.catalog.conn()
+
+    assert evict_cached_files(srv, 0) == 0
+    staged = conn.execute("SELECT blob_id FROM media WHERE blob_id IS NOT NULL").fetchall()
+    assert len(staged) == 3
+    assert srv.blobs is not None
+    assert all(srv.blobs.path_for(r["blob_id"]).is_file() for r in staged)
+
+    _flush(srv)
+
+    assert evict_cached_files(srv, 0) == 3
+
+
+def test_queued_uploads_resume_after_the_app_is_locked_and_reopened(state: AppState, drive: SlowDrive) -> None:
+    srv = state.services()
+    zip_id = _add_zip(srv, drive, ENTRIES)
+    archives.extract_archive(srv, zip_id)
+    state.lock()
+    assert drive.uploads == 0
+
+    state.unlock(PASSPHRASE)
+    _flush(state.services())
+
+    assert {p for p in _remote(drive) if p.startswith("pack/")} == set(ENTRIES)
+
+
+def test_undoing_a_drive_extraction_trashes_the_new_folder(state: AppState, drive: SlowDrive) -> None:
+    srv = state.services()
+    zip_id = _add_zip(srv, drive, ENTRIES)
+    result = archives.extract_archive(srv, zip_id)
+    _flush(srv)
+
+    actions.undo_batch(srv, result["batch_id"])
+    _flush(srv)
+
+    pack = [f for f in drive.list_all() if f.name == "pack" and f.is_folder]
+    assert [f.trashed for f in pack] == [True]
+    visible = srv.catalog.conn().execute(
+        "SELECT count(*) FROM media WHERE source = 'drive' AND type = 'image' AND status != 'missing'"
+    )
+    assert visible.fetchone()[0] == 0
+
+
+def test_extracting_twice_makes_a_second_folder(state: AppState, drive: SlowDrive) -> None:
+    srv = state.services()
+    zip_id = _add_zip(srv, drive, {"pack/a.png": ENTRIES["pack/a.png"]})
+    archives.extract_archive(srv, zip_id)
+    second = archives.extract_archive(srv, zip_id)
+    _flush(srv)
+
+    assert second["extracted_files"] == 1
+    names = sorted(f.name for f in drive.list_all() if f.is_folder and f.parent == ROOT_ID)
+    assert names == ["pack", "pack copy"]
+
+
+class _Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    peers: ClassVar[set[int]] = set()
+
+    def do_GET(self) -> None:
+        type(self).peers.add(self.client_address[1])
+        body = b"{}"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def test_transport_reuses_one_connection_for_repeated_requests() -> None:
+    _Handler.peers = set()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        transport = UrllibTransport()
+        url = f"http://127.0.0.1:{server.server_address[1]}/x"
+        for _ in range(5):
+            assert transport.request("GET", url).status == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert len(_Handler.peers) == 1

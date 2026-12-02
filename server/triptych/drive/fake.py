@@ -4,6 +4,7 @@ import hashlib
 import io
 import itertools
 import threading
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import BinaryIO
@@ -130,8 +131,27 @@ class FakeDrive:
             self._live(parent)
             return self._record(DriveFile(f"folder-{next(self._ids)}", name, FOLDER_MIME, (parent,)))
 
-    def upload(self, name: str, data: bytes, parent: str) -> DriveFile:
-        return self.add_file(name, data, parent)
+    def upload(self, name: str, data: bytes, parent: str, app_properties: Mapping[str, str] | None = None) -> DriveFile:
+        with self._lock:
+            self._call("upload")
+            self._live(parent)
+        file = self.add_file(name, data, parent)
+        if not app_properties:
+            return file
+        with self._lock:
+            return self._record(replace(file, app_properties=dict(app_properties)))
+
+    def find_by_property(self, parent: str, key: str, value: str) -> DriveFile | None:
+        with self._lock:
+            self._call("find_by_property")
+            return next(
+                (
+                    f
+                    for f in self._files.values()
+                    if not f.trashed and f.parent == parent and f.app_properties.get(key) == value
+                ),
+                None,
+            )
 
     def upload_stream(self, name: str, stream: BinaryIO, size: int, parent: str) -> DriveFile:
         with self._lock:

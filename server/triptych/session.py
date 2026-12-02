@@ -123,6 +123,8 @@ class Services:
             self.batch_jobs.cancel_all()
         if self.drive_poller is not None:
             self.drive_poller.stop()
+        if self.drive_outbox is not None:
+            self.drive_outbox.close()
         if self.watcher is not None:
             self.watcher.stop()
         self.indexer.stop()
@@ -382,7 +384,11 @@ class AppState:
             blobs=services.blobs,
             thumbs=services.thumbs,
         )
-        services.drive_outbox = Outbox(services.catalog, client, self.bump, services.drive_sync.refresh_one)
+        if services.drive_outbox is not None:
+            services.drive_outbox.close()
+        services.drive_outbox = Outbox(
+            services.catalog, client, self.bump, services.drive_sync.refresh_one, blobs=services.blobs
+        )
         if self._start_background:
             services.drive_poller = DrivePoller(
                 services.drive_sync, services.drive_outbox, lambda: float(services.settings["drive_poll_seconds"])
@@ -454,6 +460,8 @@ class AppState:
             services.drive = None
             services.drive_reader = None
             services.drive_sync = None
+            if services.drive_outbox is not None:
+                services.drive_outbox.close()
             services.drive_outbox = None
             services.assets.set_drive(None, None)
             self.bump()

@@ -461,9 +461,12 @@ class GoogleDriveClient:
         )
         return _parse_file(resp.json())
 
-    def upload(self, name: str, data: bytes, parent: str) -> DriveFile:
+    def upload(self, name: str, data: bytes, parent: str, app_properties: Mapping[str, str] | None = None) -> DriveFile:
         mime = MIME.get(ext_of(name), "application/octet-stream")
-        body, content_type = _multipart_related({"name": name, "parents": [parent]}, data, mime)
+        metadata: dict[str, Any] = {"name": name, "parents": [parent]}
+        if app_properties:
+            metadata["appProperties"] = dict(app_properties)
+        body, content_type = _multipart_related(metadata, data, mime)
         params = urllib.parse.urlencode({"uploadType": "multipart", "fields": FILE_FIELDS})
         url = f"{DRIVE_UPLOAD_API}/files?{params}"
         resp = self._request(
@@ -475,6 +478,20 @@ class GoogleDriveClient:
             timeout=300.0,
         )
         raw = resp.json()
+        self._cache_thumb_link(raw)
+        return _parse_file(raw)
+
+    def find_by_property(self, parent: str, key: str, value: str) -> DriveFile | None:
+        query = (
+            f"'{_escape_query(parent)}' in parents and trashed = false and "
+            f"appProperties has {{ key='{_escape_query(key)}' and value='{_escape_query(value)}' }}"
+        )
+        params = urllib.parse.urlencode({"q": query, "pageSize": "1", "fields": f"files({FILE_FIELDS})"})
+        resp = self._request("GET", f"{DRIVE_API}/files?{params}", cost=COST_LIST)
+        files = _as_list(resp.json().get("files"))
+        if not files:
+            return None
+        raw = _as_map(files[0])
         self._cache_thumb_link(raw)
         return _parse_file(raw)
 

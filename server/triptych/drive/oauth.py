@@ -5,6 +5,8 @@ import hashlib
 import http.client
 import json
 import secrets
+import select
+import threading
 import time
 import urllib.parse
 from collections.abc import Mapping
@@ -50,7 +52,52 @@ class HttpTransport(Protocol):
     ) -> HttpResponse: ...
 
 
+type _ConnKey = tuple[str, str, int]
+
+
+def _dropped(conn: http.client.HTTPConnection) -> bool:
+    sock = conn.sock
+    if sock is None:
+        return True
+    try:
+        readable, _, _ = select.select([sock], [], [], 0)
+    except (OSError, ValueError):
+        return True
+    return bool(readable)
+
+
 class UrllibTransport:
+    """Keeps one open connection per host and thread, so repeated Drive calls skip the TCP and TLS handshake."""
+
+    def __init__(self) -> None:
+        self._local = threading.local()
+
+    def _pool(self) -> dict[_ConnKey, http.client.HTTPConnection]:
+        pool: dict[_ConnKey, http.client.HTTPConnection] | None = getattr(self._local, "pool", None)
+        if pool is None:
+            pool = {}
+            self._local.pool = pool
+        return pool
+
+    def _connection(self, key: _ConnKey, timeout: float) -> http.client.HTTPConnection:
+        pool = self._pool()
+        conn = pool.get(key)
+        if conn is not None and _dropped(conn):
+            conn.close()
+            conn = None
+        if conn is None:
+            scheme, host, port = key
+            conn = (
+                http.client.HTTPSConnection(host, port, timeout=timeout)
+                if scheme == "https"
+                else http.client.HTTPConnection(host, port, timeout=timeout)
+            )
+            pool[key] = conn
+        conn.timeout = timeout
+        if conn.sock is not None:
+            conn.sock.settimeout(timeout)
+        return conn
+
     def request(
         self,
         method: str,
@@ -66,20 +113,21 @@ class UrllibTransport:
         path = parsed.path or "/"
         if parsed.query:
             path = f"{path}?{parsed.query}"
-        conn: http.client.HTTPConnection = (
-            http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=timeout)
-            if parsed.scheme == "https"
-            else http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=timeout)
-        )
+        key = (parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+        conn = self._connection(key, timeout)
         try:
             conn.request(method, path, body=body, headers=dict(headers or {}))
             resp = conn.getresponse()
             raw_headers = {k.lower(): v for k, v in resp.getheaders()}
-            return HttpResponse(int(resp.status), raw_headers, resp.read())
+            data = resp.read()
         except (http.client.HTTPException, TimeoutError, OSError) as exc:
-            raise DriveOfflineError(f"network error: {type(exc).__name__}") from exc
-        finally:
             conn.close()
+            self._pool().pop(key, None)
+            raise DriveOfflineError(f"network error: {type(exc).__name__}") from exc
+        if resp.will_close:
+            conn.close()
+            self._pool().pop(key, None)
+        return HttpResponse(int(resp.status), raw_headers, data)
 
 
 @dataclass(frozen=True)

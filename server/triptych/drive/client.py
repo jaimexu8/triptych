@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import BinaryIO, Protocol
 
 from triptych.drive.model import ChangesPage, DriveFile, FilesPage
@@ -53,7 +54,11 @@ class DriveClient(Protocol):
 
     def create_folder(self, name: str, parent: str) -> DriveFile: ...
 
-    def upload(self, name: str, data: bytes, parent: str) -> DriveFile: ...
+    def upload(
+        self, name: str, data: bytes, parent: str, app_properties: Mapping[str, str] | None = None
+    ) -> DriveFile: ...
+
+    def find_by_property(self, parent: str, key: str, value: str) -> DriveFile | None: ...
 
     def upload_stream(self, name: str, stream: BinaryIO, size: int, parent: str) -> DriveFile: ...
 

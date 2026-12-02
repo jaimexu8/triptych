@@ -38,13 +38,38 @@ function naturalCompare(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 }
 
+const JUNK_ROOTS = new Set(["__MACOSX"]);
+
+function visibleParts(entries: ZipEntry[]): { entry: ZipEntry; parts: string[] }[] {
+  return entries
+    .map((entry) => ({ entry, parts: normalizePath(entry.path) }))
+    .filter(({ parts }) => parts.length > 0 && !JUNK_ROOTS.has(parts[0] ?? "") && parts.at(-1) !== ".DS_Store");
+}
+
+function wrapperFolder(items: { entry: ZipEntry; parts: string[] }[]): string | null {
+  let wrapper: string | null = null;
+  for (const { entry, parts } of items) {
+    const isTopFile = parts.length === 1 && !entry.is_dir;
+    if (isTopFile) return null;
+    const top = parts[0] ?? "";
+    if (wrapper !== null && wrapper !== top) return null;
+    wrapper = top;
+  }
+  return wrapper;
+}
+
 export function listZipSubpath(entries: ZipEntry[], subpath: string): ZipFolderListing {
   const prefix = normalizePath(subpath);
-  const folderStats = new Map<string, { name: string; subpath: string; fileCount: number; totalBytes: number }>();
+  const folderStats = new Map<string, ZipVirtualFolder>();
   const files: ZipEntry[] = [];
 
-  for (const entry of entries) {
-    const parts = normalizePath(entry.path);
+  let items = visibleParts(entries);
+  const wrapper = wrapperFolder(items);
+  if (wrapper !== null) {
+    items = items.map(({ entry, parts }) => ({ entry, parts: parts.slice(1) }));
+  }
+
+  for (const { entry, parts } of items) {
     if (parts.length <= prefix.length) continue;
     let matches = true;
     for (let i = 0; i < prefix.length; i += 1) {

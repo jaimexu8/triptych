@@ -15,17 +15,28 @@ test.describe.serial("Zip archives", () => {
     await expect(zipTile).toBeVisible();
     await zipTile.dblclick();
 
-    // Virtual folder shows nested "inside" directory inside 2019.zip
+    // The single top-level "inside" folder is unwrapped, so its files show at the archive root
     const archiveGrid = page.getByRole("grid", { name: "2019.zip" });
     await expect(archiveGrid).toBeVisible();
-    const insideFolder = archiveGrid.getByRole("gridcell", { name: /inside/ });
-    await expect(insideFolder).toBeVisible();
-    await insideFolder.click();
-
-    // Inside subfolder, photo_001.jpg is visible and opens in the read-only viewer
+    await expect(archiveGrid.getByRole("gridcell", { name: "inside" })).toHaveCount(0);
     const photoTile = archiveGrid.getByRole("gridcell", { name: "photo_001.jpg" });
+    const readmeTile = archiveGrid.getByRole("gridcell", { name: "readme.txt" });
     await expect(photoTile).toBeVisible();
+    await expect(readmeTile).toBeVisible();
+
+    const photoBox = await photoTile.boundingBox();
+    const readmeBox = await readmeTile.boundingBox();
+    expect(photoBox).not.toBeNull();
+    expect(readmeBox).not.toBeNull();
+    if (photoBox && readmeBox) {
+      const overlapX = photoBox.x < readmeBox.x + readmeBox.width && readmeBox.x < photoBox.x + photoBox.width;
+      const overlapY = photoBox.y < readmeBox.y + readmeBox.height && readmeBox.y < photoBox.y + photoBox.height;
+      expect(overlapX && overlapY).toBe(false);
+    }
+
     await photoTile.click();
+    await expect(photoTile).toHaveAttribute("aria-selected", "true");
+    await photoTile.dblclick();
 
     const extractOneBtn = page.getByRole("toolbar", { name: "Archive item actions" }).getByRole("button", {
       name: "Extract this item",

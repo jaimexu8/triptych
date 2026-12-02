@@ -55,4 +55,29 @@ describe("listZipSubpath", () => {
       { label: "2024", subpath: "Trips/2024" },
     ]);
   });
+
+  it("unwraps a single top-level folder so its contents show at the archive root", () => {
+    const wrapped: ZipEntry[] = [
+      makeEntry("Album/"),
+      makeEntry("Album/b.jpg"),
+      makeEntry("Album/a.jpg"),
+      makeEntry("Album/Sub/c.jpg"),
+      makeEntry("__MACOSX/Album/._a.jpg"),
+      makeEntry("Album/.DS_Store", { type: "other" }),
+    ];
+    const root = listZipSubpath(wrapped, "");
+    expect(root.folders.map((f) => f.subpath)).toEqual(["Sub"]);
+    expect(root.files.map((f) => f.path)).toEqual(["Album/a.jpg", "Album/b.jpg"]);
+
+    const sub = listZipSubpath(wrapped, "Sub");
+    expect(sub.files.map((f) => f.path)).toEqual(["Album/Sub/c.jpg"]);
+    expect(sub.breadcrumbs).toEqual([{ label: "Sub", subpath: "Sub" }]);
+  });
+
+  it("does not unwrap when the root has a file next to the folder", () => {
+    const mixed: ZipEntry[] = [makeEntry("Album/a.jpg"), makeEntry("cover.jpg")];
+    const root = listZipSubpath(mixed, "");
+    expect(root.folders.map((f) => f.name)).toEqual(["Album"]);
+    expect(root.files.map((f) => f.name)).toEqual(["cover.jpg"]);
+  });
 });

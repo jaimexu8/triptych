@@ -531,6 +531,21 @@ a {
   color: var(--text);
 }
 
+.zip-grid {
+  display: grid;
+  align-content: start;
+  padding: 0 6px;
+}
+
+.zip-grid .tile {
+  position: relative;
+  min-width: 0;
+}
+
+.zip-grid .tile-frame {
+  aspect-ratio: 1;
+}
+
 .placeholder {
   width: 62%;
   aspect-ratio: 4 / 3;

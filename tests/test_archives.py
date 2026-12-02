@@ -87,6 +87,9 @@ def test_zip_api_endpoints(api: tuple[TestClient, AppState, int]) -> None:
     # Browse endpoint
     browse = client.get(f"/api/zip/{zip_id}/browse").json()
     assert browse["name"] == "bundle.zip"
+    assert isinstance(browse["folder_id"], int)
+    assert isinstance(browse["breadcrumb"], list)
+    assert len(browse["breadcrumb"]) >= 1
     assert len(browse["entries"]) >= 3
 
     # Thumbnail endpoint
@@ -99,6 +102,21 @@ def test_zip_api_endpoints(api: tuple[TestClient, AppState, int]) -> None:
     raw = client.get(f"/api/zip/{zip_id}/entry/raw", params={"entry": "readme.txt"}, headers={"Range": "bytes=0-4"})
     assert raw.status_code == 206
     assert raw.content == b"Hello"
+
+
+def test_extract_single_zip_entry(api: tuple[TestClient, AppState, int], library: Path) -> None:
+    client, _, zip_id = api
+
+    res = client.post(f"/api/zip/{zip_id}/extract-entry", json={"entry": "sub/photo2.png"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["name"] == "photo2.png"
+    extracted = library / "photo2.png"
+    assert extracted.is_file()
+    assert extracted.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+    bad = client.post(f"/api/zip/{zip_id}/extract-entry", json={"entry": "../escaped.txt"})
+    assert bad.status_code == 400
 
 
 def test_extract_zip_archive(api: tuple[TestClient, AppState, int], library: Path) -> None:

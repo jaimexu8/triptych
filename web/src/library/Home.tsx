@@ -38,6 +38,7 @@ import {
 import { TagPicker } from "./TagPicker";
 import { ToastContainer, type ToastInfo } from "./Toast";
 import { type UndoResult, undoMessage } from "./undo";
+import { ZipView } from "./ZipView";
 import type {
   ActionBatch,
   BatchJob,
@@ -437,6 +438,10 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         navigate({ view: "folder", folderId: item.id, flat: false });
         return;
       }
+      if (item.type === "zip") {
+        navigate({ view: "zip", folderId: item.folder_id, flat: false, zipMediaId: item.id, zipSubpath: "" });
+        return;
+      }
       setFocusIndex(index);
       setSelection(selectOnly(item.key, index));
       setFocusOpen(true);
@@ -541,6 +546,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         if (item?.kind === "folder" && !item.unavailable) {
           navigate({ view: "folder", folderId: item.id, flat: false }, null, true);
           setFocusIndex(0);
+        } else if (item?.kind === "media" && item.type === "zip") {
+          navigate({ view: "zip", folderId: item.folder_id, flat: false, zipMediaId: item.id, zipSubpath: "" });
         }
         return;
       }
@@ -1286,6 +1293,29 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         }}
       />
     );
+  } else if (nav.view === "zip" && nav.zipMediaId) {
+    main = (
+      <ZipView
+        key={nav.zipMediaId}
+        mediaId={nav.zipMediaId}
+        subpath={nav.zipSubpath ?? ""}
+        thumbSize={settings.thumb_size}
+        onSubpathChange={(nextSubpath) => {
+          navigate({ ...nav, zipSubpath: nextSubpath });
+        }}
+        onExitToFolder={(targetFolderId) => {
+          if (targetFolderId !== null) {
+            navigate({ view: "folder", folderId: targetFolderId, flat: false });
+          } else {
+            navigate(HOME);
+          }
+        }}
+        onExtracted={(msg) => {
+          addToast(msg);
+          list.refresh();
+        }}
+      />
+    );
   } else if (showFocus) {
     main = (
       <FocusView
@@ -1299,6 +1329,9 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         onToggleTag={(mediaId, tagId) => toggleTag(tagId, mediaId)}
         onToggleImportant={(mediaId, important) => toggleImportant({ media_ids: [mediaId], folder_ids: [] }, important)}
         onTagCreated={loadTagsAndViews}
+        onOpenZip={(zipId) => {
+          navigate({ view: "zip", folderId: nav.folderId, flat: false, zipMediaId: zipId, zipSubpath: "" });
+        }}
         onVideo={onVideo}
       />
     );

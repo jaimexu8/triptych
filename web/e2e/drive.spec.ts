@@ -3,11 +3,12 @@ import { expect, test } from "./fixtures";
 test("My Drive browses without downloading and shows Drive thumbnails", async ({ page, enter }) => {
   await enter();
   const sidebar = page.getByRole("navigation", { name: "Library" });
+  await expect(sidebar.getByRole("button", { name: "All files" })).toHaveAttribute("aria-current", "page");
+  await expect(sidebar.getByRole("button", { name: "My Drive" })).toBeVisible();
   const navButtons = await sidebar.getByRole("button").allInnerTexts();
   expect(navButtons[0]).toBe("All files");
   expect(navButtons.indexOf("My Drive")).toBeGreaterThan(navButtons.indexOf("All files"));
   expect(navButtons.indexOf("Local folders")).toBeGreaterThan(navButtons.indexOf("My Drive"));
-  await expect(sidebar.getByRole("button", { name: "All files" })).toHaveAttribute("aria-current", "page");
 
   await sidebar.getByRole("button", { name: "My Drive" }).click();
   await expect(page.getByLabel("Path").getByRole("button", { name: "Google Drive" })).toBeVisible();

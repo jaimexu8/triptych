@@ -14,7 +14,17 @@ import {
   type TagGroup,
 } from "./types";
 
-export type Place = "sources" | "folder" | "all" | "recent" | "important" | "settings" | "duplicates" | "projects" | "project_editor";
+export type Place =
+  | "sources"
+  | "folder"
+  | "zip"
+  | "all"
+  | "recent"
+  | "important"
+  | "settings"
+  | "duplicates"
+  | "projects"
+  | "project_editor";
 
 export function isLibraryView(view: Place): view is "sources" | "folder" | "all" | "recent" | "important" {
   return view === "sources" || view === "folder" || view === "all" || view === "recent" || view === "important";
@@ -25,6 +35,8 @@ export interface Nav {
   folderId: number | null;
   flat: boolean;
   projectId?: number | null;
+  zipMediaId?: number | null;
+  zipSubpath?: string;
 }
 
 interface DropTarget {
@@ -323,6 +335,7 @@ const TITLES: Record<Place, string> = {
   duplicates: "Duplicates",
   projects: "Projects",
   project_editor: "Project Editor",
+  zip: "Archive",
 };
 
 export function TopBar(props: TopBarProps) {

@@ -20,6 +20,7 @@ from triptych.library.folder_store import FolderStore
 from triptych.media.formats import ext_of
 
 log = logging.getLogger(__name__)
+_UNCHANGED = "coalesce(media.content_hash, excluded.content_hash) IS excluded.content_hash"
 
 
 def _now_ms() -> int:
@@ -316,7 +317,7 @@ class DriveSync:
             self._remove(conn, file.id)
             return
         conn.execute(
-            """
+            f"""
             INSERT INTO media (source, drive_file_id, drive_parent_id, sync_state, rel_path, name, name_key,
                                content_hash, type, ext, width, height, duration_ms, size_bytes, mtime,
                                taken_at, camera, status, has_drive_thumb, important, seen_scan)
@@ -324,7 +325,9 @@ class DriveSync:
             ON CONFLICT (drive_file_id) DO UPDATE SET
                 drive_parent_id = excluded.drive_parent_id, name = excluded.name, name_key = excluded.name_key,
                 content_hash = excluded.content_hash, type = excluded.type, ext = excluded.ext,
-                width = excluded.width, height = excluded.height, duration_ms = excluded.duration_ms,
+                width = coalesce(excluded.width, iif({_UNCHANGED}, media.width, NULL)),
+                height = coalesce(excluded.height, iif({_UNCHANGED}, media.height, NULL)),
+                duration_ms = coalesce(excluded.duration_ms, iif({_UNCHANGED}, media.duration_ms, NULL)),
                 size_bytes = excluded.size_bytes, mtime = excluded.mtime, taken_at = excluded.taken_at,
                 camera = excluded.camera, status = 'ok', has_drive_thumb = excluded.has_drive_thumb,
                 important = excluded.important, seen_scan = excluded.seen_scan

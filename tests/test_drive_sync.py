@@ -5,11 +5,13 @@ from pathlib import Path
 import pytest
 
 from conftest import PASSPHRASE
-from triptych.catalog.db import Catalog
+from triptych.catalog.db import Catalog, connect
+from triptych.catalog.migrations import load_migrations, migrate
 from triptych.drive.client import DriveOfflineError
 from triptych.drive.fake import ROOT_ID, FakeDrive
 from triptych.drive.sync import DriveSync
 from triptych.session import AppState
+from triptych.vault import SecretKey
 
 
 @pytest.fixture
@@ -122,3 +124,15 @@ def test_a_restarted_fake_drive_reindexes_from_scratch(catalog: Catalog, library
     fresh.seed(library)
     assert DriveSync(catalog, fresh, lambda: None).run_once().full
     assert "Extra" not in folders(catalog)
+
+
+def test_migration_0018_reindexes_drive_to_pick_up_photo_rotation(tmp_path: Path) -> None:
+    key = SecretKey.generate()
+    db = connect(tmp_path / "catalog.db", key)
+    for m in load_migrations()[:17]:
+        db.executescript(f"BEGIN IMMEDIATE;\n{m.sql}\nPRAGMA user_version = {m.version};\nCOMMIT;")
+    db.execute("UPDATE drive_state SET changes_token = 'tok-41' WHERE id = 1")
+
+    assert 18 in migrate(db, key, tmp_path / "backups")
+
+    assert db.execute("SELECT changes_token FROM drive_state WHERE id = 1").fetchone()[0] is None

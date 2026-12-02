@@ -6,6 +6,7 @@ import threading
 import time
 import zipfile
 from collections.abc import Generator, Mapping
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
@@ -279,3 +280,37 @@ def test_transport_reuses_one_connection_for_repeated_requests() -> None:
         server.shutdown()
         server.server_close()
     assert len(_Handler.peers) == 1
+
+
+class UnprocessedDrive(SlowDrive):
+    def add_file(
+        self, name: str, content: bytes, parent: str = ROOT_ID, *, modified_ms: int = 1_700_000_000_000
+    ) -> DriveFile:
+        file = super().add_file(name, content, parent, modified_ms=modified_ms)
+        if not name.endswith(".png"):
+            return file
+        with self._lock:
+            return self._record(replace(file, width=None, height=None, has_thumbnail=False))
+
+
+def test_extracted_images_know_their_size_before_and_after_drive_reports_it(
+    config: Config, clock: FakeClock, library: Path
+) -> None:
+    drive = UnprocessedDrive()
+    app_state = AppState(config, clock=clock, start_background=False, drive=drive)
+    app_state.setup(PASSPHRASE)
+    app_state.add_source(str(library), PASSPHRASE)
+    try:
+        srv = app_state.services()
+        zip_id = _add_zip(srv, drive, ENTRIES)
+        archives.extract_archive(srv, zip_id)
+        conn = srv.catalog.conn()
+        query = "SELECT width, height FROM media WHERE source = 'drive' AND rel_path = 'pack/a.png'"
+        assert tuple(conn.execute(query).fetchone()) == (24, 16)
+
+        _flush(srv)
+
+        assert drive.uploads == 3
+        assert tuple(conn.execute(query).fetchone()) == (24, 16)
+    finally:
+        app_state.lock()

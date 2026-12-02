@@ -365,6 +365,32 @@ def test_google_drive_client_full_protocol() -> None:
     assert refreshed[0][0] == "tok-new"
 
 
+def test_rotated_photos_report_the_size_they_are_shown_at() -> None:
+    def handler(method: str, url: str, headers: Mapping[str, str], body: bytes | None) -> HttpResponse:
+        del method, headers, body
+        parsed = urllib.parse.urlparse(url)
+        assert "rotation" in urllib.parse.parse_qs(parsed.query)["fields"][0]
+        fid = parsed.path.rsplit("/", 1)[-1]
+        meta = {"width": 4032, "height": 3024, "rotation": 1 if fid == "portrait" else 2}
+        return _json_resp(_sample_file(fid, imageMediaMetadata=meta))
+
+    client = GoogleDriveClient(
+        oauth_config=OAuthClientConfig("cid", "sec"),
+        access_token="tok",
+        refresh_token="ref-1",
+        expires_at=9_999_999_999,
+        account_email="user@example.com",
+        root_folder_id="root-id",
+        transport=StubTransport(handler),
+    )
+
+    portrait = client.get("portrait")
+    upside_down = client.get("upside-down")
+
+    assert (portrait.width, portrait.height) == (3024, 4032)
+    assert (upside_down.width, upside_down.height) == (4032, 3024)
+
+
 def test_google_drive_client_retries_once_on_401() -> None:
     attempts = [0]
 

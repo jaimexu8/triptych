@@ -30,7 +30,7 @@ DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3"
 
 FILE_FIELDS = (
     "id,name,mimeType,parents,size,md5Checksum,modifiedTime,trashed,hasThumbnail,thumbnailLink,"
-    "appProperties,imageMediaMetadata(width,height,time,cameraMake,cameraModel),"
+    "appProperties,imageMediaMetadata(width,height,rotation,time,cameraMake,cameraModel),"
     "videoMediaMetadata(width,height,durationMillis)"
 )
 
@@ -124,6 +124,8 @@ def _parse_file(raw: Mapping[str, Any]) -> DriveFile:
     vid_map = _as_map(raw.get("videoMediaMetadata"))
     width = _int_or_none(img_map.get("width")) or _int_or_none(vid_map.get("width"))
     height = _int_or_none(img_map.get("height")) or _int_or_none(vid_map.get("height"))
+    if (_int_or_none(img_map.get("rotation")) or 0) % 2:
+        width, height = height, width
     duration_ms = _int_or_none(vid_map.get("durationMillis"))
     taken_ms = _parse_exif_ms(img_map.get("time"))
     make = str(img_map.get("cameraMake") or "").strip()

@@ -6,6 +6,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import BinaryIO
 
 from PIL import Image
 
@@ -63,9 +64,14 @@ def _camera(make: object, model: object) -> str | None:
 
 
 def probe_image(opened: OpenedFile) -> Probe:
+    with opened.reader() as src:
+        return probe_image_stream(src)
+
+
+def probe_image_stream(src: BinaryIO) -> Probe:
     imaging.register_openers()
     try:
-        with opened.reader() as src, Image.open(src) as img:
+        with Image.open(src) as img:
             width, height = img.size
             exif = img.getexif()
             orientation = exif.get(_ORIENTATION, 1)

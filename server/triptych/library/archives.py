@@ -20,6 +20,7 @@ from triptych.library.actions import generate_batch_id
 from triptych.library.indexer import PathEvent
 from triptych.media import imaging
 from triptych.media.formats import classify, ext_of
+from triptych.media.probe import ProbeError, probe_image_stream
 
 if TYPE_CHECKING:
     from triptych.session import Services
@@ -425,7 +426,7 @@ def _extract_to_drive(
             blob_id = blobs.put(data)
             with services.edits:
                 folder_id = ensure_dir(entry.parts[:-1])
-                created.append(_stage_drive_file(conn, folder_id, entry, blob_id, len(data)))
+                created.append(_stage_drive_file(conn, folder_id, entry, blob_id, data))
             created_bytes += len(data)
             advance(1)
     finally:
@@ -437,17 +438,29 @@ def _extract_to_drive(
     return len(created), created_bytes
 
 
-def _stage_drive_file(conn: Connection, folder_id: int, entry: _PlannedEntry, blob_id: str, size: int) -> int:
+def _image_size(media_type: str, data: bytes) -> tuple[int | None, int | None]:
+    if media_type != "image":
+        return None, None
+    try:
+        probed = probe_image_stream(io.BytesIO(data))
+    except ProbeError:
+        return None, None
+    return probed.width, probed.height
+
+
+def _stage_drive_file(conn: Connection, folder_id: int, entry: _PlannedEntry, blob_id: str, data: bytes) -> int:
     folder = conn.execute("SELECT drive_folder_id, rel_path FROM folder WHERE id = ?", (folder_id,)).fetchone()
     name = entry.parts[-1]
+    media_type = classify(name) or "other"
+    width, height = _image_size(media_type, data)
     drive_id = pending_id()
     rel = f"{folder['rel_path']}/{name}" if folder["rel_path"] else name
     with transaction(conn):
         cur = conn.execute(
             """
             INSERT INTO media (source, drive_file_id, drive_parent_id, folder_id, sync_state, blob_id, rel_path,
-                               name, name_key, type, ext, size_bytes, mtime, status)
-            VALUES ('drive', ?, ?, ?, 'cached', ?, ?, ?, ?, ?, ?, ?, ?, 'ok')
+                               name, name_key, type, ext, width, height, size_bytes, mtime, status)
+            VALUES ('drive', ?, ?, ?, 'cached', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok')
             """,
             (
                 drive_id,
@@ -457,9 +470,11 @@ def _stage_drive_file(conn: Connection, folder_id: int, entry: _PlannedEntry, bl
                 rel,
                 name,
                 natural_key(name),
-                classify(name) or "other",
+                media_type,
                 ext_of(name),
-                size,
+                width,
+                height,
+                len(data),
                 _zip_mtime_ms(entry.info),
             ),
         )

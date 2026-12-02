@@ -8,8 +8,9 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 
 **Library and triage**
 
-- Browse local folders and all of My Drive in one grid or list, with thumbnails, hover video reels, and a large focus view.
-- Triage with one key per action: tag, mark Important (★, shown next to the name in the grid and list), rename, move, trash. Every hotkey can be rebound in Settings; press `?` for the cheat sheet.
+- Browse Google Drive and local folders in one grid or list, with thumbnails, hover video reels, and folder previews on hover. `Ctrl`/`Cmd` `+` and `-` change the thumbnail size (`0` resets it).
+- A large media viewer with an optional, collapsible strip of thumbnails for the other files in the folder (`S`), and an option to show the previous and next files beside the current one, at the same size, when their shapes leave room (`N`).
+- Triage with one key per action: tag, mark Favorite (`F`; ★ shown next to the name in the grid and list), rename, move, trash. Every hotkey can be rebound in Settings; press `?` for the cheat sheet. The hotbar hides and reappears from its own place at the bottom of the window (`H`).
 - Cut, copy, paste, drag and drop onto folders, batch rename with patterns like `{name}_{n:03}`, and a right-click menu.
 - Full undo and redo for every action, listed in the History panel until you quit.
 - Folder and view changes go into browser history, so back/forward and trackpad swipes work.
@@ -17,20 +18,20 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 **Tags, search, and saved views**
 
 - Nested tag groups, exclusive groups (one tag per group), custom colors, and pinned tags 1–9 on the hotbar.
-- Mark files or folders Important directly, through a tag, a parent folder, or a saved view.
-- A search language with `AND`, `OR`, `NOT`, grouping, and filters such as `tag:beach -tag:blurry`, `type:video duration:<30s`, `size:>10MB`, and `is:untagged`. A filter panel builds queries visually.
+- Mark files, folders, and zips as Favorites directly, through a tag, a parent folder, or a saved view. Favorite folders and zips are listed in the Favorites section alongside files.
+- A search language with `AND`, `OR`, `NOT`, grouping, and filters such as `tag:beach -tag:blurry`, `type:video duration:<30s`, `size:>10MB`, `is:favorite`, and `is:untagged`. A filter panel builds queries visually.
 - Save any query and sort order as a named view in the sidebar.
 
 **Google Drive**
 
 - Browse and search all of My Drive without downloading it. Files can stay cloud-only, be cached on demand, or be kept synced locally.
-- Renames, moves, tags, and importance sync back to Drive in the background and work offline until Drive is reachable.
+- Renames, moves, tags, and favorites sync back to Drive in the background and work offline until Drive is reachable.
 - Tags and projects are stored on Drive, so every computer sees the same library.
 
 **Archive**
 
 - Archive files or folders from anywhere (`Shift+A`) into a top-level `Archive` folder in Google Drive. Local items are uploaded and the originals moved to Triptych's trash; both are undoable.
-- Archived items stay out of All files, Recent, Important, search, Duplicates, and background preview generation. Inside the Archive, a file's preview loads only when you select, hover, or open it, unless the whole Drive is kept offline.
+- Archived items stay out of All files, Recent, Favorites, search, Duplicates, and background preview generation. Inside the Archive, a file's preview loads only when you select, hover, or open it, unless the whole Drive is kept offline.
 
 **Zip files and duplicates**
 

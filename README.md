@@ -1,105 +1,105 @@
 # Triptych
 
-Triptych is a private, single-user desktop media library and multi-panel composition workspace. It turns your Google Drive and local collections of images and videos into a single, unified, searchable library with zero data leakage at rest.
+Triptych is a private, single-user media library and multi-panel composition tool. It turns your Google Drive and local folders of images and videos into one tagged, searchable library, and lets you build slides from it: three photos side by side, a photo-video-photo strip, a 2x2 grid. It runs a server on your machine and opens in the browser. Nothing is sent anywhere except your own Google Drive.
 
-Everything durable is encrypted using SQLCipher and AES-GCM vault files unlocked only in memory with your passphrase. While closed or locked, nothing readable remains on disk.
+Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked only in memory with your passphrase. While Triptych is closed or locked, nothing readable remains on disk.
 
----
+## Features
 
-## Current Status: Milestones 1–7 complete, plus post-milestone features
+**Library and triage**
 
-Library, tags/filters, Google Drive (production OAuth + Drive v3 client, plus `FakeDrive` in dev/tests), local `.triptych/` tag read-back, cached video transcode proxies, background batch action jobs, local trash handoff on quit, zip archives, duplicates, projects, auto-placement, and image/PDF/video export are all implemented and verified with `make check`, slow media tests, and Playwright e2e.
+- Browse local folders and all of My Drive in one grid or list, with thumbnails, hover video reels, and a large focus view.
+- Triage with one key per action: tag, mark Important (★), rename, move, trash. Every hotkey can be rebound in Settings; press `?` for the cheat sheet.
+- Cut, copy, paste, drag and drop onto folders, batch rename with patterns like `{name}_{n:03}`, and a right-click menu.
+- Full undo and redo for every action, listed in the History panel until you quit.
+- Folder and view changes go into browser history, so back/forward and trackpad swipes work.
 
-Added since Milestone 7:
+**Tags, search, and saved views**
 
-- **Archive**: Archive files or folders from anywhere (`Shift+A`, the hotbar, or the right-click menu) into a top-level `Archive` folder in Google Drive. Drive items are moved; local items are uploaded with a streaming resumable upload, then the originals go to Triptych's trash. Both are undoable. Archived items drop out of All files, Recent, Important, search, Duplicates, auto-placement, and background warming. Inside the Archive (sidebar, between Projects and Duplicates), previews load only when you select, hover-preview, or open a file, unless the whole Drive is kept offline.
-- **Zip browsing**: Double-click a zip to browse it as a read-only virtual folder. A zip whose only top-level entry is a folder opens straight into that folder. View or extract single entries, or select several zips and extract them all at once.
-- **Browser history navigation**: Folder and view changes are pushed to browser history, so trackpad swipes and back/forward buttons move through the library.
-- **Auto-unlock**: The vault unlocks as soon as the correct passphrase is typed, without pressing Enter.
+- Nested tag groups, exclusive groups (one tag per group), custom colors, and pinned tags 1–9 on the hotbar.
+- Mark files or folders Important directly, through a tag, a parent folder, or a saved view.
+- A search language with `AND`, `OR`, `NOT`, grouping, and filters such as `tag:beach -tag:blurry`, `type:video duration:<30s`, `size:>10MB`, and `is:untagged`. A filter panel builds queries visually.
+- Save any query and sort order as a named view in the sidebar.
 
-Milestone 2 turned the library viewer into a triage and organization tool:
+**Google Drive**
 
-- **Search Language & Query Parser**:
-  - Expressive query grammar with support for boolean combinators (`AND`, `OR`, `NOT`, `-`), grouping parentheses, and field filters.
-  - Supported filters: `tag:<name>`, `group:<name>`, `type:image|video|zip|other`, `ext:<ext>`, `is:important`, `is:untagged`, `width:>1000`, `height:<800`, `duration:>30s`, `size:>10MB`, and full-text name matching.
-  - Backed by an AST parser and indexed SQL query compiler with table-driven test suites.
+- Browse and search all of My Drive without downloading it. Files can stay cloud-only, be cached on demand, or be kept synced locally.
+- Renames, moves, tags, and importance sync back to Drive in the background and work offline until Drive is reachable.
+- Tags and projects are stored on Drive, so every computer sees the same library.
 
-- **Tag Management & Exclusive Groups**:
-  - Hierarchical tag groups with arbitrary nesting (`parent_id`).
-  - Exclusive groups enforcing mutual exclusivity (assigning a tag in an exclusive group automatically replaces other tags from the same group).
-  - Pinned slots 1–9 for quick tagging from the hotbar.
-  - Custom tag colors and tag rules (tags can imply item importance).
+**Archive**
 
-- **Importance Marks**:
-  - Mark files or folders as Important (★) directly, through a tag or group rule, a parent folder (covering subfolders and files added later), or a saved view.
-  - Derivation reason tracking (`"Directly marked"`, `"Important via tag <name>"`, etc.).
+- Archive files or folders from anywhere (`Shift+A`) into a top-level `Archive` folder in Google Drive. Local items are uploaded and the originals moved to Triptych's trash; both are undoable.
+- Archived items stay out of All files, Recent, Important, search, Duplicates, and background preview generation. Inside the Archive, a file's preview loads only when you select, hover, or open it, unless the whole Drive is kept offline.
 
-- **Contained File Operations**:
-  - All file mutations (Inline Rename, Batch Rename with patterns like `{name}_{n:03}`, Move, Copy, Trash, and New Folder) use descriptor-based directory traversal (`O_NOFOLLOW` / `fstat`) via `contained.py` to prevent symlink and traversal attacks.
-  - File watcher race conditions are eliminated through atomic catalog transactions.
+**Zip files and duplicates**
 
-- **Action History & Full Undo / Redo**:
-  - Every user action is recorded in a transactional action log (`action_log`).
-  - Full undo (`Ctrl+Z` / `Cmd+Z`) and redo (`Ctrl+Y` / `Cmd+Shift+Z`) support across tagging, importance toggles, moves, copies, renames, batch renames, folder creation, and trashing. A file changed elsewhere is skipped with the reason shown.
-  - History lasts until you quit (it survives auto-lock) and is listed in the History panel.
+- Open a zip as a read-only folder, view entries without extracting, extract one entry, or extract several zips at once.
+- Find exact duplicates across local folders and Drive, and clean them up.
 
-- **Explorer Actions**:
-  - Cut, copy and paste (`Ctrl/Cmd+X`, `C`, `V`), drag and drop onto folders in the grid, breadcrumb or sidebar (hold Alt to copy), and a right-click menu.
-  - Select all works on the whole view, including items not yet loaded. Trashing 10 or more items asks once.
-  - Every hotkey can be changed in Settings › Hotkeys; press `?` for the cheat sheet.
+**Projects and export**
 
-- **Filter Panel & Saved Views**:
-  - Filter drawer with visual query builder for tags, importance, media type, orientation, dimensions, duration, and file size.
-  - Save custom filter queries and sort orders as named Saved Views, accessible directly from the sidebar.
+- Build slides from layouts of panels, by hand or automatically from tag rules that fill panels until matches run out.
+- Play projects fullscreen in the browser, or export them as MP4, a PDF with one page per slide, or a single PNG or JPEG.
 
-- **Hardened Docker Sandbox**:
-  - Default filesystem mount restricted to `$HOME/Downloads` (plus fixture library in dev mode).
-  - Local folder management is handled via the Settings GUI rather than open CLI mounts.
+**Privacy and safety**
 
----
+- The catalog, caches, and logs are encrypted at rest and unlocked by a passphrase (Argon2id key derivation). The vault unlocks as soon as the correct passphrase is typed and locks automatically when idle.
+- File operations use descriptor-based traversal (`O_NOFOLLOW`, `fstat`) to block symlink and path-traversal attacks.
+- Triptych runs in a Docker container as an unprivileged user and can see only the parent folders you mount (your Downloads folder by default).
 
-## Architecture & Technology Stack
+## Tech stack
 
-- **Backend**: Python 3.12, FastAPI, Uvicorn, SQLCipher (encrypted database), cryptography (Argon2id KDF + AES-GCM), PyAV/FFmpeg (contained descriptor probing and rendering).
-- **Frontend**: React 19, TypeScript, plain CSS, Vite. Browser tests use Playwright.
-- **Runtime**: Docker Compose containerization running with unprivileged user permissions and narrowed directory mounts.
+- **Backend**: Python 3.12, FastAPI, Uvicorn, SQLCipher, `cryptography` (Argon2id and AES-GCM), FFmpeg/PyAV for probing, thumbnails, proxies, and export.
+- **Frontend**: React 19, TypeScript, Vite, plain CSS.
+- **Runtime**: Docker Compose.
+- **Tests**: pytest, Vitest, and Playwright.
 
----
+## Getting started
 
-## Getting Started
+### Requirements
 
-### Prerequisites
-
-- macOS or Linux (WSL2)
-- Docker Desktop (or Docker Engine with Compose)
-- Python 3.12+ (with `uv`)
+- macOS or Linux (including WSL2)
+- Docker Desktop, or Docker Engine with Compose
+- Python 3.12 with [`uv`](https://docs.astral.sh/uv/)
 - Node.js 20+
 
-### Development Commands
+### Running Triptych
 
 ```bash
-# Start development instance (uses fixture library, FakeDrive, and dev vault)
-# Passphrase for dev instance: triptych-dev
-./triptych dev
+./triptych                          # start on your real data in ~/Triptych
+./triptych stop                     # stop it
+./triptych rebuild                  # rebuild the image, then start
+./triptych mount-root list          # show the parent folders Triptych can see
+./triptych mount-root add <path>    # let Triptych see another folder (e.g. an external drive)
+```
 
-# Start development instance against real Google Drive OAuth
-./triptych dev --drive
+Local folders added in Settings must sit inside a mount root. Folders must be real paths, not symbolic links.
 
-# Stop development instance
-./triptych stop dev
+### Development
 
-# Run fast code checks (< 2 minutes: ruff, pyright strict, eslint, tsc, pytest, vitest)
-make check
+```bash
+./triptych dev            # dev instance with the fixture library and a fake Drive (passphrase: triptych-dev)
+./triptych dev --drive    # dev instance against real Google Drive
+./triptych stop dev       # stop the dev instance
+./triptych reset-dev      # delete this worktree's dev data
 
-# Run full validation (make check + vite build + browser tests + slow media tests + docker image build)
-make full
-
-# Run only the browser tests (Playwright drives your installed Google Chrome)
-make e2e
-
-# Verify confidentiality at rest (no plaintext leakage in catalog, cache, or logs)
-uv run pytest -q tests/test_at_rest.py
+make check                # ruff, pyright, eslint, tsc, pytest, vitest (under 2 minutes)
+make e2e                  # Playwright browser tests (uses your installed Google Chrome)
+make full                 # check + production build + browser tests + slow media tests + Docker image
+uv run pytest -q tests/test_at_rest.py   # verify nothing readable is left on disk
 ```
 
 > [!NOTE]
-> Never run `./triptych` without `dev` during development; `./triptych` targets your personal data directory in `~/Triptych`.
+> During development, always use `./triptych dev`. Plain `./triptych` runs against your personal data in `~/Triptych`.
+
+## Repository layout
+
+```
+server/triptych/   FastAPI app: catalog, vault, library actions, Drive sync, media processing
+web/               React frontend and Playwright tests (web/e2e)
+tests/             Python tests
+docker/            Dev container entrypoint
+docs/PRD.md        Product requirements and design notes
+triptych           Launcher script
+```

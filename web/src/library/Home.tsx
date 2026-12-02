@@ -46,6 +46,7 @@ import type {
   BrowseParams,
   DriveStatus,
   Item,
+  MediaItem,
   PinnedTag,
   SavedView,
   Settings,
@@ -103,6 +104,15 @@ function size(t: Targets): number {
 
 function errorText(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
+}
+
+export function zipsOnly(items: Iterable<Item | undefined>): MediaItem[] {
+  const zips: MediaItem[] = [];
+  for (const item of items) {
+    if (item?.kind !== "media" || item.type !== "zip") return [];
+    zips.push(item);
+  }
+  return zips;
 }
 
 export function resolveNextImportant(
@@ -965,36 +975,59 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     }
   }, [resolveTargets, openProject, navigate, addToast]);
 
-  const singleKey =
-    !activeSelection.all && activeSelection.keys.size === 1
-      ? Array.from(activeSelection.keys)[0]
-      : null;
-  const targetExtractItem = singleKey
-    ? (list.item(list.indexOfKey(singleKey) ?? -1) ?? (focusItem?.key === singleKey ? focusItem : undefined))
-    : !hasSelection
-      ? focusItem
-      : undefined;
-  const canExtract = targetExtractItem?.kind === "media" && targetExtractItem.type === "zip";
+  const lookupKey = (key: string) =>
+    list.item(list.indexOfKey(key) ?? -1) ?? (focusItem?.key === key ? focusItem : undefined);
+  const extractZips = activeSelection.all
+    ? zipsOnly(function* () {
+        for (let i = 0; i < list.total; i++) yield list.item(i);
+      }())
+    : activeSelection.keys.size > 0
+      ? zipsOnly(Array.from(activeSelection.keys, lookupKey))
+      : zipsOnly(focusItem ? [focusItem] : []);
+  const canExtract = extractZips.length > 0;
 
   const onExtract = useCallback(async () => {
-    if (targetExtractItem?.kind !== "media" || targetExtractItem.type !== "zip") return;
-    const mediaId = targetExtractItem.id;
-    const mediaName = targetExtractItem.name;
+    if (extractZips.length === 0) return;
     await run(async () => {
-      const res = await send<{ extracted_files: number; folder_name: string; batch_id: string }>(
-        "POST",
-        `/api/zip/${String(mediaId)}/extract`,
-        { media_only: true },
-      );
-      addToast(`Extracted ${plural(res.extracted_files, "file")} into ${res.folder_name}`, res.batch_id);
+      const extracted: MediaItem[] = [];
+      const failed: string[] = [];
+      let files = 0;
+      let lastBatch = "";
+      let lastFolder = "";
+      for (const zip of extractZips) {
+        try {
+          const res = await send<{ extracted_files: number; folder_name: string; batch_id: string }>(
+            "POST",
+            `/api/zip/${String(zip.id)}/extract`,
+            { media_only: true },
+          );
+          extracted.push(zip);
+          files += res.extracted_files;
+          lastBatch = res.batch_id;
+          lastFolder = res.folder_name;
+        } catch (err: unknown) {
+          failed.push(`${zip.name}: ${errorText(err, "Extraction failed")}`);
+        }
+      }
+      if (extracted.length === 1 && extractZips.length === 1) {
+        addToast(`Extracted ${plural(files, "file")} into ${lastFolder}`, lastBatch);
+      } else if (extracted.length > 0) {
+        addToast(`Extracted ${plural(files, "file")} from ${plural(extracted.length, "archive")}`);
+      }
+      for (const failure of failed) addToast(failure);
+      const [only] = extracted;
+      if (!only) return;
       setConfirm({
-        title: "Move archive to trash?",
-        message: `Extraction of ${mediaName} is complete. Move the original zip archive to trash?`,
+        title: extracted.length === 1 ? "Move archive to trash?" : "Move archives to trash?",
+        message:
+          extracted.length === 1
+            ? `Extraction of ${only.name} is complete. Move the original zip archive to trash?`
+            : `Extraction of ${plural(extracted.length, "archive")} is complete. Move the original zip archives to trash?`,
         confirmLabel: "Move to trash",
-        onConfirm: () => void trashTargets({ media_ids: [mediaId], folder_ids: [] }),
+        onConfirm: () => void trashTargets({ media_ids: extracted.map((z) => z.id), folder_ids: [] }),
       });
     }, "Extraction failed");
-  }, [targetExtractItem, run, addToast, trashTargets]);
+  }, [extractZips, run, addToast, trashTargets]);
 
   const handleUndo = useCallback(async () => {
     await run(async () => {

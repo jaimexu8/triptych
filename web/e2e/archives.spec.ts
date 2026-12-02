@@ -50,6 +50,33 @@ test.describe.serial("Zip archives", () => {
     await expect(page.getByRole("gridcell", { name: "photo_001.jpg", exact: true })).toBeVisible();
   });
 
+  test("Selecting several zip archives offers Extract for all of them", async ({ page, enter }) => {
+    await enter();
+    await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+    await page.getByRole("gridcell", { name: "Trips", exact: true }).dblclick();
+
+    const zip2019 = page.getByRole("gridcell", { name: "2019.zip", exact: true });
+    const zip2018 = page.getByRole("gridcell", { name: "2018.zip", exact: true });
+    const extractBtn = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /Extract/ });
+
+    await zip2019.click();
+    await zip2018.click({ modifiers: ["ControlOrMeta"] });
+    await expect(extractBtn).toBeVisible();
+
+    await page.getByRole("gridcell", { name: "2024", exact: true }).click({ modifiers: ["ControlOrMeta"] });
+    await expect(extractBtn).toHaveCount(0);
+    await page.getByRole("gridcell", { name: "2024", exact: true }).click({ modifiers: ["ControlOrMeta"] });
+    await expect(extractBtn).toBeVisible();
+
+    await extractBtn.click();
+    await expect(page.locator(".toast").filter({ hasText: "Extracted 2 files from 2 archives" })).toBeVisible();
+    const modal = page.locator(".modal-backdrop");
+    await expect(modal.getByRole("heading", { name: "Move archives to trash?" })).toBeVisible();
+    await modal.getByRole("button", { name: "Cancel" }).click();
+    await expect(zip2019).toBeVisible();
+    await expect(zip2018).toBeVisible();
+  });
+
   test("Zip archive displays preview popover on hover and extracts with trash prompt", async ({ page, enter }) => {
     await enter();
     const sidebar = page.getByRole("navigation", { name: "Library" });

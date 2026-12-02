@@ -727,7 +727,7 @@ export function Hotbar(props: HotbarProps) {
         <button
           onClick={props.onExtract}
           disabled={!props.hasSelection}
-          title="Extract zip archive (E)"
+          title="Extract selected zip archives (E)"
         >
           Extract<kbd>E</kbd>
         </button>

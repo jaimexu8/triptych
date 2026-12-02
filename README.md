@@ -8,10 +8,10 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 
 **Library and triage**
 
-- Browse Google Drive and local folders in one grid or list, with thumbnails and hover video reels. Folders and zips with at least four images or videos show a 2x2 mosaic of evenly spaced contents, and hovering shows a larger preview. `Ctrl`/`Cmd` `+` and `-` change the thumbnail size (`0` resets it).
+- Browse Google Drive and local folders in one grid or list, with thumbnails and hover video reels. Triptych opens on Google Drive when it's connected, and on All files otherwise. Spinners and placeholder shapes show while folders, previews, and files load. Folders and zips with at least four images or videos show a 2x2 mosaic of evenly spaced contents, and hovering shows a larger preview. `Ctrl`/`Cmd` `+` and `-` change the thumbnail size (`0` resets it).
 - A large media viewer with its controls in a bar above the media, an optional, collapsible strip of thumbnails for the other files in the folder (`S`), and an option to show the previous and next files beside the current one, at the same size, when their shapes leave room (`N`).
 - Triage with one key per action: tag, mark Favorite (`F`; ★ shown next to the name in the grid and list), rename, move, trash. Every hotkey can be rebound in Settings; press `?` for the cheat sheet. The hotbar holds the actions on the selection and hides and reappears from its own place at the bottom of the window (`H`). Auto-advance after an action is toggled from the status bar (`A`).
-- Cut, copy, paste, drag and drop onto folders, batch rename with patterns like `{name}_{n:03}`, and a right-click menu.
+- Cut, copy, paste, drag and drop onto folders, batch rename with patterns (default `file_{n}`; `{name}`, `{ext}`, `{date}`, and padded counters like `{n:03}` are available), and a right-click menu.
 - Full undo and redo for every action, from the top bar or the keyboard, listed in the History panel until you quit.
 - Folder and view changes go into browser history, so back/forward and trackpad swipes work.
 
@@ -30,7 +30,7 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 
 **Archive**
 
-- Archive files or folders from anywhere (`Shift+A`) into a top-level `Archive` folder in Google Drive. Local items are uploaded and the originals moved to Triptych's trash; both are undoable.
+- Archive files or folders from anywhere (`Shift+A`) into a top-level `Archive` folder in Google Drive. Local items are uploaded and the originals moved to Triptych's trash; both are undoable. The Archive is always in the sidebar and says so when nothing has been archived yet.
 - Archived items stay out of All files, Recent, Favorites, search, Duplicates, and background preview generation. Inside the Archive, a file's preview loads only when you select, hover, or open it, unless the whole Drive is kept offline.
 
 **Zip files and duplicates**
@@ -42,7 +42,7 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 
 **Projects and export**
 
-- Build slides from layouts of panels, by hand or automatically from tag rules that fill panels until matches run out.
+- Build slides from layouts of panels, by hand or automatically from tag rules that fill panels until matches run out. Double-click a panel or a file in the editor's library drawer to preview it, with video playback, in a large window.
 - Play projects fullscreen in the browser, or export them as MP4, a PDF with one page per slide, or a single PNG or JPEG.
 
 **Privacy and safety**

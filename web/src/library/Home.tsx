@@ -124,7 +124,7 @@ export function resolveNextImportant(
 
 const ARROWS: Record<string, Direction> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
 
-export function Home({ onLock }: { onLock: () => void }) {
+export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTrash: boolean) => void }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [nav, setNav] = useState<Nav>(remembered?.nav ?? HOME);
   const [back, setBack] = useState<Nav[]>([]);
@@ -1179,7 +1179,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         trashInfo = { count: 0, bytes: 0, host_trash: false };
       }
       if (trashInfo.count === 0) {
-        void send("POST", "/api/quit", { empty_trash: true }).finally(onLock);
+        onQuit(true);
         return;
       }
       const dest = trashInfo.host_trash ? "moved to your OS trash" : "permanently emptied";
@@ -1189,11 +1189,11 @@ export function Home({ onLock }: { onLock: () => void }) {
         confirmLabel: "Quit & empty trash",
         danger: true,
         onConfirm: () => {
-          void send("POST", "/api/quit", { empty_trash: true }).finally(onLock);
+          onQuit(true);
         },
       });
     })();
-  }, [onLock]);
+  }, [onQuit]);
 
   const lock = useCallback(() => {
     void send("POST", "/api/lock").finally(onLock);

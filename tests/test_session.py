@@ -57,6 +57,28 @@ def test_wrong_passphrases_are_throttled_after_five(state: AppState, clock: Fake
     assert state.retry_after() == 0
 
 
+def test_auto_unlock_prefix_extensions_do_not_throttle_while_unrelated_guesses_do(state: AppState) -> None:
+    long_pass = "correct-horse-battery-staple"
+    state.setup(long_pass)
+    state.lock()
+    # Typing progressively from 8 chars up to the full 28-char passphrase never trips throttling.
+    for length in range(8, len(long_pass)):
+        with pytest.raises(WrongPassphraseError):
+            state.unlock(long_pass[:length], auto=True)
+        assert state.retry_after() == 0
+    state.unlock(long_pass, auto=True)
+    assert state.state == "unlocked"
+
+    # Unrelated auto guesses still throttle after 5 attempts.
+    state.lock()
+    for i in range(5):
+        with pytest.raises(WrongPassphraseError):
+            state.unlock(f"unrelated-{i}", auto=True)
+    assert state.retry_after() == pytest.approx(2.0)
+    with pytest.raises(ThrottledError):
+        state.unlock(long_pass, auto=True)
+
+
 def test_auto_lock_after_idle(state: AppState, clock: FakeClock) -> None:
     state.setup(PASSPHRASE)
     state.update_settings({"auto_lock_minutes": 2})

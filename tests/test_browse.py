@@ -142,6 +142,27 @@ def test_important_view_includes_folders_and_zips(conn: Connection) -> None:
     assert browse.counts(conn, BrowseQuery(view="important", search="walk")) == (0, 1)
 
 
+def test_folders_inside_a_favorite_folder_show_as_favorites(conn: Connection) -> None:
+    with transaction(conn):
+        conn.execute(
+            "INSERT INTO folder (id, source, local_folder_id, parent_id, rel_path, name, name_key) VALUES "
+            "(20, 'local', 1, 2, 'sub/pack', 'pack', 'pack'), "
+            "(21, 'local', 1, 20, 'sub/pack/inner', 'inner', 'inner'), "
+            "(22, 'local', 1, 1, 'subway', 'subway', 'subway')"
+        )
+        conn.execute("UPDATE folder SET important = 1 WHERE id = 2")
+
+    def starred(folder_id: int) -> dict[object, object]:
+        q = BrowseQuery(view="folder", folder_id=folder_id)
+        return {i["name"]: i["important"] for i in browse.page(conn, q, 0, 100) if i["kind"] == "folder"}
+
+    assert starred(1) == {"Another": False, "sub": True, "subway": False}
+    assert starred(2) == {"pack": True}
+    assert starred(20) == {"inner": True}
+    assert browse.keys(conn, BrowseQuery(view="important"), 0, 100)[:1] == ["f:2"]
+    assert "f:20" not in browse.keys(conn, BrowseQuery(view="important"), 0, 100)
+
+
 def test_selection_summary(conn: Connection) -> None:
     q = BrowseQuery(view="folder", folder_id=1)
     assert browse.summarize(conn, q, Selection(media={1, 2}, folders={2})) == (3, 1400)

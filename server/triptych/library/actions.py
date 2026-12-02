@@ -5,7 +5,9 @@ import datetime
 import functools
 import json
 import logging
+import os
 import re
+import shutil
 import sqlite3
 import time
 import uuid
@@ -32,6 +34,7 @@ from triptych.drive.shared import uids_for
 from triptych.library import tags
 
 if TYPE_CHECKING:
+    from triptych.config import Config
     from triptych.session import Services
 
 log = logging.getLogger(__name__)
@@ -992,6 +995,82 @@ def trash_items(
             log_action(conn, bid, "trash", None, None, before=state, after={"folder_id": fid, "status": "missing"})
         trashed += 1
     return {"batch_id": bid, "count": trashed}
+
+
+def _entry_size(path: Path) -> int:
+    try:
+        if path.is_symlink():
+            return 0
+        if path.is_file():
+            return path.stat().st_size
+        if path.is_dir():
+            total = 0
+            for child in path.rglob("*"):
+                if not child.is_symlink() and child.is_file():
+                    with contextlib.suppress(OSError):
+                        total += child.stat().st_size
+            return total
+    except OSError:
+        return 0
+    return 0
+
+
+def local_trash_entries(services: Services) -> list[tuple[Path, int]]:
+    entries: list[tuple[Path, int]] = []
+    for store in services.folder_stores.values():
+        trash_dir = store.trash_dir
+        if not trash_dir.is_dir():
+            continue
+        try:
+            children = sorted(trash_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for child in children:
+            if child.is_symlink():
+                continue
+            entries.append((child, _entry_size(child)))
+    return entries
+
+
+def local_trash_summary(services: Services) -> dict[str, int]:
+    entries = local_trash_entries(services)
+    return {"count": len(entries), "bytes": sum(sz for _, sz in entries)}
+
+
+def dispose_local_trash(services: Services, config: Config) -> int:
+    entries = local_trash_entries(services)
+    if not entries:
+        return 0
+    if config.launcher_trash:
+        host_paths: list[str] = []
+        for path, _ in entries:
+            mapped = config.host_path_for(path)
+            if mapped is not None:
+                host_paths.append(mapped)
+        if not host_paths:
+            return 0
+        handoff = config.quit_trash_file
+        handoff.parent.mkdir(parents=True, exist_ok=True)
+        payload = b"".join(p.encode("utf-8") + b"\x00" for p in host_paths)
+        fd = os.open(handoff, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        return len(host_paths)
+    removed = 0
+    for path, _ in entries:
+        try:
+            if path.is_symlink():
+                continue
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+            removed += 1
+        except OSError as exc:
+            log.warning("could not empty local trash entry: %s", type(exc).__name__)
+    return removed
 
 
 def _tag_sets(conn: Connection, media_ids: list[int]) -> dict[int, list[int]]:

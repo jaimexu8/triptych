@@ -51,10 +51,15 @@ class Config:
     mounts: tuple[tuple[str, str], ...] = ()
     kdf: KdfParams = field(default_factory=KdfParams)
     workers: int = 2
+    launcher_trash: bool = False
 
     @property
     def vault_file(self) -> Path:
         return self.data_dir / "vault.json"
+
+    @property
+    def quit_trash_file(self) -> Path:
+        return self.data_dir / ".quit-trash"
 
     @property
     def legacy_sources_file(self) -> Path:
@@ -96,6 +101,19 @@ class Config:
     def container_path(self, host_path: str) -> Path:
         return self.source_root(host_path).path
 
+    def host_path_for(self, container_path: Path) -> str | None:
+        if not self.mounts:
+            return str(container_path)
+        candidate = PurePosixPath(container_path.as_posix())
+        best: tuple[int, str] | None = None
+        for host, target in self.mounts:
+            target_root = PurePosixPath(target)
+            if candidate.is_relative_to(target_root) and (best is None or len(target_root.parts) > best[0]):
+                rel = candidate.relative_to(target_root)
+                mapped = str(PurePosixPath(host) / rel) if str(rel) != "." else host
+                best = (len(target_root.parts), mapped)
+        return best[1] if best is not None else None
+
     @staticmethod
     def from_env() -> Config:
         env = os.environ
@@ -117,4 +135,5 @@ class Config:
             fixture_library=env.get("TRIPTYCH_FIXTURE_LIBRARY") or None,
             fake_drive=Path(fake_drive) if fake_drive else None,
             mounts=mounts,
+            launcher_trash=env.get("TRIPTYCH_LAUNCHER_TRASH") == "1",
         )

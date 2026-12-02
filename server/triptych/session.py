@@ -40,6 +40,7 @@ from triptych.drive.outbox import Outbox
 from triptych.drive.reader import DriveReader
 from triptych.drive.sync import DrivePoller, DriveSync
 from triptych.jobs import Priority, WorkQueue
+from triptych.library import actions as actions_mod
 from triptych.library.assets import Assets, ReelSettings
 from triptych.library.batch_jobs import BatchJobManager
 from triptych.library.folder_store import FolderStore, FolderUnavailableError, locate, open_vault, salt_id
@@ -575,11 +576,15 @@ class AppState:
                 store.close()
             self.bump()
 
-    def quit(self) -> None:
+    def quit(self, *, empty_trash: bool = True) -> int:
         with self._lock:
+            disposed = 0
             if self._services is not None:
                 _clear_history(self._services.catalog)
+                if empty_trash:
+                    disposed = actions_mod.dispose_local_trash(self._services, self.config)
             self.lock()
+            return disposed
 
     def lock(self) -> None:
         with self._lock:

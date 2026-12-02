@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { getJson } from "../api";
 import { FolderPopover, loadFolderPreview } from "./FolderPopover";
 import { ImportantMark } from "./ImportantMark";
+import { FolderMosaic, ZipMosaic } from "./Mosaic";
 import { formatDuration } from "./format";
 import { type ItemHandlers, useItemEvents } from "./itemEvents";
 import { BROWSER_VIDEO, fileUrl, requestThumbOnInteraction, thumbUrl } from "./media";
@@ -85,9 +86,11 @@ function TileImpl(props: TileProps) {
     >
       <div className="tile-frame" style={{ height: frame }}>
         {item.kind === "folder" ? (
-          <div className="folder-glyph" />
+          <FolderMosaic item={item} />
         ) : hovering && item.type === "video" && item.status === "ok" ? (
           <ReelPlayer item={item} />
+        ) : item.type === "zip" && item.status === "ok" && !item.defer_load ? (
+          <ZipMosaic item={item} fallback={<Thumb item={item} />} />
         ) : (
           <Thumb item={item} />
         )}

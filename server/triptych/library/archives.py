@@ -187,13 +187,36 @@ def open_zip_archive(services: Services, media_id: int) -> tuple[zipfile.ZipFile
     return zf, row
 
 
+def spread[T](items: list[T], count: int) -> list[T]:
+    if len(items) <= count:
+        return list(items)
+    if count == 1:
+        return [items[0]]
+    return [items[round(i * (len(items) - 1) / (count - 1))] for i in range(count)]
+
+
+def cached_zip_thumbnail(services: Services, media_id: int, entry: str, password: str | None) -> bytes:
+    row = services.catalog.conn().execute("SELECT mtime, size_bytes FROM media WHERE id = ?", (media_id,)).fetchone()
+    if row is None:
+        raise FileNotFoundError(f"Media {media_id} not found")
+    key = (media_id, int(row["mtime"]), int(row["size_bytes"]), entry)
+    cached = services.zip_thumbs.get(key)
+    if cached is not None:
+        return cached
+    zf, _ = open_zip_archive(services, media_id)
+    with zf:
+        data = render_zip_entry_thumbnail(read_zip_entry(zf, entry, password=password))
+    services.zip_thumbs.put(key, data)
+    return data
+
+
 def inspect_zip(zf: zipfile.ZipFile) -> dict[str, Any]:
     n_images = 0
     n_videos = 0
     n_other = 0
     total_bytes = 0
     entries: list[dict[str, Any]] = []
-    samples: list[str] = []
+    images: list[str] = []
 
     for info in zf.infolist():
         raw_name = _decode_filename(info)
@@ -208,8 +231,7 @@ def inspect_zip(zf: zipfile.ZipFile) -> dict[str, Any]:
             total_bytes += info.file_size
             if mtype == "image":
                 n_images += 1
-                if len(samples) < 9:
-                    samples.append(raw_name)
+                images.append(raw_name)
             elif mtype == "video":
                 n_videos += 1
             else:
@@ -236,7 +258,7 @@ def inspect_zip(zf: zipfile.ZipFile) -> dict[str, Any]:
         },
         "total": len(entries),
         "total_bytes": total_bytes,
-        "samples": samples,
+        "samples": spread(images, 9),
         "entries": entries,
     }
 

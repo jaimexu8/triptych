@@ -48,6 +48,7 @@ from triptych.library.folder_store import FolderStore, FolderUnavailableError, l
 from triptych.library.indexer import Indexer, ScanFolder, now_ms
 from triptych.library.warmer import Warmer
 from triptych.library.watcher import Watcher
+from triptych.lru import LruBytes
 from triptych.vault import FIXED_MTIME, SecretKey, VaultFile, WrongPassphraseError
 
 log = logging.getLogger(__name__)
@@ -112,6 +113,7 @@ class Services:
     blobs: BlobStore | None = None
     warmer: Warmer | None = None
     batch_jobs: BatchJobManager | None = None
+    zip_thumbs: LruBytes = field(default_factory=lambda: LruBytes(512))
 
     def reel_settings(self) -> ReelSettings:
         return ReelSettings(int(self.settings["reel_clip_ms"]), int(self.settings["reel_max_clips"]))
@@ -131,6 +133,7 @@ class Services:
             self.blobs.close()
         for store in self.folder_stores.values():
             store.close()
+        self.zip_thumbs.clear()
         self.key.wipe()
 
 

@@ -65,11 +65,8 @@ def zip_entry_thumb(
     password: str | None = Query(None),
 ) -> Response:
     try:
-        zf, _ = archives.open_zip_archive(services, media_id)
-        with zf:
-            data = archives.read_zip_entry(zf, entry, password=password)
-            thumb_data = archives.render_zip_entry_thumbnail(data)
-            return bytes_response(request, thumb_data, "image/jpeg")
+        thumb_data = archives.cached_zip_thumbnail(services, media_id, entry, password)
+        return bytes_response(request, thumb_data, "image/jpeg")
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Entry not found") from exc
     except ZipPasswordError as exc:

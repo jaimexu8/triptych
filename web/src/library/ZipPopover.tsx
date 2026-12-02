@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { getJson } from "../api";
 import { formatBytes, formatCount } from "./format";
 
-interface ZipPreviewData {
+export interface ZipPreviewData {
   counts: {
     image: number;
     video: number;
@@ -15,13 +15,29 @@ interface ZipPreviewData {
 }
 
 const WIDTH = 300;
+const CACHE_MS = 30_000;
+
+const cache = new Map<number, { at: number; preview: Promise<ZipPreviewData> }>();
+
+export function loadZipPreview(mediaId: number, now: number = Date.now()): Promise<ZipPreviewData> {
+  const hit = cache.get(mediaId);
+  if (hit && now - hit.at < CACHE_MS) return hit.preview;
+  const preview = getJson<ZipPreviewData>(`/api/zip/${String(mediaId)}/preview`);
+  cache.set(mediaId, { at: now, preview });
+  preview.catch(() => cache.delete(mediaId));
+  return preview;
+}
+
+export function zipEntryThumbUrl(mediaId: number, entry: string): string {
+  return `/api/zip/${String(mediaId)}/entry/thumb?entry=${encodeURIComponent(entry)}`;
+}
 
 export function ZipPopover({ mediaId, anchor }: { mediaId: number; anchor: DOMRect }) {
   const [preview, setPreview] = useState<ZipPreviewData | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    getJson<ZipPreviewData>(`/api/zip/${String(mediaId)}/preview`)
+    loadZipPreview(mediaId)
       .then((p) => {
         if (!cancelled) setPreview(p);
       })
@@ -51,11 +67,7 @@ export function ZipPopover({ mediaId, anchor }: { mediaId: number; anchor: DOMRe
           return (
             <div key={i}>
               {sample ? (
-                <img
-                  src={`/api/zip/${String(mediaId)}/entry/thumb?entry=${encodeURIComponent(sample)}`}
-                  alt=""
-                  loading="lazy"
-                />
+                <img src={zipEntryThumbUrl(mediaId, sample)} alt="" loading="lazy" />
               ) : null}
             </div>
           );

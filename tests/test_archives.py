@@ -13,6 +13,7 @@ from PIL import Image
 from conftest import PASSPHRASE, FakeClock
 from triptych.api.app import create_app
 from triptych.config import Config
+from triptych.library import archives
 from triptych.library.archives import (
     RangeSeekableFile,
     extract_archive,
@@ -221,6 +222,38 @@ def test_extracted_folder_and_files_appear_while_extraction_runs(
 
     assert seen[0] == (True, ["p0.png"], True)
     assert seen[-1] == (True, ["p0.png", "p1.png", "p2.png"], True)
+
+
+def test_zip_preview_samples_are_spread_and_thumbnails_cached(
+    api: tuple[TestClient, AppState, int], library: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, state, _ = api
+    png = _make_sample_png()
+    with zipfile.ZipFile(library / "many.zip", "w") as zf:
+        for i in range(20):
+            zf.writestr(f"img_{i:02d}.png", png)
+    services = state.services()
+    conn = services.catalog.conn()
+    services.indexer.scan(conn, int(conn.execute("SELECT id FROM local_folder").fetchone()["id"]))
+    services.indexer.run_until_idle()
+    many = int(conn.execute("SELECT id FROM media WHERE name = 'many.zip'").fetchone()["id"])
+
+    samples = client.get(f"/api/zip/{many}/preview").json()["samples"]
+    assert samples[0] == "img_00.png"
+    assert samples[-1] == "img_19.png"
+    assert len(samples) == 9
+
+    renders: list[bytes] = []
+    real = archives.render_zip_entry_thumbnail
+
+    def counting(data: bytes) -> bytes:
+        renders.append(data)
+        return real(data)
+
+    monkeypatch.setattr(archives, "render_zip_entry_thumbnail", counting)
+    for _ in range(2):
+        assert client.get(f"/api/zip/{many}/entry/thumb", params={"entry": "img_05.png"}).status_code == 200
+    assert len(renders) == 1
 
 
 def test_reading_many_small_entries_uses_few_range_reads() -> None:

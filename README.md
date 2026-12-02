@@ -18,7 +18,7 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 **Tags, search, and saved views**
 
 - Nested tag groups, exclusive groups (one tag per group), custom colors, and pinned tags 1–9 on the hotbar.
-- Mark files, folders, and zips as Favorites directly, through a tag, a parent folder, or a saved view. Favorite folders and zips are listed in the Favorites section alongside files.
+- Mark files, folders, and zips as Favorites directly, through a tag, a parent folder, or a saved view. Favorite folders and zips are listed in the Favorites section alongside files. Everything inside a favorite folder, including subfolders and files added later (such as extracted zips), shows the star too.
 - A search language with `AND`, `OR`, `NOT`, grouping, and filters such as `tag:beach -tag:blurry`, `type:video duration:<30s`, `size:>10MB`, `is:favorite`, and `is:untagged`. A filter panel builds queries visually.
 - Save any query and sort order as a named view in the sidebar.
 

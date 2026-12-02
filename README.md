@@ -6,9 +6,9 @@ Everything durable is encrypted using SQLCipher and AES-GCM vault files unlocked
 
 ---
 
-## Current Status: Milestones 1–7 in tree (FakeDrive)
+## Current Status: Milestones 1–7 complete on `main`
 
-Library, tags/filters, Drive (via `FakeDrive` in tests/dev), archives/duplicates, projects, auto-placement, and export are implemented on `main` / wave-2 branches. Real Google OAuth sign-in is still outstanding; everything else is exercised with FakeDrive, `make check`, and Playwright.
+Library, tags/filters, Google Drive (production OAuth + Drive v3 client, plus `FakeDrive` in dev/tests), local `.triptych/` tag read-back, cached video transcode proxies, background batch action jobs, local trash handoff on quit, archives/duplicates, projects, auto-placement, and image/PDF/video export are all implemented on `main` and verified with `make check`, slow media tests, and Playwright e2e.
 
 Milestone 2 turned the library viewer into a triage and organization tool:
 
@@ -71,9 +71,12 @@ Milestone 2 turned the library viewer into a triage and organization tool:
 ### Development Commands
 
 ```bash
-# Start development instance (uses fixture library and dev vault)
+# Start development instance (uses fixture library, FakeDrive, and dev vault)
 # Passphrase for dev instance: triptych-dev
 ./triptych dev
+
+# Start development instance against real Google Drive OAuth
+./triptych dev --drive
 
 # Stop development instance
 ./triptych stop dev

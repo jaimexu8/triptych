@@ -9,7 +9,7 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 **Library and triage**
 
 - Browse local folders and all of My Drive in one grid or list, with thumbnails, hover video reels, and a large focus view.
-- Triage with one key per action: tag, mark Important (★), rename, move, trash. Every hotkey can be rebound in Settings; press `?` for the cheat sheet.
+- Triage with one key per action: tag, mark Important (★, shown next to the name in the grid and list), rename, move, trash. Every hotkey can be rebound in Settings; press `?` for the cheat sheet.
 - Cut, copy, paste, drag and drop onto folders, batch rename with patterns like `{name}_{n:03}`, and a right-click menu.
 - Full undo and redo for every action, listed in the History panel until you quit.
 - Folder and view changes go into browser history, so back/forward and trackpad swipes work.
@@ -35,6 +35,8 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 **Zip files and duplicates**
 
 - Open a zip as a read-only folder, view entries without extracting, extract one entry, or extract several zips at once.
+- Extraction runs in the background with progress in the status bar. A zip whose contents sit inside one top-level folder extracts straight into a folder named after the zip, without the extra level.
+- Extract + archive (`Shift+E`) extracts zips and then moves them to the Drive Archive.
 - Find exact duplicates across local folders and Drive, and clean them up.
 
 **Projects and export**

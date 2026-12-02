@@ -30,9 +30,9 @@ def _status(services: Services) -> dict[str, Any]:
     )
     waiting, failed = services.drive_outbox.counts() if services.drive_outbox is not None else (0, 0)
     account = (
-        state["account"]
-        if state and state["account"]
-        else (services.drive.account() if services.drive is not None else None)
+        services.drive.account()
+        if services.drive is not None
+        else (state["account"] if state and state["account"] else None)
     )
     return {
         "connected": services.drive is not None,

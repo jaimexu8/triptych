@@ -38,7 +38,7 @@ from triptych.drive.oauth import (
 )
 from triptych.drive.outbox import Outbox
 from triptych.drive.reader import DriveReader
-from triptych.drive.sync import DrivePoller, DriveSync
+from triptych.drive.sync import DrivePoller, DriveSync, reset_drive_catalog
 from triptych.jobs import Priority, WorkQueue
 from triptych.library import actions as actions_mod
 from triptych.library.assets import Assets, ReelSettings
@@ -339,7 +339,14 @@ class AppState:
         services.drive = client
         services.drive_reader = drive_reader
         services.assets.set_drive(client, drive_reader)
-        services.drive_sync = DriveSync(services.catalog, client, self.bump, folder_stores=services.folder_stores)
+        services.drive_sync = DriveSync(
+            services.catalog,
+            client,
+            self.bump,
+            folder_stores=services.folder_stores,
+            blobs=services.blobs,
+            thumbs=services.thumbs,
+        )
         services.drive_outbox = Outbox(services.catalog, client, self.bump, services.drive_sync.refresh_one)
         if self._start_background:
             services.drive_poller = DrivePoller(
@@ -382,7 +389,14 @@ class AppState:
             if services.drive_poller is not None:
                 services.drive_poller.stop()
                 services.drive_poller = None
-            save_oauth_record(services.catalog.conn(), record)
+            conn = services.catalog.conn()
+            existing = conn.execute("SELECT account, root_folder_id FROM drive_state WHERE id = 1").fetchone()
+            if existing is not None and (
+                (existing["account"] and existing["account"] != record.account)
+                or (existing["root_folder_id"] and existing["root_folder_id"] != record.root_folder_id)
+            ):
+                reset_drive_catalog(conn, blobs=services.blobs, thumbs=services.thumbs)
+            save_oauth_record(conn, record)
             client = self._build_google_client(services.catalog, record)
             self._attach_drive_services(services, client)
             if services.drive_poller is not None:
@@ -397,8 +411,10 @@ class AppState:
             if services.drive_poller is not None:
                 services.drive_poller.stop()
                 services.drive_poller = None
-            record = load_oauth_record(services.catalog.conn())
-            delete_oauth_record(services.catalog.conn())
+            conn = services.catalog.conn()
+            record = load_oauth_record(conn)
+            delete_oauth_record(conn)
+            reset_drive_catalog(conn, blobs=services.blobs, thumbs=services.thumbs)
             self._drive = None
             services.drive = None
             services.drive_reader = None

@@ -181,7 +181,7 @@ def build_auth_flow(
             "response_type": "code",
             "scope": " ".join(scopes),
             "access_type": "offline",
-            "prompt": "consent",
+            "prompt": "select_account consent",
             "state": state,
             "code_challenge": _pkce_challenge(verifier),
             "code_challenge_method": "S256",

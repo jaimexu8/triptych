@@ -81,6 +81,8 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 ./triptych mount-root add <path>    # let Triptych see another folder (e.g. an external drive)
 ```
 
+Triptych opens at `http://127.0.0.1:8000`, or at the next free port if something else is using 8000; the launcher prints the address it chose.
+
 Local folders added in Settings must sit inside a mount root. Folders must be real paths, not symbolic links.
 
 ### Development

@@ -290,13 +290,14 @@ port_in_use() {
 }
 
 pick_port() {
-  if [ "$MODE" = normal ]; then
-    port_in_use "$NORMAL_PORT" && die "port $NORMAL_PORT is already in use"
-    PORT=$NORMAL_PORT
-    return
-  fi
-  PORT=$DEV_FIRST_PORT
-  while port_in_use "$PORT"; do PORT=$((PORT + 1)); done
+  local first=$DEV_FIRST_PORT
+  if [ "$MODE" = normal ]; then first=$NORMAL_PORT; fi
+  PORT=$first
+  while port_in_use "$PORT"; do
+    PORT=$((PORT + 1))
+    if [ "$PORT" -ge $((first + 100)) ]; then die "ports $first-$((PORT - 1)) are all in use"; fi
+  done
+  if [ "$PORT" != "$first" ]; then echo "Port $first is in use; using $PORT instead."; fi
 }
 
 open_browser() {
@@ -590,6 +591,11 @@ main() {
     mount-root)
       if [ "$dev" = 1 ]; then configure dev; else configure normal; fi
       cmd_mount_root "${first:-list}" "$second"
+      ;;
+    _pick-port)
+      if [ "$dev" = 1 ]; then configure dev; else configure normal; fi
+      pick_port
+      echo "$PORT"
       ;;
     _drain-trash)
       if [ "$dev" = 1 ]; then configure dev; else configure normal; fi

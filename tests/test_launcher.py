@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import platform
+import socket
 import stat
 import subprocess
 from pathlib import Path
@@ -193,3 +195,22 @@ def test_launcher_drain_trash_moves_valid_entries_and_removes_handoff(home: Path
     assert (os_trash / trashed.name).read_bytes() == b"img-bytes"
     # Safety check: paths outside .triptych/trash/ are never touched.
     assert untouched.read_bytes() == b"keep-me"
+
+
+def test_normal_instance_moves_to_the_next_free_port_when_8000_is_taken(home: Path, tmp_path: Path) -> None:
+    with contextlib.ExitStack() as held:
+        for port in (8000, 8001):
+            sock = held.enter_context(socket.socket())
+            with contextlib.suppress(OSError):
+                sock.bind(("127.0.0.1", port))
+                sock.listen()
+
+        result = run(home, tmp_path, "_pick-port")
+
+        assert result.returncode == 0, result.stderr
+        lines = result.stdout.splitlines()
+        assert lines[0] == f"Port 8000 is in use; using {lines[-1]} instead."
+        chosen = int(lines[-1])
+        assert chosen >= 8002
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", chosen))

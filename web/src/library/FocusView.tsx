@@ -7,6 +7,7 @@ import { Loading } from "./Loading";
 import { BROWSER_IMAGE, fileUrl, thumbUrl } from "./media";
 import { type Box, layoutNeighbors, type NeighborLayout } from "./neighborLayout";
 import type { PagedList } from "./pagedList";
+import { AHEAD, BEHIND, type Direction, preloadable, preloader, preloadOrder } from "./preload";
 import type { BrowsePage, FolderPreview, Item, MediaInfo, MediaItem, Tag, TagGroup } from "./types";
 
 interface Props {
@@ -33,12 +34,6 @@ export function mediaSource(info: MediaInfo): string {
   return fileUrl(info.id);
 }
 
-function prefetch(item: Item | undefined): void {
-  if (item?.kind === "media" && !item.defer_load && item.type === "image" && BROWSER_IMAGE.has(item.ext)) {
-    new Image().src = fileUrl(item.id);
-  }
-}
-
 export function FocusView({
   list,
   index,
@@ -59,11 +54,26 @@ export function FocusView({
   const prev = list.item(index - 1);
   const next = list.item(index + 1);
 
+  const lastIndex = useRef(index);
+  const direction = useRef<Direction>(1);
+
   useEffect(() => {
-    list.ensure(Math.max(0, index - 1), index + 1);
-    prefetch(list.item(index + 1));
-    prefetch(list.item(index - 1));
+    if (index !== lastIndex.current) direction.current = index > lastIndex.current ? 1 : -1;
+    lastIndex.current = index;
+    list.ensure(Math.max(0, index - BEHIND), index + AHEAD);
+    const ids = preloadOrder(index, direction.current, list.total)
+      .map((i) => list.item(i))
+      .filter(preloadable)
+      .map((m) => m.id);
+    if (item?.kind === "media") preloader.want(item.id, ids);
   }, [list, index, item]);
+
+  useEffect(
+    () => () => {
+      preloader.clear();
+    },
+    [],
+  );
 
   if (!item) return <div className="focus" />;
   return (
@@ -122,7 +132,7 @@ function useContentSize(ref: RefObject<HTMLElement | null>): Box | null {
 
 function NeighborMedia({ item, box, label, onClick }: { item: MediaItem; box: Box; label: string; onClick: () => void }) {
   const full = item.type === "image" && !item.defer_load && BROWSER_IMAGE.has(item.ext);
-  const src = full ? fileUrl(item.id) : item.has_thumb ? thumbUrl(item) : null;
+  const src = preloader.imageUrl(item.id) ?? (full ? fileUrl(item.id) : item.has_thumb ? thumbUrl(item) : null);
   return (
     <button
       type="button"
@@ -168,7 +178,7 @@ function MediaStage({
   onOpenZip?: ((mediaId: number) => void) | undefined;
   onVideo: (video: HTMLVideoElement | null) => void;
 }) {
-  const [info, setInfo] = useState<MediaInfo | null>(null);
+  const [info, setInfo] = useState<MediaInfo | null>(() => preloader.info(item.id) ?? null);
   const [failed, setFailed] = useState(false);
   const [ready, setReady] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
@@ -185,6 +195,7 @@ function MediaStage({
 
   const reloadInfo = async () => {
     const loaded = await getJson<MediaInfo>(`/api/media/${String(item.id)}`).catch(() => null);
+    if (loaded) preloader.remember(loaded);
     if (loaded && mounted.current) setInfo(loaded);
   };
 
@@ -192,10 +203,11 @@ function MediaStage({
     let cancelled = false;
     getJson<MediaInfo>(`/api/media/${String(item.id)}`)
       .then((loaded) => {
+        preloader.remember(loaded);
         if (!cancelled) setInfo(loaded);
       })
       .catch(() => {
-        if (!cancelled) setFailed(true);
+        if (!cancelled && !preloader.info(item.id)) setFailed(true);
       });
     void send("POST", `/api/media/${String(item.id)}/opened`).catch(() => undefined);
     return () => {
@@ -216,7 +228,7 @@ function MediaStage({
   } else if (info?.view === "image" || info?.view === "display") {
     stage = (
       <img
-        src={mediaSource(info)}
+        src={preloader.imageUrl(info.id) ?? mediaSource(info)}
         alt={info.name}
         onLoad={() => {
           setReady(true);

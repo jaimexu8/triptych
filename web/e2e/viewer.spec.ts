@@ -136,3 +136,27 @@ test("viewer controls, undo, and auto-advance live outside the hotbar", async ({
   await viewer.getByRole("button", { name: /Back/ }).click();
   await expect(viewer).toHaveCount(0);
 });
+
+test("stepping to the next file in the viewer shows it from memory without fetching it again", async ({ page, enter }) => {
+  await openParis(page, enter);
+  await page.getByRole("gridcell", { name: "eiffel.png", exact: true }).dblclick();
+  const strip = page.getByRole("group", { name: "Thumbnails" });
+  await expect(strip.getByRole("button", { name: "eiffel.png" })).toHaveAttribute("aria-current", "true");
+  const preloaded = page.waitForResponse((r) => /\/api\/media\/\d+\/file$/.test(r.url()) && r.ok());
+  await preloaded;
+  await page.waitForLoadState("networkidle");
+
+  const thumb = (await strip.getByRole("button", { name: "louvre.webp" }).locator("img").getAttribute("src")) ?? "";
+  const louvreFile = thumb.replace(/\/thumb$/, "/file");
+  expect(louvreFile).toMatch(/^\/api\/media\/\d+\/file$/);
+  const fetched: string[] = [];
+  page.on("request", (r) => {
+    fetched.push(new URL(r.url()).pathname);
+  });
+  await strip.getByRole("button", { name: "louvre.webp" }).click();
+
+  const stage = page.locator(".focus-stage img").first();
+  await expect(stage).toHaveAttribute("src", /^blob:/);
+  await expect.poll(() => stage.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+  expect(fetched).not.toContain(louvreFile);
+});

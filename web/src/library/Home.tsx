@@ -1531,7 +1531,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         onItemMenu={onItemMenu}
         onOpen={openIndex}
         onBackground={() => {
-          setSelection(EMPTY);
+          advanceTo(null);
           setMenu(null);
         }}
         {...dropProps}
@@ -1551,7 +1551,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         onItemMenu={onItemMenu}
         onOpen={openIndex}
         onBackground={() => {
-          setSelection(EMPTY);
+          advanceTo(null);
           setMenu(null);
         }}
         onRubberBand={onRubberBand}

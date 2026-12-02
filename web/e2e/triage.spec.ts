@@ -219,3 +219,26 @@ test("typing the correct passphrase unlocks automatically without pressing Enter
   await input.pressSequentially("correct-passphrase", { delay: 15 });
   await expect(page.getByRole("navigation", { name: "Library" })).toBeVisible({ timeout: 5_000 });
 });
+
+test("clicking empty space in the file grid clears the selection", async ({ page, enter }) => {
+  await openFolder(page, enter, "Paris");
+  const grid = page.getByRole("grid", { name: "Files" });
+  const rename = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /Rename/ });
+
+  await tile(page, "louvre.webp").click();
+  await expect(tile(page, "louvre.webp")).toHaveAttribute("aria-selected", "true");
+  await expect(rename).toBeEnabled();
+  const box = await grid.boundingBox();
+  if (!box) throw new Error("grid has no box");
+  await grid.click({ position: { x: box.width - 20, y: box.height - 20 } });
+  await expect(tile(page, "louvre.webp")).toHaveAttribute("aria-selected", "false");
+  await expect(tile(page, "louvre.webp")).not.toHaveClass(/focused/);
+  await expect(rename).toBeDisabled();
+
+  await tile(page, "eiffel.png").click();
+  await page.keyboard.press("Delete");
+  await expect(tile(page, "louvre.webp")).toHaveAttribute("aria-selected", "true");
+  await grid.click({ position: { x: box.width - 20, y: box.height - 20 } });
+  await expect(tile(page, "louvre.webp")).toHaveAttribute("aria-selected", "false");
+  await page.keyboard.press("ControlOrMeta+z");
+});

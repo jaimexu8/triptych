@@ -18,6 +18,7 @@ interface Props {
   onToggleTag?: ((mediaId: number, tagId: number) => Promise<void>) | undefined;
   onToggleImportant?: ((mediaId: number, important: boolean) => Promise<void>) | undefined;
   onTagCreated?: ((tag: Tag) => void) | undefined;
+  onOpenZip?: ((mediaId: number) => void) | undefined;
   onVideo: (video: HTMLVideoElement | null) => void;
 }
 
@@ -45,6 +46,7 @@ export function FocusView({
   onToggleTag,
   onToggleImportant,
   onTagCreated,
+  onOpenZip,
   onVideo,
 }: Props) {
   const item = list.item(index);
@@ -72,6 +74,7 @@ export function FocusView({
           onToggleTag={onToggleTag}
           onToggleImportant={onToggleImportant}
           onTagCreated={onTagCreated}
+          onOpenZip={onOpenZip}
           onVideo={onVideo}
         />
       )}
@@ -89,6 +92,7 @@ function MediaStage({
   onToggleTag,
   onToggleImportant,
   onTagCreated,
+  onOpenZip,
   onVideo,
 }: {
   item: MediaItem;
@@ -100,6 +104,7 @@ function MediaStage({
   onToggleTag?: ((mediaId: number, tagId: number) => Promise<void>) | undefined;
   onToggleImportant?: ((mediaId: number, important: boolean) => Promise<void>) | undefined;
   onTagCreated?: ((tag: Tag) => void) | undefined;
+  onOpenZip?: ((mediaId: number) => void) | undefined;
   onVideo: (video: HTMLVideoElement | null) => void;
 }) {
   const [info, setInfo] = useState<MediaInfo | null>(null);
@@ -160,10 +165,28 @@ function MediaStage({
         onTimeUpdate={markActive}
       />
     );
+  } else if (info?.type === "zip") {
+    stage = (
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+        <div className="placeholder" style={{ width: 240 }}>
+          Zip archive
+        </div>
+        {onOpenZip && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenZip(info.id);
+            }}
+          >
+            Open zip as folder
+          </button>
+        )}
+      </div>
+    );
   } else if (info) {
     stage = (
       <div className="placeholder" style={{ width: 240 }}>
-        {info.type === "zip" ? "Zip archive" : info.ext}
+        {info.ext}
       </div>
     );
   }

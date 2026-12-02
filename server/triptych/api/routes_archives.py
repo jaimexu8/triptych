@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
 from triptych.api.http import bytes_response, range_response
-from triptych.library import archives
+from triptych.library import archives, browse
 from triptych.library.archives import ZipBombError, ZipPasswordError
 from triptych.media.formats import MIME, ext_of
 
@@ -39,9 +39,12 @@ def zip_browse(media_id: int, services: ServicesDep) -> dict[str, Any]:
         zf, row = archives.open_zip_archive(services, media_id)
         with zf:
             info = archives.inspect_zip(zf)
+            crumbs = browse.breadcrumb(services.catalog.conn(), row["folder_id"]) if row["folder_id"] else []
             return {
                 "media_id": media_id,
                 "name": row["name"],
+                "folder_id": row["folder_id"],
+                "breadcrumb": crumbs,
                 "counts": info["counts"],
                 "total": info["total"],
                 "total_bytes": info["total_bytes"],
@@ -131,6 +134,32 @@ def extract_archive(
         return res
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Archive not found") from exc
+    except ZipPasswordError as exc:
+        raise HTTPException(status_code=401, detail="Password required") from exc
+    except ZipBombError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Extraction failed: {exc}") from exc
+
+
+class ExtractEntryBody(BaseModel):
+    entry: str
+    password: str | None = None
+
+
+@router.post("/{media_id}/extract-entry")
+def extract_archive_entry(
+    media_id: int,
+    body: ExtractEntryBody,
+    services: ServicesDep,
+    st: StateDep,
+) -> dict[str, Any]:
+    try:
+        res = archives.extract_single_entry(services, media_id, body.entry, password=body.password)
+        st.bump()
+        return res
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Entry not found") from exc
     except ZipPasswordError as exc:
         raise HTTPException(status_code=401, detail="Password required") from exc
     except ZipBombError as exc:

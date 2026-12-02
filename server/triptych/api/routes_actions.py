@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from triptych.api.deps import RequireUnlocked, ServicesDep
+from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
 from triptych.catalog.db import transaction
 from triptych.contained import UnsafePathError
 from triptych.drive.shared import queue_definitions
@@ -163,6 +163,12 @@ def trash(body: ItemsBody, services: ServicesDep) -> dict[str, Any] | JSONRespon
     except _REFUSED as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"batch_id": res["batch_id"], "trashed_count": res["count"]}
+
+
+@router.get("/trash/local")
+def local_trash(services: ServicesDep, st: StateDep) -> dict[str, Any]:
+    summary = actions.local_trash_summary(services)
+    return {**summary, "host_trash": st.config.launcher_trash}
 
 
 @router.get("/jobs")

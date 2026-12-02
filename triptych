@@ -191,9 +191,82 @@ prepare_mounts() {
 compose() {
   TRIPTYCH_IMAGE_TAG="$TAG" TRIPTYCH_DATA_DIR="$DATA_DIR" TRIPTYCH_MOUNTS="${TRIPTYCH_MOUNTS:-}" \
     TRIPTYCH_FIXTURE_DIR="${FIXTURE_DIR:-}" TRIPTYCH_FIXTURE_TARGET="${FIXTURE_TARGET:-}" \
-    TRIPTYCH_FAKE_DRIVE="${FAKE_DRIVE_TARGET:-}" \
+    TRIPTYCH_FAKE_DRIVE="${FAKE_DRIVE_TARGET:-}" TRIPTYCH_LAUNCHER_TRASH=1 \
     TRIPTYCH_TOKEN="${TOKEN:-unset}" TRIPTYCH_UID="$(id -u)" TRIPTYCH_GID="$(id -g)" \
     docker compose --project-directory "$ROOT" -p "$PROJECT" "${COMPOSE_FILES[@]}" "$@"
+}
+
+move_to_os_trash() {
+  local item="$1"
+  [ -e "$item" ] || return 0
+  if [ -n "${TRIPTYCH_TRASH_DIR:-}" ]; then
+    mkdir -p "$TRIPTYCH_TRASH_DIR"
+    local base target n=1
+    base="$(basename "$item")"
+    target="$TRIPTYCH_TRASH_DIR/$base"
+    while [ -e "$target" ]; do
+      target="$TRIPTYCH_TRASH_DIR/${base}.${n}"
+      n=$((n + 1))
+    done
+    mv -- "$item" "$target"
+    return 0
+  fi
+  if [ "$(uname)" = Darwin ]; then
+    if command -v osascript >/dev/null; then
+      osascript -e 'on run argv' -e 'tell application "Finder" to delete POSIX file (item 1 of argv)' -e 'end run' "$item" >/dev/null 2>&1 && return 0
+    fi
+    local trash="$HOME/.Trash"
+    mkdir -p "$trash"
+    local base target n=1
+    base="$(basename "$item")"
+    target="$trash/$base"
+    while [ -e "$target" ]; do
+      target="$trash/${base}.${n}"
+      n=$((n + 1))
+    done
+    mv -- "$item" "$target"
+  elif is_wsl && command -v wslpath >/dev/null && command -v powershell.exe >/dev/null; then
+    local winpath
+    winpath="$(wslpath -w "$item")"
+    if [ -d "$item" ]; then
+      powershell.exe -NoProfile -NonInteractive -Command \
+        "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(\$env:TRIPTYCH_ITEM, 'OnlyErrorDialogs', 'SendToRecycleBin')" \
+        TRIPTYCH_ITEM="$winpath" >/dev/null 2>&1 || rm -rf -- "$item"
+    else
+      powershell.exe -NoProfile -NonInteractive -Command \
+        "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(\$env:TRIPTYCH_ITEM, 'OnlyErrorDialogs', 'SendToRecycleBin')" \
+        TRIPTYCH_ITEM="$winpath" >/dev/null 2>&1 || rm -f -- "$item"
+    fi
+  elif command -v gio >/dev/null; then
+    gio trash -- "$item" >/dev/null 2>&1 || rm -rf -- "$item"
+  elif command -v trash-put >/dev/null; then
+    trash-put -- "$item" >/dev/null 2>&1 || rm -rf -- "$item"
+  else
+    local trash="${XDG_DATA_HOME:-$HOME/.local/share}/Trash/files"
+    mkdir -p "$trash"
+    local base target n=1
+    base="$(basename "$item")"
+    target="$trash/$base"
+    while [ -e "$target" ]; do
+      target="$trash/${base}.${n}"
+      n=$((n + 1))
+    done
+    mv -- "$item" "$target"
+  fi
+}
+
+drain_quit_trash() {
+  local handoff="$DATA_DIR/.quit-trash"
+  [ -f "$handoff" ] || return 0
+  local item
+  while IFS= read -r -d '' item; do
+    case "$item" in
+      */.triptych/trash/*)
+        [ -L "$item" ] || move_to_os_trash "$item" || true
+        ;;
+    esac
+  done <"$handoff"
+  rm -f "$handoff"
 }
 
 ensure_image() {
@@ -278,7 +351,7 @@ start() {
   ensure_image "$force"
   pick_port
   TOKEN="$(od -An -tx1 -N32 /dev/urandom | LC_ALL=C tr -d ' \n')"
-  trap 'rm -f "$DATA_DIR/.restart-requested"; stop_container; exit 130' INT TERM
+  trap 'rm -f "$DATA_DIR/.restart-requested"; stop_container; drain_quit_trash; exit 130' INT TERM
   local opened=0 status
   while true; do
     rm -f "$DATA_DIR/.restart-requested"
@@ -298,6 +371,7 @@ start() {
     fi
     status=0
     wait "$RUN_PID" || status=$?
+    drain_quit_trash
     if [ -f "$DATA_DIR/.restart-requested" ]; then
       echo "Restarting with the new mount roots…"
       continue
@@ -516,6 +590,10 @@ main() {
     mount-root)
       if [ "$dev" = 1 ]; then configure dev; else configure normal; fi
       cmd_mount_root "${first:-list}" "$second"
+      ;;
+    _drain-trash)
+      if [ "$dev" = 1 ]; then configure dev; else configure normal; fi
+      drain_quit_trash
       ;;
     -h | --help | help) usage ;;
     *) usage; exit 2 ;;

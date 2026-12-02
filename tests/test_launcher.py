@@ -169,3 +169,27 @@ def test_mount_root_under_private_tmp_does_not_warn(home: Path, tmp_path: Path) 
         assert "Docker Desktop file sharing has hung" not in result.stderr
     finally:
         scratch.rmdir()
+
+
+def test_launcher_drain_trash_moves_valid_entries_and_removes_handoff(home: Path, tmp_path: Path) -> None:
+    album = tmp_path / "My Album"
+    trash_dir = album / ".triptych" / "trash"
+    trash_dir.mkdir(parents=True)
+    trashed = trash_dir / "1234_photo with spaces.jpg"
+    trashed.write_bytes(b"img-bytes")
+    untouched = tmp_path / "outside.jpg"
+    untouched.write_bytes(b"keep-me")
+
+    data_dir = home / "Triptych"
+    data_dir.mkdir(mode=0o700)
+    handoff = data_dir / ".quit-trash"
+    handoff.write_bytes(f"{trashed}\x00{untouched}\x00".encode())
+
+    os_trash = tmp_path / "os-trash"
+    result = run(home, tmp_path, "_drain-trash", env_extra={"TRIPTYCH_TRASH_DIR": str(os_trash)})
+    assert result.returncode == 0, result.stderr
+    assert not handoff.exists()
+    assert not trashed.exists()
+    assert (os_trash / trashed.name).read_bytes() == b"img-bytes"
+    # Safety check: paths outside .triptych/trash/ are never touched.
+    assert untouched.read_bytes() == b"keep-me"

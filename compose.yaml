@@ -8,6 +8,7 @@ services:
     environment:
       TRIPTYCH_TOKEN: ${TRIPTYCH_TOKEN:?the launcher sets a session token}
       TRIPTYCH_MOUNTS: ${TRIPTYCH_MOUNTS:?the launcher maps the mount roots}
+      TRIPTYCH_LAUNCHER_TRASH: ${TRIPTYCH_LAUNCHER_TRASH:-0}
     volumes:
       - ${TRIPTYCH_DATA_DIR:?the launcher sets the data folder}:/data
     tmpfs:

@@ -42,6 +42,10 @@ class Passphrase(BaseModel):
     passphrase: str
 
 
+class QuitBody(BaseModel):
+    empty_trash: bool = True
+
+
 def _authorized(request: Request, token: str) -> bool:
     supplied = request.cookies.get(COOKIE, "")
     return bool(supplied) and hmac.compare_digest(supplied.encode(), token.encode())
@@ -137,8 +141,8 @@ def create_app(config: Config, state: AppState | None = None) -> FastAPI:
             st.touch()
 
     @app.post("/api/quit", status_code=204)
-    def quit_app(request: Request, st: StateDep) -> None:
-        st.quit()
+    def quit_app(request: Request, st: StateDep, body: QuitBody | None = None) -> None:
+        st.quit(empty_trash=body.empty_trash if body is not None else True)
         request.app.state.request_exit()
 
     app.include_router(routes_library.router)

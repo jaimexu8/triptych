@@ -16,6 +16,7 @@ import {
   SingleRenameModal,
 } from "./FileModals";
 import { FocusView } from "./FocusView";
+import { formatBytes } from "./format";
 import { Grid, type GridLayout, type RubberBand } from "./Grid";
 import { bindingOf, resolveKeymap, type ActionId } from "./keymap";
 import { ListView } from "./ListView";
@@ -1170,7 +1171,28 @@ export function Home({ onLock }: { onLock: () => void }) {
   ]);
 
   const quit = useCallback(() => {
-    void send("POST", "/api/quit").finally(onLock);
+    void (async () => {
+      let trashInfo: { count: number; bytes: number; host_trash: boolean };
+      try {
+        trashInfo = await getJson<{ count: number; bytes: number; host_trash: boolean }>("/api/trash/local");
+      } catch {
+        trashInfo = { count: 0, bytes: 0, host_trash: false };
+      }
+      if (trashInfo.count === 0) {
+        void send("POST", "/api/quit", { empty_trash: true }).finally(onLock);
+        return;
+      }
+      const dest = trashInfo.host_trash ? "moved to your OS trash" : "permanently emptied";
+      setConfirm({
+        title: "Empty local trash and quit?",
+        message: `${plural(trashInfo.count, "trashed local item")} (${formatBytes(trashInfo.bytes)}) will be ${dest} and undo history will be cleared. This cannot be undone.`,
+        confirmLabel: "Quit & empty trash",
+        danger: true,
+        onConfirm: () => {
+          void send("POST", "/api/quit", { empty_trash: true }).finally(onLock);
+        },
+      });
+    })();
   }, [onLock]);
 
   const lock = useCallback(() => {

@@ -17,6 +17,7 @@ interface Props {
   loop: boolean;
   muted: boolean;
   neighbors?: boolean;
+  version?: number;
   tags?: Tag[];
   tagGroups?: TagGroup[];
   onToggleTag?: ((mediaId: number, tagId: number) => Promise<void>) | undefined;
@@ -41,6 +42,7 @@ export function FocusView({
   loop,
   muted,
   neighbors = false,
+  version = 0,
   tags = [],
   tagGroups = [],
   onToggleTag,
@@ -79,7 +81,7 @@ export function FocusView({
   return (
     <div className="focus">
       {item.kind === "folder" ? (
-        <FolderSheet key={item.key} folderId={item.id} name={item.name} />
+        <FolderSheet key={item.key} folderId={item.id} name={item.name} version={version} />
       ) : (
         <MediaStage
           key={item.key}
@@ -553,9 +555,28 @@ function InfoPanel({
 
 const SHEET_LIMIT = 300;
 
-function FolderSheet({ folderId, name }: { folderId: number; name: string }) {
+interface FolderTag {
+  id: number;
+  name: string;
+  color: string | null;
+}
+
+function FolderSheet({ folderId, name, version }: { folderId: number; name: string; version: number }) {
   const [preview, setPreview] = useState<FolderPreview | null>(null);
   const [items, setItems] = useState<MediaItem[]>([]);
+  const [folderTags, setFolderTags] = useState<FolderTag[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getJson<{ tags: FolderTag[] }>(`/api/folders/${String(folderId)}`)
+      .then((info) => {
+        if (!cancelled) setFolderTags(info.tags);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [folderId, version]);
 
   useEffect(() => {
     let cancelled = false;
@@ -577,6 +598,16 @@ function FolderSheet({ folderId, name }: { folderId: number; name: string }) {
         <div className="sheet-head" style={{ aspectRatio: "auto", display: "block" }}>
           <strong>{name}</strong> {preview ? `· ${previewSummary(preview)}` : ""}
           {preview && preview.total > SHEET_LIMIT ? ` · showing ${String(SHEET_LIMIT)}` : ""}
+          {folderTags.length > 0 && (
+            <span className="folder-tags" aria-label="Folder tags">
+              {folderTags.map((t) => (
+                <span key={t.id} className="tag-badge active">
+                  {t.color && <span className="dot" style={{ background: t.color }} />}
+                  <span>{t.name}</span>
+                </span>
+              ))}
+            </span>
+          )}
         </div>
         {items.map((m) => (
           <div key={m.key}>{m.has_thumb ? <img src={thumbUrl(m)} alt="" /> : <span className="muted">{m.ext}</span>}</div>

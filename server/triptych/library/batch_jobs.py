@@ -184,20 +184,6 @@ def _chunks[T](items: list[T], size: int | None = None) -> list[list[T]]:
     return [items[i : i + step] for i in range(0, len(items), step)]
 
 
-def resolve_tag_mode(services: Services, media_ids: list[int], tag_id: int, mode: actions.TagMode) -> actions.TagMode:
-    if mode != "toggle" or not media_ids:
-        return mode
-    conn = services.catalog.conn()
-    placeholders = ",".join("?" for _ in media_ids)
-    count = int(
-        conn.execute(
-            f"SELECT count(*) FROM media_tag WHERE tag_id = ? AND media_id IN ({placeholders})",
-            (tag_id, *media_ids),
-        ).fetchone()[0]
-    )
-    return "remove" if count == len(set(media_ids)) else "assign"
-
-
 def _manager(services: Services) -> BatchJobManager:
     mgr = services.batch_jobs
     if mgr is None:
@@ -206,20 +192,29 @@ def _manager(services: Services) -> BatchJobManager:
 
 
 def enqueue_bulk_tag(
-    services: Services, media_ids: list[int], tag_id: int, mode: actions.TagMode
+    services: Services,
+    media_ids: list[int],
+    tag_id: int,
+    mode: actions.TagMode,
+    folder_ids: list[int] | None = None,
 ) -> tuple[dict[str, Any], Literal["assigned", "removed"]]:
-    resolved = resolve_tag_mode(services, media_ids, tag_id, mode)
+    folder_ids = folder_ids or []
+    resolved = actions.resolve_tag_mode(services.catalog.conn(), media_ids, folder_ids, tag_id, mode)
     action_label: Literal["assigned", "removed"] = "assigned" if resolved == "assign" else "removed"
     verb = "Tagging" if resolved == "assign" else "Untagging"
+    total = len(media_ids) + len(folder_ids)
 
     def run(job: BatchJob, is_cancelled: Callable[[], bool], advance: ChunkFn) -> None:
+        if folder_ids:
+            actions.change_tags(services, [], tag_id, resolved, batch_id=job.batch_id, folder_ids=folder_ids)
+            advance(len(folder_ids))
         for chunk in _chunks(media_ids):
             if is_cancelled():
                 return
             actions.change_tags(services, chunk, tag_id, resolved, batch_id=job.batch_id)
             advance(len(chunk))
 
-    snap = _manager(services).submit("tag", f"{verb} {len(media_ids)} items", len(media_ids), run)
+    snap = _manager(services).submit("tag", f"{verb} {total} items", total, run)
     return snap, action_label
 
 

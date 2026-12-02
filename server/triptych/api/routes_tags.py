@@ -55,6 +55,7 @@ class PinTagBody(BaseModel):
 
 class BulkTagBody(BaseModel):
     media_ids: list[int]
+    folder_ids: list[int] = []
     tag_id: int
     action: Literal["assign", "remove", "toggle"] = "toggle"
     background: bool | None = None
@@ -196,23 +197,27 @@ def get_media_tags(media_id: int, services: ServicesDep) -> dict[str, Any]:
 
 class TagStateBody(BaseModel):
     media_ids: list[int]
+    folder_ids: list[int] = []
 
 
 @router.post("/tags/state")
 def tag_state(body: TagStateBody, services: ServicesDep) -> dict[str, list[int]]:
-    full, partial = tags.selection_state(services.catalog.conn(), body.media_ids)
+    full, partial = tags.selection_state(services.catalog.conn(), body.media_ids, body.folder_ids)
     return {"all": full, "some": partial}
 
 
 @router.post("/tags/bulk", response_model=None)
 def bulk_tag(body: BulkTagBody, services: ServicesDep) -> dict[str, Any] | JSONResponse:
-    if batch_jobs.should_background(len(body.media_ids), body.background) and body.media_ids:
-        job, action_label = batch_jobs.enqueue_bulk_tag(services, body.media_ids, body.tag_id, body.action)
+    total = len(body.media_ids) + len(body.folder_ids)
+    if batch_jobs.should_background(total, body.background) and total:
+        job, action_label = batch_jobs.enqueue_bulk_tag(
+            services, body.media_ids, body.tag_id, body.action, body.folder_ids
+        )
         return JSONResponse(
             {"queued": True, "action": action_label, "batch_id": job["batch_id"], "job": job},
             status_code=202,
         )
-    res = actions.change_tags(services, body.media_ids, body.tag_id, body.action)
+    res = actions.change_tags(services, body.media_ids, body.tag_id, body.action, folder_ids=body.folder_ids)
     return {"action": "assigned" if res["assigned"] else "removed", "batch_id": res["batch_id"]}
 
 

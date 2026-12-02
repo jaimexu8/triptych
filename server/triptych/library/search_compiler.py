@@ -207,6 +207,16 @@ class Compiler:
             case _:
                 return "1=1"
 
+    def _tagged(self, tag_ids: list[int]) -> str:
+        placeholders = ",".join("?" for _ in tag_ids)
+        self.params.extend([*tag_ids, *tag_ids])
+        return (
+            f"(m.id IN (SELECT media_id FROM media_tag WHERE tag_id IN ({placeholders})) OR EXISTS ("
+            "SELECT 1 FROM folder_tag ft JOIN folder f ON f.id = ft.folder_id "
+            f"WHERE ft.tag_id IN ({placeholders}) AND f.source = m.source AND f.local_folder_id IS m.local_folder_id "
+            "AND (f.rel_path = '' OR substr(m.rel_path, 1, length(f.rel_path) + 1) = f.rel_path || '/')))"
+        )
+
     def _compile_flag(self, name: str) -> str:
         match name:
             case "favorite" | "important":
@@ -321,24 +331,12 @@ class Compiler:
                 # Equals: in date range
                 self.params.extend([start_ms, end_ms])
                 return f"({col} >= ? AND {col} < ?)"
-            case "tag":
-                tag_ids = _find_tag_ids(self.conn, value)
+            case "tag" | "group":
+                tag_ids = _find_tag_ids(self.conn, value) if field == "tag" else _find_group_tag_ids(self.conn, value)
                 if not tag_ids:
                     return "0=1" if norm_op == "=" else "1=1"
-                placeholders = ",".join("?" for _ in tag_ids)
-                self.params.extend(tag_ids)
-                if norm_op == "!=":
-                    return f"m.id NOT IN (SELECT media_id FROM media_tag WHERE tag_id IN ({placeholders}))"
-                return f"m.id IN (SELECT media_id FROM media_tag WHERE tag_id IN ({placeholders}))"
-            case "group":
-                tag_ids = _find_group_tag_ids(self.conn, value)
-                if not tag_ids:
-                    return "0=1" if norm_op == "=" else "1=1"
-                placeholders = ",".join("?" for _ in tag_ids)
-                self.params.extend(tag_ids)
-                if norm_op == "!=":
-                    return f"m.id NOT IN (SELECT media_id FROM media_tag WHERE tag_id IN ({placeholders}))"
-                return f"m.id IN (SELECT media_id FROM media_tag WHERE tag_id IN ({placeholders}))"
+                clause = self._tagged(tag_ids)
+                return f"NOT {clause}" if norm_op == "!=" else clause
             case "in":
                 if value.lower() == "here" and self.current_folder_id is not None:
                     self.params.append(self.current_folder_id)

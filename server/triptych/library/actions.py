@@ -927,7 +927,8 @@ def _subtree(conn: Connection, folder: sqlite3.Row) -> tuple[list[State], list[S
     rel = folder["rel_path"]
     folders = conn.execute(
         f"""
-        SELECT id, parent_id, source, local_folder_id, drive_folder_id, drive_parent_id, rel_path, name, important
+        SELECT id, parent_id, source, local_folder_id, drive_folder_id, drive_parent_id, rel_path, name, important,
+               (SELECT json_group_array(tag_id) FROM folder_tag WHERE folder_id = folder.id) AS tag_ids
         FROM folder WHERE source = ? AND local_folder_id IS ? AND (id = ? OR {_UNDER})
         ORDER BY length(rel_path)
         """,
@@ -937,7 +938,8 @@ def _subtree(conn: Connection, folder: sqlite3.Row) -> tuple[list[State], list[S
         f"SELECT id, folder_id, status FROM media WHERE source = ? AND local_folder_id IS ? AND {_UNDER}",
         (*scope, *_under(rel)),
     ).fetchall()
-    return [dict(r) for r in folders], [dict(r) for r in media]
+    folder_states = [{**dict(r), "tag_ids": json.loads(r["tag_ids"])} for r in folders]
+    return folder_states, [dict(r) for r in media]
 
 
 def _trash_dir(services: Services, local_folder_id: int) -> Path:
@@ -1000,6 +1002,10 @@ def _restore_from_trash(services: Services, state: State) -> None:
             )
             for f in state["folders"]
         ],
+    )
+    conn.executemany(
+        "INSERT OR IGNORE INTO folder_tag (folder_id, tag_id) SELECT ?, id FROM tag WHERE id = ?",
+        [(f["id"], t) for f in state["folders"] for t in f.get("tag_ids", [])],
     )
     conn.executemany(
         "UPDATE media SET folder_id = ?, status = ? WHERE id = ?",
@@ -1126,6 +1132,15 @@ def _tag_sets(conn: Connection, media_ids: list[int]) -> dict[int, list[int]]:
     return sets
 
 
+def resolve_tag_mode(
+    conn: Connection, media_ids: list[int], folder_ids: list[int], tag_id: int, mode: TagMode
+) -> Literal["assign", "remove"]:
+    if mode != "toggle":
+        return mode
+    full, _ = tags.selection_state(conn, media_ids, folder_ids)
+    return "remove" if tag_id in full else "assign"
+
+
 @_serialized
 def change_tags(
     services: Services,
@@ -1133,23 +1148,29 @@ def change_tags(
     tag_id: int,
     mode: TagMode,
     batch_id: str | None = None,
+    *,
+    folder_ids: list[int] | None = None,
 ) -> dict[str, Any]:
     conn = services.catalog.conn()
     stores = services.folder_stores
-    if not media_ids:
+    folder_ids = folder_ids or []
+    if not media_ids and not folder_ids:
         return {"batch_id": None, "assigned": False}
+    resolved = resolve_tag_mode(conn, media_ids, folder_ids, tag_id, mode)
+    assigned = resolved == "assign"
     before = _tag_sets(conn, media_ids)
-    if mode == "toggle":
-        assigned = tags.toggle_tag(conn, media_ids, tag_id, stores)
-    elif mode == "assign":
+    before_folders = tags.folder_tag_ids(conn, folder_ids)
+    if assigned:
         tags.assign_tags(conn, media_ids, [tag_id], stores)
-        assigned = True
+        tags.assign_folder_tags(conn, folder_ids, [tag_id])
     else:
         tags.remove_tags(conn, media_ids, [tag_id], stores)
-        assigned = False
+        tags.remove_folder_tags(conn, folder_ids, [tag_id])
     after = _tag_sets(conn, media_ids)
+    after_folders = tags.folder_tag_ids(conn, folder_ids)
     changed = [mid for mid in media_ids if before[mid] != after[mid]]
-    if not changed:
+    changed_folders = [fid for fid in folder_ids if before_folders[fid] != after_folders[fid]]
+    if not changed and not changed_folders:
         return {"batch_id": None, "assigned": assigned}
     bid = batch_id or generate_batch_id()
     with transaction(conn):
@@ -1165,12 +1186,26 @@ def change_tags(
             )
             row = conn.execute("SELECT source, drive_file_id FROM media WHERE id = ?", (mid,)).fetchone()
             if row and row["source"] == "drive" and row["drive_file_id"]:
-                before_uids = uids_for(conn, before[mid])
-                after_uids = uids_for(conn, after[mid])
-                current_props = encode_tags(before_uids, {})
-                props_diff = encode_tags(after_uids, current_props)
-                enqueue(conn, "props", target=row["drive_file_id"], properties=props_diff)
+                _queue_drive_tags(conn, row["drive_file_id"], before[mid], after[mid])
+        for fid in changed_folders:
+            log_action(
+                conn,
+                bid,
+                "tag",
+                None,
+                fid,
+                before={"folder_id": fid, "tag_ids": before_folders[fid]},
+                after={"folder_id": fid, "tag_ids": after_folders[fid]},
+            )
+            row = conn.execute("SELECT source, drive_folder_id FROM folder WHERE id = ?", (fid,)).fetchone()
+            if row and row["source"] == "drive" and row["drive_folder_id"]:
+                _queue_drive_tags(conn, row["drive_folder_id"], before_folders[fid], after_folders[fid])
     return {"batch_id": bid, "assigned": assigned}
+
+
+def _queue_drive_tags(conn: Connection, drive_id: str, before: list[int], after: list[int]) -> None:
+    current_props = encode_tags(uids_for(conn, before), {})
+    enqueue(conn, "props", target=drive_id, properties=encode_tags(uids_for(conn, after), current_props))
 
 
 def _set_tags(conn: Connection, media_id: int, tag_ids: list[int]) -> None:
@@ -1294,17 +1329,23 @@ def _apply(services: Services, e: sqlite3.Row, *, undo: bool, pending: _Pending)
         else:
             _make_folder(services, after, recreate=True)
     elif action == "tag" and target:
-        _set_tags(conn, target["media_id"], target["tag_ids"])
-        pending.media.add(int(target["media_id"]))
-        row = conn.execute("SELECT source, drive_file_id FROM media WHERE id = ?", (target["media_id"],)).fetchone()
-        if row and row["source"] == "drive" and row["drive_file_id"]:
-            before_ids: list[int] = [int(t) for t in current.get("tag_ids", [])] if current else []
-            after_ids: list[int] = [int(t) for t in target.get("tag_ids", [])]
-            before_uids = uids_for(conn, before_ids)
-            after_uids = uids_for(conn, after_ids)
-            current_props = encode_tags(before_uids, {})
-            props_diff = encode_tags(after_uids, current_props)
-            enqueue(conn, "props", target=row["drive_file_id"], properties=props_diff)
+        before_ids: list[int] = [int(t) for t in current.get("tag_ids", [])] if current else []
+        after_ids: list[int] = [int(t) for t in target.get("tag_ids", [])]
+        if "folder_id" in target:
+            if conn.execute("SELECT 1 FROM folder WHERE id = ?", (target["folder_id"],)).fetchone() is None:
+                raise SkipEntryError("the folder is gone")
+            tags.set_folder_tags(conn, target["folder_id"], after_ids)
+            row = conn.execute(
+                "SELECT source, drive_folder_id FROM folder WHERE id = ?", (target["folder_id"],)
+            ).fetchone()
+            if row and row["source"] == "drive" and row["drive_folder_id"]:
+                _queue_drive_tags(conn, row["drive_folder_id"], before_ids, after_ids)
+        else:
+            _set_tags(conn, target["media_id"], after_ids)
+            pending.media.add(int(target["media_id"]))
+            row = conn.execute("SELECT source, drive_file_id FROM media WHERE id = ?", (target["media_id"],)).fetchone()
+            if row and row["source"] == "drive" and row["drive_file_id"]:
+                _queue_drive_tags(conn, row["drive_file_id"], before_ids, after_ids)
     elif action == "important" and target:
         if "media_id" in target:
             conn.execute("UPDATE media SET important = ? WHERE id = ?", (int(target["important"]), target["media_id"]))

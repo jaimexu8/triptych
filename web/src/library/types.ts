@@ -19,6 +19,7 @@ export interface FolderItem {
   name: string;
   unavailable: boolean;
   important: boolean;
+  tag_count: number;
 }
 
 export interface MediaItem {

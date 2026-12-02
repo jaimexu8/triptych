@@ -27,6 +27,7 @@ function makeFolder(id: number): FolderItem {
     name: `Folder ${String(id)}`,
     unavailable: false,
     important: false,
+    tag_count: 0,
   };
 }
 

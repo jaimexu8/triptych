@@ -301,6 +301,15 @@ class DriveSync:
                     scan,
                 ),
             )
+            row = conn.execute("SELECT id FROM folder WHERE drive_folder_id = ?", (file.id,)).fetchone()
+            if row is not None:
+                wanted = {tag_map[u] for u in decode_tags(file.app_properties) if u in tag_map}
+                current = {
+                    int(r["tag_id"])
+                    for r in conn.execute("SELECT tag_id FROM folder_tag WHERE folder_id = ?", (row["id"],))
+                }
+                if wanted != current:
+                    tags.set_folder_tags(conn, int(row["id"]), sorted(wanted))
             return
         media_type = file.media_type
         if media_type is None:

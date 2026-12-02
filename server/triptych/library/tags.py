@@ -336,6 +336,10 @@ def merge_tags(conn: Connection, source_tag_id: int, target_tag_id: int) -> int:
             (target_tag_id, source_tag_id),
         )
         affected = cur.rowcount
+        conn.execute(
+            "INSERT OR IGNORE INTO folder_tag (folder_id, tag_id) SELECT folder_id, ? FROM folder_tag WHERE tag_id = ?",
+            (target_tag_id, source_tag_id),
+        )
         conn.execute("DELETE FROM tag WHERE id = ?", (source_tag_id,))
         queue_definitions(conn)
     recompute_importance(conn)
@@ -409,19 +413,85 @@ def get_media_tags(conn: Connection, media_id: int) -> list[dict[str, Any]]:
     ]
 
 
-def selection_state(conn: Connection, media_ids: list[int]) -> tuple[list[int], list[int]]:
-    if not media_ids:
+def selection_state(
+    conn: Connection, media_ids: list[int], folder_ids: list[int] | None = None
+) -> tuple[list[int], list[int]]:
+    folder_ids = folder_ids or []
+    if not media_ids and not folder_ids:
         return [], []
-    placeholders = ",".join("?" for _ in media_ids)
+    counts: dict[int, int] = {}
+    for table, key, ids in (("media_tag", "media_id", media_ids), ("folder_tag", "folder_id", folder_ids)):
+        if not ids:
+            continue
+        placeholders = ",".join("?" for _ in ids)
+        for r in conn.execute(
+            f"SELECT tag_id, count(*) AS n FROM {table} WHERE {key} IN ({placeholders}) GROUP BY tag_id",
+            tuple(ids),
+        ):
+            counts[int(r["tag_id"])] = counts.get(int(r["tag_id"]), 0) + int(r["n"])
+    total = len(set(media_ids)) + len(set(folder_ids))
+    ordered = sorted(counts)
+    return [t for t in ordered if counts[t] == total], [t for t in ordered if counts[t] < total]
+
+
+def folder_tag_ids(conn: Connection, folder_ids: list[int]) -> dict[int, list[int]]:
+    sets: dict[int, list[int]] = {fid: [] for fid in folder_ids}
+    if not folder_ids:
+        return sets
+    placeholders = ",".join("?" for _ in folder_ids)
+    for r in conn.execute(
+        f"SELECT folder_id, tag_id FROM folder_tag WHERE folder_id IN ({placeholders}) ORDER BY tag_id",
+        tuple(folder_ids),
+    ):
+        sets[int(r["folder_id"])].append(int(r["tag_id"]))
+    return sets
+
+
+def get_folder_tags(conn: Connection, folder_id: int) -> list[dict[str, Any]]:
     rows = conn.execute(
-        f"""
-        SELECT tag_id, count(*) AS n FROM media_tag
-        WHERE media_id IN ({placeholders}) GROUP BY tag_id ORDER BY tag_id
-        """,
-        tuple(media_ids),
+        "SELECT t.id, t.name FROM folder_tag ft JOIN tag t ON t.id = ft.tag_id WHERE ft.folder_id = ? "
+        "ORDER BY t.name COLLATE NOCASE",
+        (folder_id,),
     ).fetchall()
-    total = len(set(media_ids))
-    return [int(r["tag_id"]) for r in rows if r["n"] == total], [int(r["tag_id"]) for r in rows if r["n"] < total]
+    return [{"id": int(r["id"]), "name": r["name"], "color": effective_tag_color(conn, int(r["id"]))} for r in rows]
+
+
+def assign_folder_tags(conn: Connection, folder_ids: list[int], tag_ids: list[int]) -> None:
+    if not folder_ids or not tag_ids:
+        return
+    placeholders = ",".join("?" for _ in folder_ids)
+    with transaction(conn):
+        for tid in tag_ids:
+            group = conn.execute(
+                "SELECT t.group_id, g.exclusive FROM tag t LEFT JOIN tag_group g ON g.id = t.group_id WHERE t.id = ?",
+                (tid,),
+            ).fetchone()
+            if group and group["exclusive"] and group["group_id"]:
+                conn.execute(
+                    f"""
+                    DELETE FROM folder_tag
+                    WHERE folder_id IN ({placeholders})
+                      AND tag_id IN (SELECT id FROM tag WHERE group_id = ? AND id != ?)
+                    """,
+                    (*folder_ids, group["group_id"], tid),
+                )
+            conn.executemany(
+                "INSERT OR IGNORE INTO folder_tag (folder_id, tag_id) VALUES (?, ?)", [(f, tid) for f in folder_ids]
+            )
+
+
+def remove_folder_tags(conn: Connection, folder_ids: list[int], tag_ids: list[int]) -> None:
+    if not folder_ids or not tag_ids:
+        return
+    with transaction(conn):
+        conn.executemany(
+            "DELETE FROM folder_tag WHERE folder_id = ? AND tag_id = ?", [(f, t) for f in folder_ids for t in tag_ids]
+        )
+
+
+def set_folder_tags(conn: Connection, folder_id: int, tag_ids: list[int]) -> None:
+    conn.execute("DELETE FROM folder_tag WHERE folder_id = ?", (folder_id,))
+    conn.executemany("INSERT INTO folder_tag (folder_id, tag_id) VALUES (?, ?)", [(folder_id, t) for t in tag_ids])
 
 
 def _ensure_tag_uids(conn: Connection) -> None:

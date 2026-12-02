@@ -280,3 +280,35 @@ test("pressing L locks Triptych", async ({ page, enter }) => {
   await expect(page.getByLabel("Passphrase")).toBeVisible();
   expect(locked).toBe(true);
 });
+
+test("a folder can be tagged, and searching the tag finds the files inside it", async ({ page, enter }) => {
+  await enter();
+  await openSettings(page);
+  await page.getByLabel("New tag name").fill("Europe");
+  await page.getByRole("button", { name: "Add tag" }).click();
+  await page.getByRole("region", { name: "Tags" }).getByRole("button", { name: /^Europe/ }).click();
+  await page.getByLabel("Pinned slot").selectOption("2");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toHaveText("Saved tag Europe");
+
+  await openFolder(page, enter);
+  await tile(page, "Paris").click();
+  const chip = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /Europe/ });
+  await page.keyboard.press("2");
+  await expect(toast(page, "Tagged Europe")).toBeVisible();
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
+
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "All files" }).click();
+  await page.getByPlaceholder(/Search or filter/).fill("tag:Europe");
+  await page.keyboard.press("Enter");
+  await expect(tile(page, "eiffel.png")).toBeVisible();
+  await expect(tile(page, "birthday.jpg")).toHaveCount(0);
+
+  await page.getByPlaceholder(/Search or filter/).fill("");
+  await page.keyboard.press("Enter");
+  await openFolder(page, enter);
+  await tile(page, "Paris").click();
+  await page.keyboard.press("2");
+  await expect(toast(page, "Untagged Europe")).toBeVisible();
+  await expect(chip).toHaveAttribute("aria-pressed", "false");
+});

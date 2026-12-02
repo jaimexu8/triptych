@@ -15,7 +15,7 @@ from triptych.catalog.db import Row, transaction
 from triptych.contained import OpenedFile, SourceRoot, UnsafePathError, open_contained_fd
 from triptych.drive.client import DriveError
 from triptych.jobs import Priority
-from triptych.library import browse
+from triptych.library import browse, tags
 from triptych.library.assets import AssetKind, NotGeneratedError
 from triptych.library.indexer import now_ms
 from triptych.media import video
@@ -404,7 +404,8 @@ def folder_info(folder_id: int, services: ServicesDep) -> dict[str, object]:
     )
     if row is None:
         raise HTTPException(status_code=404, detail="no such folder")
-    return {"id": row["id"], "name": row["name"], "parent_id": row["parent_id"]}
+    tag_rows = tags.get_folder_tags(services.catalog.conn(), folder_id)
+    return {"id": row["id"], "name": row["name"], "parent_id": row["parent_id"], "tags": tag_rows}
 
 
 @router.get("/status")

@@ -393,8 +393,11 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     const timer = window.setTimeout(() => {
       void resolveTargets()
         .then((t) =>
-          t.media_ids.length > 0
-            ? send<{ all: number[]; some: number[] }>("POST", "/api/tags/state", { media_ids: t.media_ids })
+          size(t) > 0
+            ? send<{ all: number[]; some: number[] }>("POST", "/api/tags/state", {
+                media_ids: t.media_ids,
+                folder_ids: t.folder_ids,
+              })
             : { all: [], some: [] },
         )
         .then((state) => {
@@ -806,13 +809,14 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   const toggleTag = useCallback(
     async (tagId: number, mediaId?: number) => {
       const t = mediaId !== undefined ? { media_ids: [mediaId], folder_ids: [] } : await resolveTargets();
-      if (t.media_ids.length === 0) return;
+      if (size(t) === 0) return;
       await run(async () => {
         const res = await send<{ action: "assigned" | "removed"; batch_id: string | null; queued?: boolean; job?: BatchJob }>(
           "POST",
           "/api/tags/bulk",
           {
             media_ids: t.media_ids,
+            folder_ids: t.folder_ids,
             tag_id: tagId,
           },
         );
@@ -1572,6 +1576,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           loop={settings.video_loop}
           muted={settings.video_muted}
           neighbors={settings.focus_neighbors}
+          version={version}
           tags={tags}
           tagGroups={tagGroups}
           onSelect={focusAt}

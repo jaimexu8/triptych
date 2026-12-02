@@ -52,7 +52,7 @@ const COLUMNS: Column[] = [
   },
   { id: "duration", label: "Duration", width: 80, render: (item) => formatDuration(media(item)?.duration_ms ?? null) },
   { id: "modified", label: "Modified", width: 170, render: (item) => formatDate(media(item)?.mtime ?? null) },
-  { id: "tags", label: "Tags", width: 70, render: (item) => (media(item)?.tag_count ? String(media(item)?.tag_count) : "") },
+  { id: "tags", label: "Tags", width: 70, render: (item) => (item.tag_count ? String(item.tag_count) : "") },
 ];
 
 interface Props extends ItemHandlers {

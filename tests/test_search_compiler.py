@@ -41,18 +41,18 @@ def test_compile_tag_path_and_shortened(catalog_conn: Connection) -> None:
     # Shortened unique ending
     where, params = compile_query("tag:alice", catalog_conn)
     assert "media_tag WHERE tag_id IN (?)" in where
-    assert params == [1]
+    assert params == [1, 1]
 
     # Full tag path
     where2, params2 = compile_query("tag:People/Family/Alice", catalog_conn)
     assert "media_tag WHERE tag_id IN (?)" in where2
-    assert params2 == [1]
+    assert params2 == [1, 1]
 
 
 def test_compile_tag_group(catalog_conn: Connection) -> None:
     where, params = compile_query("group:People", catalog_conn)
     assert "media_tag WHERE tag_id IN (?)" in where
-    assert params == [1]
+    assert params == [1, 1]
 
 
 def test_compile_size_and_duration(catalog_conn: Connection) -> None:
@@ -89,9 +89,36 @@ def test_compile_negated_quoted_tag_excludes_tagged_media(catalog_conn: Connecti
         assert params == expected_params
         assert "media_fts" not in where
         assert "media_tag WHERE tag_id IN (?)" in where
-        assert params == [3]
+        assert params == [3, 3]
         rows = catalog_conn.execute(
             f"SELECT m.id FROM media m WHERE {where} ORDER BY m.id",
             params,
         ).fetchall()
         assert [int(r["id"]) for r in rows] == [2, 3]
+
+
+def test_tag_filter_matches_files_inside_a_tagged_folder(catalog_conn: Connection) -> None:
+    with catalog_conn:
+        catalog_conn.execute("INSERT INTO tag (id, name) VALUES (9, 'trip')")
+        catalog_conn.execute(
+            "INSERT INTO folder (id, source, rel_path, name, name_key) VALUES "
+            "(50, 'drive', 'Trips', 'Trips', 'trips'), (51, 'drive', 'Trips/Rome', 'Rome', 'rome'), "
+            "(52, 'drive', 'Tripsy', 'Tripsy', 'tripsy')"
+        )
+        catalog_conn.execute("INSERT INTO folder_tag (folder_id, tag_id) VALUES (50, 9)")
+        catalog_conn.execute(
+            "INSERT INTO media (id, source, rel_path, name, name_key, type, ext, mtime, tag_count) VALUES "
+            "(10, 'drive', 'Trips/Rome/a.jpg', 'a.jpg', 'a.jpg', 'image', 'jpg', 1, 0), "
+            "(11, 'drive', 'Tripsy/b.jpg', 'b.jpg', 'b.jpg', 'image', 'jpg', 1, 0), "
+            "(12, 'local', 'Trips/c.jpg', 'c.jpg', 'c.jpg', 'image', 'jpg', 1, 0)"
+        )
+
+    def ids(query: str) -> list[int]:
+        where, params = compile_query(query, catalog_conn)
+        return [
+            int(r[0]) for r in catalog_conn.execute(f"SELECT m.id FROM media m WHERE {where} ORDER BY m.id", params)
+        ]
+
+    assert ids("tag:trip") == [10]
+    assert ids("-tag:trip") == [11, 12]
+    assert ids("is:untagged") == [10, 11, 12]

@@ -8,11 +8,11 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 
 **Library and triage**
 
-- Browse Google Drive and local folders in one grid or list, with thumbnails, hover video reels, and folder previews on hover. `Ctrl`/`Cmd` `+` and `-` change the thumbnail size (`0` resets it).
-- A large media viewer with an optional, collapsible strip of thumbnails for the other files in the folder (`S`), and an option to show the previous and next files beside the current one, at the same size, when their shapes leave room (`N`).
-- Triage with one key per action: tag, mark Favorite (`F`; ★ shown next to the name in the grid and list), rename, move, trash. Every hotkey can be rebound in Settings; press `?` for the cheat sheet. The hotbar hides and reappears from its own place at the bottom of the window (`H`).
+- Browse Google Drive and local folders in one grid or list, with thumbnails and hover video reels. Folders and zips with at least four images or videos show a 2x2 mosaic of evenly spaced contents, and hovering shows a larger preview. `Ctrl`/`Cmd` `+` and `-` change the thumbnail size (`0` resets it).
+- A large media viewer with its controls in a bar above the media, an optional, collapsible strip of thumbnails for the other files in the folder (`S`), and an option to show the previous and next files beside the current one, at the same size, when their shapes leave room (`N`).
+- Triage with one key per action: tag, mark Favorite (`F`; ★ shown next to the name in the grid and list), rename, move, trash. Every hotkey can be rebound in Settings; press `?` for the cheat sheet. The hotbar holds the actions on the selection and hides and reappears from its own place at the bottom of the window (`H`). Auto-advance after an action is toggled from the status bar (`A`).
 - Cut, copy, paste, drag and drop onto folders, batch rename with patterns like `{name}_{n:03}`, and a right-click menu.
-- Full undo and redo for every action, listed in the History panel until you quit.
+- Full undo and redo for every action, from the top bar or the keyboard, listed in the History panel until you quit.
 - Folder and view changes go into browser history, so back/forward and trackpad swipes work.
 
 **Tags, search, and saved views**
@@ -36,7 +36,7 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 **Zip files and duplicates**
 
 - Open a zip as a read-only folder, view entries without extracting, extract one entry, or extract several zips at once.
-- Extraction runs in the background with progress in the status bar. A zip whose contents sit inside one top-level folder extracts straight into a folder named after the zip, without the extra level.
+- Extraction runs in the background with progress in the status bar. The new folder appears at once and fills in as files are extracted, and finished files can be used while the rest extract. A zip whose contents sit inside one top-level folder extracts straight into a folder named after the zip, without the extra level.
 - Extract + archive (`Shift+E`) extracts zips and then moves them to the Drive Archive.
 - Find exact duplicates across local folders and Drive, and clean them up.
 
@@ -47,7 +47,7 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 
 **Privacy and safety**
 
-- The catalog, caches, and logs are encrypted at rest and unlocked by a passphrase (Argon2id key derivation). The vault unlocks as soon as the correct passphrase is typed and locks automatically when idle.
+- The catalog, caches, and logs are encrypted at rest and unlocked by a passphrase (Argon2id key derivation). The vault unlocks as soon as the correct passphrase is typed and locks automatically when idle or when you press `L`.
 - File operations use descriptor-based traversal (`O_NOFOLLOW`, `fstat`) to block symlink and path-traversal attacks.
 - Triptych runs in a Docker container as an unprivileged user and can see only the parent folders you mount (your Downloads folder by default).
 

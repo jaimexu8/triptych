@@ -41,6 +41,7 @@ from triptych.drive.reader import DriveReader
 from triptych.drive.sync import DrivePoller, DriveSync
 from triptych.jobs import Priority, WorkQueue
 from triptych.library.assets import Assets, ReelSettings
+from triptych.library.batch_jobs import BatchJobManager
 from triptych.library.folder_store import FolderStore, FolderUnavailableError, locate, open_vault, salt_id
 from triptych.library.indexer import Indexer, ScanFolder, now_ms
 from triptych.library.warmer import Warmer
@@ -107,11 +108,14 @@ class Services:
     drive_poller: DrivePoller | None = None
     blobs: BlobStore | None = None
     warmer: Warmer | None = None
+    batch_jobs: BatchJobManager | None = None
 
     def reel_settings(self) -> ReelSettings:
         return ReelSettings(int(self.settings["reel_clip_ms"]), int(self.settings["reel_max_clips"]))
 
     def close(self) -> None:
+        if self.batch_jobs is not None:
+            self.batch_jobs.cancel_all()
         if self.drive_poller is not None:
             self.drive_poller.stop()
         if self.watcher is not None:
@@ -268,6 +272,7 @@ class AppState:
         indexer = Indexer(catalog, roots, self.bump, on_indexed, folder_stores=stores)
         watcher = Watcher({k: r.path for k, r in roots.items()}, indexer.post) if self._start_background else None
         warmer = Warmer(catalog, assets, self.bump)
+        batch_jobs = BatchJobManager(work, self.bump)
         services = Services(
             key,
             catalog,
@@ -281,6 +286,7 @@ class AppState:
             current_settings,
             blobs=blobs,
             warmer=warmer,
+            batch_jobs=batch_jobs,
         )
         if active_drive is not None:
             self._attach_drive_services(services, active_drive, reader)

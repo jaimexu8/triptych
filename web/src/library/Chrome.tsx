@@ -498,11 +498,13 @@ interface StatusBarProps {
   status: Status | null;
   drive: DriveStatus | null;
   onShowErrors: () => void;
+  onCancelJob?: (jobId: string) => void;
 }
 
-export function StatusBar({ total, selected, selectedBytes, status, drive, onShowErrors }: StatusBarProps) {
+export function StatusBar({ total, selected, selectedBytes, status, drive, onShowErrors, onCancelJob }: StatusBarProps) {
   let work = "";
-  if (status) {
+  const activeJobs = status?.active_jobs ?? [];
+  if (status && activeJobs.length === 0) {
     if (status.scanning > 0) work = "Looking for files…";
     else if (status.pending > 0) work = `Indexing, ${formatCount(status.pending)} waiting`;
     else if (status.background_jobs > 0) work = `Making previews, ${formatCount(status.background_jobs)} waiting`;
@@ -519,6 +521,24 @@ export function StatusBar({ total, selected, selectedBytes, status, drive, onSho
         </span>
       )}
       <span className="spacer" />
+      {activeJobs.map((job) => (
+        <span key={job.id} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <span>
+            {job.label}: {formatCount(job.done)} / {formatCount(job.total)}
+          </span>
+          <progress value={job.done} max={Math.max(1, job.total)} style={{ width: 72, height: 8 }} />
+          {onCancelJob && (
+            <button
+              type="button"
+              onClick={() => {
+                onCancelJob(job.id);
+              }}
+            >
+              Cancel
+            </button>
+          )}
+        </span>
+      ))}
       {status && status.errors > 0 && (
         <button onClick={onShowErrors}>
           {formatCount(status.errors)} file{status.errors === 1 ? "" : "s"} couldn't be read

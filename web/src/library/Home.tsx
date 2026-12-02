@@ -39,6 +39,7 @@ import { ToastContainer, type ToastInfo } from "./Toast";
 import { type UndoResult, undoMessage } from "./undo";
 import type {
   ActionBatch,
+  BatchJob,
   BrowseParams,
   DriveStatus,
   Item,
@@ -594,6 +595,50 @@ export function Home({ onLock }: { onLock: () => void }) {
     [addToast, refreshAfterAction],
   );
 
+  const [trackedJobIds, setTrackedJobIds] = useState<string[]>([]);
+
+  const trackJob = useCallback((jobId: string) => {
+    setTrackedJobIds((prev) => (prev.includes(jobId) ? prev : [...prev, jobId]));
+  }, []);
+
+  const onCancelJob = useCallback((jobId: string) => {
+    void send<BatchJob>("POST", `/api/jobs/${jobId}/cancel`).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    const active = status?.active_jobs ?? [];
+    const activeSet = new Set(active.map((j) => j.id));
+    const finishedIds = trackedJobIds.filter((id) => !activeSet.has(id));
+    if (finishedIds.length === 0) return;
+    let cancelled = false;
+    for (const id of finishedIds) {
+      void getJson<BatchJob>(`/api/jobs/${id}`)
+        .then((job) => {
+          if (cancelled) return;
+          setTrackedJobIds((prev) => prev.filter((x) => x !== id));
+          list.refresh();
+          checkHistory();
+          loadTagsAndViews();
+          if (job.status === "completed") {
+            addToast(`${job.label} finished`, job.batch_id);
+          } else if (job.status === "cancelled") {
+            addToast(
+              job.done > 0 ? `${job.label} cancelled (${String(job.done)}/${String(job.total)} done)` : `${job.label} cancelled`,
+              job.done > 0 ? job.batch_id : undefined,
+            );
+          } else if (job.status === "failed") {
+            addToast(`${job.label} failed: ${job.error ?? "error"}`);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setTrackedJobIds((prev) => prev.filter((x) => x !== id));
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [status?.active_jobs, trackedJobIds, list, checkHistory, loadTagsAndViews, addToast]);
+
   const toggleImportant = useCallback(
     async (targets?: Targets, nextImportant?: boolean) => {
       const t = targets ?? (await resolveTargets());
@@ -604,25 +649,45 @@ export function Home({ onLock }: { onLock: () => void }) {
       });
       await run(async () => {
         const batches: (string | null)[] = [];
+        let queued = false;
         if (t.media_ids.length > 0) {
-          const r = await send<{ batch_id: string | null }>("POST", "/api/media/important/bulk", {
-            media_ids: t.media_ids,
-            important,
-          });
-          batches.push(r.batch_id);
+          const r = await send<{ batch_id: string | null; queued?: boolean; job?: BatchJob }>(
+            "POST",
+            "/api/media/important/bulk",
+            {
+              media_ids: t.media_ids,
+              important,
+            },
+          );
+          if (r.queued && r.job) {
+            trackJob(r.job.id);
+            queued = true;
+          } else {
+            batches.push(r.batch_id);
+          }
         }
         if (t.folder_ids.length > 0) {
-          const r = await send<{ batch_id: string | null }>("POST", "/api/folders/important", {
-            folder_ids: t.folder_ids,
-            important,
-          });
-          batches.push(r.batch_id);
+          const r = await send<{ batch_id: string | null; queued?: boolean; job?: BatchJob }>(
+            "POST",
+            "/api/folders/important",
+            {
+              folder_ids: t.folder_ids,
+              important,
+            },
+          );
+          if (r.queued && r.job) {
+            trackJob(r.job.id);
+            queued = true;
+          } else {
+            batches.push(r.batch_id);
+          }
         }
         const batch = batches.filter((b): b is string => b !== null).pop();
         if (batch) addToast(important ? `Marked ${plural(size(t), "item")} important` : "Removed Important", batch);
+        else if (queued) addToast("Updating importance in background…");
       }, "Couldn't change importance");
     },
-    [resolveTargets, focusItem, list, run, addToast],
+    [resolveTargets, focusItem, list, run, addToast, trackJob],
   );
 
   const toggleTag = useCallback(
@@ -630,29 +695,47 @@ export function Home({ onLock }: { onLock: () => void }) {
       const t = mediaId !== undefined ? { media_ids: [mediaId], folder_ids: [] } : await resolveTargets();
       if (t.media_ids.length === 0) return;
       await run(async () => {
-        const res = await send<{ action: "assigned" | "removed"; batch_id: string | null }>("POST", "/api/tags/bulk", {
-          media_ids: t.media_ids,
-          tag_id: tagId,
-        });
+        const res = await send<{ action: "assigned" | "removed"; batch_id: string | null; queued?: boolean; job?: BatchJob }>(
+          "POST",
+          "/api/tags/bulk",
+          {
+            media_ids: t.media_ids,
+            tag_id: tagId,
+          },
+        );
         const name = tags.find((tag) => tag.id === tagId)?.name ?? "tag";
-        if (res.batch_id) addToast(`${res.action === "assigned" ? "Tagged" : "Untagged"} ${name}`, res.batch_id);
+        if (res.queued && res.job) {
+          trackJob(res.job.id);
+          addToast(`${res.job.label} in background…`);
+        } else if (res.batch_id) {
+          addToast(`${res.action === "assigned" ? "Tagged" : "Untagged"} ${name}`, res.batch_id);
+        }
         if (res.action === "assigned") advanceTag();
       }, "Couldn't change tags");
       loadTagsAndViews();
     },
-    [resolveTargets, run, tags, addToast, advanceTag, loadTagsAndViews],
+    [resolveTargets, run, tags, addToast, advanceTag, loadTagsAndViews, trackJob],
   );
 
   const trashTargets = useCallback(
     async (t: Targets) => {
       const survivor = survivorAfterRemoval();
       await run(async () => {
-        const res = await send<{ batch_id: string; trashed_count: number }>("POST", "/api/actions/trash", t);
-        addToast(`Moved ${plural(res.trashed_count, "item")} to trash`, res.batch_id);
+        const res = await send<{ batch_id: string; trashed_count: number; queued?: boolean; job?: BatchJob }>(
+          "POST",
+          "/api/actions/trash",
+          t,
+        );
+        if (res.queued && res.job) {
+          trackJob(res.job.id);
+          addToast(`${res.job.label} in background…`);
+        } else {
+          addToast(`Moved ${plural(res.trashed_count, "item")} to trash`, res.batch_id);
+        }
         advanceTo(advances("trash") ? survivor : null);
       }, "Trash failed");
     },
-    [survivorAfterRemoval, run, addToast, advanceTo, advances],
+    [survivorAfterRemoval, run, addToast, advanceTo, advances, trackJob],
   );
 
   const trashSelected = useCallback(async () => {
@@ -707,11 +790,29 @@ export function Home({ onLock }: { onLock: () => void }) {
       await run(async () => {
         const body = { ...t, target_folder_id: folderId };
         if (copy) {
-          const res = await send<{ batch_id: string; copied_count: number }>("POST", "/api/actions/copy", body);
-          addToast(`Copied ${plural(res.copied_count, "item")}`, res.batch_id);
+          const res = await send<{ batch_id: string; copied_count: number; queued?: boolean; job?: BatchJob }>(
+            "POST",
+            "/api/actions/copy",
+            body,
+          );
+          if (res.queued && res.job) {
+            trackJob(res.job.id);
+            addToast(`${res.job.label} in background…`);
+          } else {
+            addToast(`Copied ${plural(res.copied_count, "item")}`, res.batch_id);
+          }
         } else {
-          const res = await send<{ batch_id: string; moved_count: number }>("POST", "/api/actions/move", body);
-          addToast(`Moved ${plural(res.moved_count, "item")}`, res.batch_id);
+          const res = await send<{ batch_id: string; moved_count: number; queued?: boolean; job?: BatchJob }>(
+            "POST",
+            "/api/actions/move",
+            body,
+          );
+          if (res.queued && res.job) {
+            trackJob(res.job.id);
+            addToast(`${res.job.label} in background…`);
+          } else {
+            addToast(`Moved ${plural(res.moved_count, "item")}`, res.batch_id);
+          }
           if (nav.view === "folder" && nav.folderId !== folderId && !nav.flat) {
             advanceTo(advances("move") ? survivor : null);
           }
@@ -719,7 +820,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         rememberTarget(folderId);
       }, copy ? "Copy failed" : "Move failed");
     },
-    [survivorAfterRemoval, run, addToast, nav, advanceTo, advances, rememberTarget],
+    [survivorAfterRemoval, run, addToast, nav, advanceTo, advances, rememberTarget, trackJob],
   );
 
   const toClipboard = useCallback(
@@ -1439,6 +1540,7 @@ export function Home({ onLock }: { onLock: () => void }) {
         selectedBytes={selectedCount > 0 ? summary.bytes : 0}
         status={status}
         drive={drive}
+        onCancelJob={onCancelJob}
         onShowErrors={() => {
           navigate({ view: "settings", folderId: null, flat: false });
           setSettingsAnchor("errors");
@@ -1471,7 +1573,8 @@ export function Home({ onLock }: { onLock: () => void }) {
           onClose={() => {
             setBatchRename(null);
           }}
-          onApplied={(desc, batchId) => {
+          onApplied={(desc, batchId, queuedJobId) => {
+            if (queuedJobId) trackJob(queuedJobId);
             addToast(desc, batchId);
             refreshAfterAction();
           }}

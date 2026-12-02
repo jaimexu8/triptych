@@ -3,10 +3,11 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from triptych.api.deps import RequireUnlocked, ServicesDep
-from triptych.library import actions, tags
+from triptych.library import actions, batch_jobs, tags
 
 router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
 
@@ -56,16 +57,19 @@ class BulkTagBody(BaseModel):
     media_ids: list[int]
     tag_id: int
     action: Literal["assign", "remove", "toggle"] = "toggle"
+    background: bool | None = None
 
 
 class ImportanceBody(BaseModel):
     media_ids: list[int]
     important: bool
+    background: bool | None = None
 
 
 class FolderImportanceBody(BaseModel):
     folder_ids: list[int]
     important: bool
+    background: bool | None = None
 
 
 @router.get("/tags")
@@ -200,22 +204,38 @@ def tag_state(body: TagStateBody, services: ServicesDep) -> dict[str, list[int]]
     return {"all": full, "some": partial}
 
 
-@router.post("/tags/bulk")
-def bulk_tag(body: BulkTagBody, services: ServicesDep) -> dict[str, Any]:
+@router.post("/tags/bulk", response_model=None)
+def bulk_tag(body: BulkTagBody, services: ServicesDep) -> dict[str, Any] | JSONResponse:
+    if batch_jobs.should_background(len(body.media_ids), body.background) and body.media_ids:
+        job, action_label = batch_jobs.enqueue_bulk_tag(services, body.media_ids, body.tag_id, body.action)
+        return JSONResponse(
+            {"queued": True, "action": action_label, "batch_id": job["batch_id"], "job": job},
+            status_code=202,
+        )
     res = actions.change_tags(services, body.media_ids, body.tag_id, body.action)
     return {"action": "assigned" if res["assigned"] else "removed", "batch_id": res["batch_id"]}
 
 
-@router.post("/media/important/bulk")
-def set_media_important(body: ImportanceBody, services: ServicesDep) -> dict[str, str | None]:
+@router.post("/media/important/bulk", response_model=None)
+def set_media_important(body: ImportanceBody, services: ServicesDep) -> dict[str, Any] | JSONResponse:
+    if batch_jobs.should_background(len(body.media_ids), body.background) and body.media_ids:
+        job = batch_jobs.enqueue_set_importance(services, "media", body.media_ids, body.important)
+        return JSONResponse(
+            {"status": "queued", "queued": True, "batch_id": job["batch_id"], "job": job}, status_code=202
+        )
     return {
         "status": "ok",
         "batch_id": actions.set_importance(services, "media", body.media_ids, body.important)["batch_id"],
     }
 
 
-@router.post("/folders/important")
-def set_folder_important(body: FolderImportanceBody, services: ServicesDep) -> dict[str, str | None]:
+@router.post("/folders/important", response_model=None)
+def set_folder_important(body: FolderImportanceBody, services: ServicesDep) -> dict[str, Any] | JSONResponse:
+    if batch_jobs.should_background(len(body.folder_ids), body.background) and body.folder_ids:
+        job = batch_jobs.enqueue_set_importance(services, "folder", body.folder_ids, body.important)
+        return JSONResponse(
+            {"status": "queued", "queued": True, "batch_id": job["batch_id"], "job": job}, status_code=202
+        )
     return {
         "status": "ok",
         "batch_id": actions.set_importance(services, "folder", body.folder_ids, body.important)["batch_id"],

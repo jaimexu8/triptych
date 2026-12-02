@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import threading
 import zipfile
 from collections.abc import Generator
 from pathlib import Path
@@ -173,6 +174,53 @@ def test_extract_strips_single_wrapping_folder_and_junk(api: tuple[TestClient, A
         "sub/b.png",
     ]
     assert not (library / "__MACOSX").exists()
+
+
+def test_extracted_folder_and_files_appear_while_extraction_runs(
+    api: tuple[TestClient, AppState, int], library: Path
+) -> None:
+    _, state, _ = api
+    png = _make_sample_png()
+    with zipfile.ZipFile(library / "album.zip", "w") as zf:
+        for i in range(3):
+            zf.writestr(f"p{i}.png", png)
+    services = state.services()
+    conn = services.catalog.conn()
+    lf_id = int(conn.execute("SELECT id FROM local_folder").fetchone()["id"])
+    services.indexer.scan(conn, lf_id)
+    services.indexer.run_until_idle()
+    album = int(conn.execute("SELECT id FROM media WHERE name = 'album.zip'").fetchone()["id"])
+    seen: list[tuple[bool, list[str], bool]] = []
+
+    def edits_free() -> bool:
+        result: list[bool] = []
+
+        def probe() -> None:
+            acquired = services.edits.acquire(timeout=2)
+            if acquired:
+                services.edits.release()
+            result.append(acquired)
+
+        thread = threading.Thread(target=probe)
+        thread.start()
+        thread.join()
+        return result[0]
+
+    def advance(_: int) -> None:
+        services.indexer.run_until_idle()
+        folder = conn.execute("SELECT id FROM folder WHERE rel_path = 'album'").fetchone()
+        names = [
+            str(r["name"])
+            for r in conn.execute(
+                "SELECT name FROM media WHERE rel_path >= 'album/' AND rel_path < 'album0' ORDER BY name"
+            )
+        ]
+        seen.append((folder is not None, names, edits_free()))
+
+    extract_archive(services, album, media_only=True, advance=advance)
+
+    assert seen[0] == (True, ["p0.png"], True)
+    assert seen[-1] == (True, ["p0.png", "p1.png", "p2.png"], True)
 
 
 def test_reading_many_small_entries_uses_few_range_reads() -> None:

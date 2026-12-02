@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import time
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from triptych.contained import open_contained_dir, open_contained_fd
 from triptych.drive.client import DriveError
 from triptych.library import actions
 from triptych.library.actions import generate_batch_id
+from triptych.library.indexer import PathEvent
 from triptych.media import imaging
 from triptych.media.formats import classify, ext_of
 
@@ -33,6 +35,7 @@ class ZipPasswordError(Exception):
 
 READ_AHEAD_BYTES = 8 * 1024 * 1024
 _COPY_CHUNK = 1024 * 1024
+_DRIVE_SYNC_EVERY_S = 1.0
 _JUNK_ROOTS = frozenset({"__MACOSX"})
 _JUNK_NAMES = frozenset({".DS_Store"})
 
@@ -315,19 +318,18 @@ def extract_archive(
     advance: Callable[[int], None] = lambda _: None,
     is_cancelled: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
-    with services.edits:
-        zf, row = open_zip_archive(services, media_id)
-        with zf:
-            plan = plan_extraction(zf, media_only)
-            bid = batch_id or generate_batch_id()
-            if row["source"] == "drive":
-                created_files, created_bytes = _extract_to_drive(
-                    services, zf, row, plan, password=password, bid=bid, advance=advance, is_cancelled=is_cancelled
-                )
-            else:
-                created_files, created_bytes = _extract_to_local(
-                    services, zf, row, plan, password=password, advance=advance, is_cancelled=is_cancelled
-                )
+    zf, row = open_zip_archive(services, media_id)
+    with zf:
+        plan = plan_extraction(zf, media_only)
+        bid = batch_id or generate_batch_id()
+        if row["source"] == "drive":
+            created_files, created_bytes = _extract_to_drive(
+                services, zf, row, plan, password=password, bid=bid, advance=advance, is_cancelled=is_cancelled
+            )
+        else:
+            created_files, created_bytes = _extract_to_local(
+                services, zf, row, plan, password=password, advance=advance, is_cancelled=is_cancelled
+            )
     return {
         "batch_id": bid,
         "extracted_files": created_files,
@@ -352,8 +354,18 @@ def _extract_to_drive(
         raise DriveError("Google Drive is not connected")
     conn = services.catalog.conn()
     parent_id = str(row["drive_parent_id"]) if row["drive_parent_id"] else drive.root_id()
-    dest_folder = drive.create_folder(Path(str(row["name"])).stem, parent_id)
+    with services.edits:
+        dest_folder = drive.create_folder(Path(str(row["name"])).stem, parent_id)
     folder_map: dict[tuple[str, ...], str] = {(): dest_folder.id}
+    last_sync = 0.0
+
+    def sync(force: bool = False) -> None:
+        nonlocal last_sync
+        if services.drive_sync and (force or time.monotonic() - last_sync >= _DRIVE_SYNC_EVERY_S):
+            services.drive_sync.run_once()
+            last_sync = time.monotonic()
+
+    sync(force=True)
 
     def ensure_dir(dir_parts: list[str]) -> str:
         for depth in range(1, len(dir_parts) + 1):
@@ -368,22 +380,23 @@ def _extract_to_drive(
         if is_cancelled():
             break
         if entry.is_dir:
-            ensure_dir(entry.parts)
+            with services.edits:
+                ensure_dir(entry.parts)
             continue
-        parent = ensure_dir(entry.parts[:-1])
         _check_bomb(entry.info, entry.entry_path)
         with _open_entry(zf, entry.info, password) as src:
             data = src.read()
         name = entry.parts[-1]
-        created_file = drive.upload(name, data, parent)
+        with services.edits:
+            created_file = drive.upload(name, data, ensure_dir(entry.parts[:-1]))
+            actions.log_action(
+                conn, bid, "copy", None, None, before=None, after={"drive_file_id": created_file.id, "name": name}
+            )
         created_files += 1
         created_bytes += len(data)
-        actions.log_action(
-            conn, bid, "copy", None, None, before=None, after={"drive_file_id": created_file.id, "name": name}
-        )
         advance(1)
-    if services.drive_sync:
-        services.drive_sync.run_once()
+        sync()
+    sync(force=True)
     return created_files, created_bytes
 
 
@@ -397,13 +410,13 @@ def _extract_to_local(
     advance: Callable[[int], None],
     is_cancelled: Callable[[], bool],
 ) -> tuple[int, int]:
-    conn = services.catalog.conn()
     root = services.roots.get(int(row["local_folder_id"]))
     if root is None:
         raise FileNotFoundError("Local root not found")
     parent_p = Path(str(row["rel_path"])).parent
     parent_dir = "" if str(parent_p) == "." else str(parent_p)
     dest_rel = f"{parent_dir}/{Path(str(row['name'])).stem}".lstrip("/")
+    lf_id = int(row["local_folder_id"])
     made: set[str] = set()
 
     def ensure_dir(rel: str) -> None:
@@ -420,34 +433,38 @@ def _extract_to_local(
         finally:
             os.close(dir_fd)
         made.add(rel)
+        services.indexer.post(PathEvent(lf_id, "created", rel, is_dir=True))
 
-    ensure_dir(dest_rel)
+    with services.edits:
+        ensure_dir(dest_rel)
     created_files = 0
     created_bytes = 0
     for entry in plan:
         if is_cancelled():
             break
         if entry.is_dir:
-            ensure_dir("/".join([dest_rel, *entry.parts]))
+            with services.edits:
+                ensure_dir("/".join([dest_rel, *entry.parts]))
             continue
         entry_dir = "/".join([dest_rel, *entry.parts[:-1]])
-        ensure_dir(entry_dir)
         _check_bomb(entry.info, entry.entry_path)
-        dir_fd = open_contained_dir(root, entry_dir)
-        try:
-            file_fd = os.open(
-                entry.parts[-1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd
-            )
-            with os.fdopen(file_fd, "wb") as dst, _open_entry(zf, entry.info, password) as src:
-                while chunk := src.read(_COPY_CHUNK):
-                    dst.write(chunk)
-                    created_bytes += len(chunk)
-        finally:
-            os.close(dir_fd)
+        with services.edits:
+            ensure_dir(entry_dir)
+            dir_fd = open_contained_dir(root, entry_dir)
+            try:
+                file_fd = os.open(
+                    entry.parts[-1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd
+                )
+                with os.fdopen(file_fd, "wb") as dst, _open_entry(zf, entry.info, password) as src:
+                    while chunk := src.read(_COPY_CHUNK):
+                        dst.write(chunk)
+                        created_bytes += len(chunk)
+            finally:
+                os.close(dir_fd)
+        services.indexer.post(PathEvent(lf_id, "created", f"{entry_dir}/{entry.parts[-1]}", is_dir=False))
         created_files += 1
         advance(1)
 
-    services.indexer.scan(conn, int(row["local_folder_id"]))
     return created_files, created_bytes
 
 

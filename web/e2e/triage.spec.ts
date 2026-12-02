@@ -183,3 +183,38 @@ test("trash auto-advances to the next file", async ({ page, enter }) => {
   await page.keyboard.press("ControlOrMeta+z");
   await expect(page.getByRole("gridcell")).toHaveCount(4);
 });
+
+test("typing the correct passphrase unlocks automatically without pressing Enter", async ({ page, enter }) => {
+  let locked = true;
+  await page.route("**/api/session", async (route) => {
+    if (!locked) {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ state: "locked", retry_after_ms: 0, mode: "dev", generation: 1 }),
+    });
+  });
+  await page.route("**/api/unlock", async (route) => {
+    const body = route.request().postDataJSON() as { passphrase?: string };
+    if (body.passphrase === "correct-passphrase") {
+      locked = false;
+      await route.fulfill({ status: 204 });
+      return;
+    }
+    await route.fulfill({ status: 401 });
+  });
+
+  await enter();
+  const input = page.getByLabel("Passphrase");
+  await expect(input).toBeVisible();
+
+  await input.fill("wrong-pass");
+  await expect(input).toHaveValue("wrong-pass");
+  await expect(page.getByRole("navigation", { name: "Library" })).toHaveCount(0);
+
+  await input.fill("correct-passphrase");
+  await expect(page.getByRole("navigation", { name: "Library" })).toBeVisible({ timeout: 5_000 });
+});

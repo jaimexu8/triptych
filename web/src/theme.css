@@ -308,8 +308,26 @@ a {
   gap: 6px;
 }
 
-.toolbar input[type="range"] {
-  width: 110px;
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.segmented button {
+  border: 0;
+  border-radius: 0;
+  background: var(--raised);
+}
+
+.segmented button + button {
+  border-left: 1px solid var(--border);
+}
+
+.segmented button[aria-pressed="true"] {
+  background: var(--hl-fill);
+  color: var(--hl);
 }
 
 .menu {
@@ -476,6 +494,47 @@ a {
   border-top: 1px solid var(--border);
   color: var(--text-2);
   font-size: 12px;
+}
+
+.status-toggle {
+  padding: 0 6px;
+  font-size: 12px;
+  background: none;
+  color: var(--text-2);
+}
+
+.history-buttons {
+  display: flex;
+  gap: 2px;
+}
+
+.history-buttons button {
+  padding: 2px 8px;
+  font-size: 15px;
+}
+
+.viewer {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.viewer > .focus {
+  min-height: 0;
+}
+
+.viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.viewer-bar .spacer {
+  flex: 1;
 }
 
 .statusbar .spacer {

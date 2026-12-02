@@ -307,7 +307,9 @@ export function Sidebar({
       >
         Settings
       </button>
-      <button onClick={onLock}>Lock</button>
+      <button onClick={onLock} title="Lock (L)">
+        Lock
+      </button>
       <button onClick={onQuit}>Quit</button>
     </nav>
   );
@@ -330,6 +332,10 @@ interface TopBarProps extends DropTarget {
   onReshuffle: () => void;
   onToggleSidebar: () => void;
   onFlat: (flat: boolean) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   onSearch: (query: string) => void;
   onSavedViewCreated: () => void;
 }
@@ -364,6 +370,16 @@ export function TopBar(props: TopBarProps) {
       >
         ☰
       </button>
+      {browsing && (
+        <div className="history-buttons">
+          <button className="ghost" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!props.canUndo} onClick={props.onUndo}>
+            ↶
+          </button>
+          <button className="ghost" aria-label="Redo" title="Redo (Ctrl+Y)" disabled={!props.canRedo} onClick={props.onRedo}>
+            ↷
+          </button>
+        </div>
+      )}
       <div className="crumbs" aria-label="Path">
         <button
           onClick={() => {
@@ -414,22 +430,19 @@ export function TopBar(props: TopBarProps) {
               Flat
             </button>
           )}
-          <button
-            aria-pressed={viewMode === "grid"}
-            onClick={() => {
-              props.onViewMode("grid");
-            }}
-          >
-            Grid
-          </button>
-          <button
-            aria-pressed={viewMode === "list"}
-            onClick={() => {
-              props.onViewMode("list");
-            }}
-          >
-            List
-          </button>
+          <div className="segmented" role="group" aria-label="Layout">
+            {(["grid", "list"] as const).map((mode) => (
+              <button
+                key={mode}
+                aria-pressed={viewMode === mode}
+                onClick={() => {
+                  props.onViewMode(mode);
+                }}
+              >
+                {mode === "grid" ? "Grid" : "List"}
+              </button>
+            ))}
+          </div>
           <div className="menu">
             <button
               aria-haspopup="menu"
@@ -502,11 +515,23 @@ interface StatusBarProps {
   selectedBytes: number;
   status: Status | null;
   drive: DriveStatus | null;
+  autoAdvance?: boolean | undefined;
+  onToggleAutoAdvance?: (() => void) | undefined;
   onShowErrors: () => void;
   onCancelJob?: (jobId: string) => void;
 }
 
-export function StatusBar({ total, selected, selectedBytes, status, drive, onShowErrors, onCancelJob }: StatusBarProps) {
+export function StatusBar({
+  total,
+  selected,
+  selectedBytes,
+  status,
+  drive,
+  autoAdvance,
+  onToggleAutoAdvance,
+  onShowErrors,
+  onCancelJob,
+}: StatusBarProps) {
   let work = "";
   const activeJobs = status?.active_jobs ?? [];
   if (status && activeJobs.length === 0) {
@@ -564,38 +589,31 @@ export function StatusBar({ total, selected, selectedBytes, status, drive, onSho
         </span>
       )}
       {drive?.connected && !drive.indexed && !drive.last_error && <span>Reading Google Drive…</span>}
+      {autoAdvance !== undefined && onToggleAutoAdvance && (
+        <button
+          className="status-toggle"
+          aria-pressed={autoAdvance}
+          onClick={onToggleAutoAdvance}
+          title="After trashing, moving, or tagging, go to the next file (A)"
+        >
+          Auto-advance {autoAdvance ? "on" : "off"}
+        </button>
+      )}
     </footer>
   );
 }
 
 interface HotbarProps {
-  focusOpen: boolean;
-  position: string;
-  showInfo: boolean;
-  loop: boolean;
-  muted: boolean;
-  isVideo: boolean;
-  canOpen: boolean;
   hasSelection: boolean;
   pinnedTags: PinnedTag[];
   activeTagIds: Set<number>;
   someTagIds: Set<number>;
   isImportant: boolean;
-  autoAdvance: boolean;
-  canUndo: boolean;
-  canRedo: boolean;
-  onOpen: () => void;
-  onClose: () => void;
-  onSelectAll: () => void;
-  onInfo: () => void;
-  onLoop: () => void;
-  onMute: () => void;
   onTogglePinnedTag: (slot: number) => void;
   onUnpin: (tagId: number) => void;
   onReorderPinned: (tagId: number, slot: number) => void;
   onToggleTagsPicker: () => void;
   onToggleImportant: () => void;
-  onToggleAutoAdvance: () => void;
   onRename: () => void;
   onMove: () => void;
   onExtract?: () => void;
@@ -606,13 +624,7 @@ interface HotbarProps {
   canArchive?: boolean;
   onProject: () => void;
   openProjectName?: string | null | undefined;
-  onUndo: () => void;
-  onRedo: () => void;
   onHide: () => void;
-  showFilmstrip: boolean;
-  showNeighbors: boolean;
-  onFilmstrip: () => void;
-  onNeighbors: () => void;
 }
 
 const PIN_TYPE = "application/x-triptych-pin";
@@ -620,47 +632,6 @@ const PIN_TYPE = "application/x-triptych-pin";
 export function Hotbar(props: HotbarProps) {
   return (
     <div className="hotbar" role="toolbar" aria-label="Actions">
-      {props.focusOpen ? (
-        <>
-          <button onClick={props.onClose}>
-            Back<kbd>Esc</kbd>
-          </button>
-          <button aria-pressed={props.showInfo} onClick={props.onInfo}>
-            Info
-          </button>
-          <button aria-pressed={props.showFilmstrip} onClick={props.onFilmstrip} title="Show thumbnails of the other files (S)">
-            Thumbnails<kbd>S</kbd>
-          </button>
-          <button
-            aria-pressed={props.showNeighbors}
-            onClick={props.onNeighbors}
-            title="Show the previous and next files beside this one when they fit (N)"
-          >
-            Prev / Next<kbd>N</kbd>
-          </button>
-          {props.isVideo && (
-            <>
-              <button aria-pressed={props.loop} onClick={props.onLoop}>
-                Loop
-              </button>
-              <button aria-pressed={props.muted} onClick={props.onMute}>
-                Mute
-              </button>
-            </>
-          )}
-          <span className="muted">{props.position}</span>
-        </>
-      ) : (
-        <>
-          <button disabled={!props.canOpen} onClick={props.onOpen}>
-            Open<kbd>Enter</kbd>
-          </button>
-          <button onClick={props.onSelectAll}>
-            Select all<kbd>Ctrl A</kbd>
-          </button>
-        </>
-      )}
-
       {/* Pinned tags 1-9 */}
       {props.pinnedTags.map((p) => {
         const all = props.activeTagIds.has(p.tag.id);
@@ -762,6 +733,13 @@ export function Hotbar(props: HotbarProps) {
       )}
 
       <button
+        onClick={props.onProject}
+        disabled={!props.hasSelection}
+        title={props.openProjectName ? `Add to ${props.openProjectName} (P)` : "Add to open project (P)"}
+      >
+        {props.openProjectName ? `+ ${props.openProjectName}` : "Project"}<kbd>P</kbd>
+      </button>
+      <button
         className="danger"
         onClick={props.onTrash}
         disabled={!props.hasSelection}
@@ -770,37 +748,62 @@ export function Hotbar(props: HotbarProps) {
         Trash<kbd>Del</kbd>
       </button>
 
-      <button
-        onClick={props.onProject}
-        disabled={!props.hasSelection}
-        title={props.openProjectName ? `Add to ${props.openProjectName} (P)` : "Add to open project (P)"}
-      >
-        {props.openProjectName ? `+ ${props.openProjectName}` : "Project"}<kbd>P</kbd>
-      </button>
 
       <span className="spacer" />
 
-      <button aria-pressed={props.autoAdvance} onClick={props.onToggleAutoAdvance} title="Toggle auto-advance (A)">
-        Auto-advance<kbd>A</kbd>
-      </button>
-
-      <button
-        onClick={props.onUndo}
-        disabled={!props.canUndo}
-        title="Undo (Ctrl+Z)"
-      >
-        Undo<kbd>⌘Z</kbd>
-      </button>
-      <button
-        onClick={props.onRedo}
-        disabled={!props.canRedo}
-        title="Redo (Ctrl+Y)"
-      >
-        Redo<kbd>⌘Y</kbd>
-      </button>
-
       <button className="ghost" aria-label="Hide hotbar" title="Hide hotbar (H)" onClick={props.onHide}>
         ▾
+      </button>
+    </div>
+  );
+}
+
+interface ViewerBarProps {
+  position: string;
+  isVideo: boolean;
+  showInfo: boolean;
+  showFilmstrip: boolean;
+  showNeighbors: boolean;
+  loop: boolean;
+  muted: boolean;
+  onClose: () => void;
+  onInfo: () => void;
+  onFilmstrip: () => void;
+  onNeighbors: () => void;
+  onLoop: () => void;
+  onMute: () => void;
+}
+
+export function ViewerBar(props: ViewerBarProps) {
+  return (
+    <div className="viewer-bar" role="toolbar" aria-label="Viewer">
+      <button className="ghost" onClick={props.onClose} title="Back to the grid (Esc)">
+        ← Back
+      </button>
+      <span className="muted">{props.position}</span>
+      <span className="spacer" />
+      {props.isVideo && (
+        <>
+          <button aria-pressed={props.loop} onClick={props.onLoop}>
+            Loop
+          </button>
+          <button aria-pressed={props.muted} onClick={props.onMute}>
+            Mute
+          </button>
+        </>
+      )}
+      <button
+        aria-pressed={props.showNeighbors}
+        onClick={props.onNeighbors}
+        title="Show the previous and next files beside this one when they fit (N)"
+      >
+        Prev / Next
+      </button>
+      <button aria-pressed={props.showFilmstrip} onClick={props.onFilmstrip} title="Show thumbnails of the other files (S)">
+        Thumbnails
+      </button>
+      <button aria-pressed={props.showInfo} onClick={props.onInfo} title="Show file info">
+        Info
       </button>
     </div>
   );

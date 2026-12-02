@@ -257,3 +257,26 @@ test("Favorite files and folders show a star in the grid and list", async ({ pag
   await page.keyboard.press("ControlOrMeta+z");
   await expect(star).toHaveCount(0);
 });
+
+test("pressing L locks Triptych", async ({ page, enter }) => {
+  let locked = false;
+  await page.route("**/api/lock", async (route) => {
+    locked = true;
+    await route.fulfill({ status: 204 });
+  });
+  await page.route("**/api/session", async (route) => {
+    if (!locked) {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ state: "locked", retry_after_ms: 0, mode: "dev", generation: 1 }),
+    });
+  });
+  await openFolder(page, enter);
+  await page.keyboard.press("l");
+  await expect(page.getByLabel("Passphrase")).toBeVisible();
+  expect(locked).toBe(true);
+});

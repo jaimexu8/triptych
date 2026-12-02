@@ -25,6 +25,7 @@ export type ActionId =
   | "zoomIn"
   | "zoomOut"
   | "zoomReset"
+  | "lock"
   | "back"
   | "forward"
   | "tag1"
@@ -72,6 +73,7 @@ export const ACTIONS: readonly ActionSpec[] = [
   { id: "zoomIn", label: "Larger thumbnails", defaults: ["Mod+=", "Mod+Plus"] },
   { id: "zoomOut", label: "Smaller thumbnails", defaults: ["Mod+-"] },
   { id: "zoomReset", label: "Default thumbnail size", defaults: ["Mod+0"] },
+  { id: "lock", label: "Lock", defaults: ["L"] },
   { id: "back", label: "Back", defaults: ["Alt+ArrowLeft", "Mod+["] },
   { id: "forward", label: "Forward", defaults: ["Alt+ArrowRight", "Mod+]"] },
   ...TAG_SLOTS.map((n) => ({ id: `tag${String(n)}` as ActionId, label: `Pinned tag ${String(n)}`, defaults: [String(n)] })),

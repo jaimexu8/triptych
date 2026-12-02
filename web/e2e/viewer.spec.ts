@@ -7,6 +7,8 @@ const DEFAULTS = {
   filmstrip_collapsed: false,
   focus_neighbors: false,
   focus_info_visible: true,
+  auto_advance: true,
+  view_mode: "grid",
   sort_field: "name",
   sort_desc: false,
 };
@@ -69,7 +71,7 @@ test("the viewer shows a collapsible thumbnail strip of the folder", async ({ pa
   await page.keyboard.press("s");
   await expect(page.getByRole("button", { name: "Expand thumbnails" })).toHaveCount(0);
   await expect(strip).toHaveCount(0);
-  await page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /^Thumbnails/ }).click();
+  await page.getByRole("toolbar", { name: "Viewer" }).getByRole("button", { name: "Thumbnails" }).click();
   await expect(strip).toBeVisible();
 });
 
@@ -106,4 +108,31 @@ test("the viewer shows previous and next media beside portrait media at full siz
   await next.click();
   await expect(page.getByRole("button", { name: `Previous: ${nextName}` })).toHaveCount(0);
   await expect(page.locator(".focus-current img, .focus-stage > img").first()).toHaveAttribute("alt", nextName);
+});
+
+test("viewer controls, undo, and auto-advance live outside the hotbar", async ({ page, enter }) => {
+  await openParis(page, enter);
+  const hotbar = page.getByRole("toolbar", { name: "Actions" });
+  for (const name of [/Undo/, /Redo/, /Auto-advance/, /^Open/, /^Select all/]) {
+    await expect(hotbar.getByRole("button", { name })).toHaveCount(0);
+  }
+  await expect(page.getByRole("banner").getByRole("button", { name: "Undo" })).toBeVisible();
+  const auto = page.getByRole("contentinfo").getByRole("button", { name: /Auto-advance/ });
+  await expect(auto).toHaveText("Auto-advance on");
+  await auto.click();
+  await expect(auto).toHaveText("Auto-advance off");
+  await auto.click();
+
+  const layout = page.getByRole("group", { name: "Layout" });
+  await layout.getByRole("button", { name: "List" }).click();
+  await expect(layout.getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
+  await expect(layout.getByRole("button", { name: "Grid" })).toHaveAttribute("aria-pressed", "false");
+  await layout.getByRole("button", { name: "Grid" }).click();
+
+  await page.getByRole("gridcell", { name: "eiffel.png", exact: true }).dblclick();
+  const viewer = page.getByRole("toolbar", { name: "Viewer" });
+  await expect(viewer.getByText("2 / 4")).toBeVisible();
+  await expect(hotbar.getByRole("button", { name: /Back/ })).toHaveCount(0);
+  await viewer.getByRole("button", { name: /Back/ }).click();
+  await expect(viewer).toHaveCount(0);
 });

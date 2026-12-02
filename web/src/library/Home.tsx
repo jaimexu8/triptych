@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getJson, send } from "../api";
 import { SettingsPage } from "../settings/SettingsPage";
-import { Hotbar, HotbarTab, isLibraryView, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
+import { Hotbar, HotbarTab, isLibraryView, ViewerBar, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
 import { DRAG_TYPE } from "./drag";
 import { DuplicatesPage } from "./DuplicatesPage";
 import { ProjectEditor } from "./ProjectEditor";
@@ -1112,6 +1112,10 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
 
   const keymap = useMemo(() => resolveKeymap(settings?.hotkeys ?? {}), [settings?.hotkeys]);
 
+  const lock = useCallback(() => {
+    void send("POST", "/api/lock").finally(onLock);
+  }, [onLock]);
+
   const perform = useCallback(
     (action: ActionId): boolean => {
       if (!settings) return false;
@@ -1215,6 +1219,9 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         case "zoomReset":
           updateSettings({ thumb_size: THUMB_DEFAULT });
           return true;
+        case "lock":
+          lock();
+          return true;
         case "back":
           goBack();
           return true;
@@ -1228,6 +1235,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     [
       settings,
       focusOpen,
+      lock,
       pinnedTags,
       hasSelection,
       toggleTag,
@@ -1381,10 +1389,6 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     })();
   }, [onQuit]);
 
-  const lock = useCallback(() => {
-    void send("POST", "/api/lock").finally(onLock);
-  }, [onLock]);
-
   const onVideo = useCallback((el: HTMLVideoElement | null) => {
     video.current = el;
   }, []);
@@ -1515,24 +1519,51 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     );
   } else if (showFocus) {
     main = (
-      <FocusView
-        list={list}
-        index={activeFocus}
-        showInfo={settings.focus_info_visible}
-        loop={settings.video_loop}
-        muted={settings.video_muted}
-        neighbors={settings.focus_neighbors}
-        tags={tags}
-        tagGroups={tagGroups}
-        onSelect={focusAt}
-        onToggleTag={(mediaId, tagId) => toggleTag(tagId, mediaId)}
-        onToggleImportant={(mediaId, important) => toggleImportant({ media_ids: [mediaId], folder_ids: [] }, important)}
-        onTagCreated={loadTagsAndViews}
-        onOpenZip={(zipId) => {
-          navigate({ view: "zip", folderId: nav.folderId, flat: false, zipMediaId: zipId, zipSubpath: "" });
-        }}
-        onVideo={onVideo}
-      />
+      <div className="viewer">
+        <ViewerBar
+          position={`${String(activeFocus + 1)} / ${String(total)}`}
+          isVideo={focusItem?.kind === "media" && focusItem.type === "video"}
+          showInfo={settings.focus_info_visible}
+          showFilmstrip={settings.filmstrip_visible}
+          showNeighbors={settings.focus_neighbors}
+          loop={settings.video_loop}
+          muted={settings.video_muted}
+          onClose={closeFocus}
+          onInfo={() => {
+            updateSettings({ focus_info_visible: !settings.focus_info_visible });
+          }}
+          onFilmstrip={() => {
+            updateSettings({ filmstrip_visible: !settings.filmstrip_visible });
+          }}
+          onNeighbors={() => {
+            updateSettings({ focus_neighbors: !settings.focus_neighbors });
+          }}
+          onLoop={() => {
+            updateSettings({ video_loop: !settings.video_loop });
+          }}
+          onMute={() => {
+            updateSettings({ video_muted: !settings.video_muted });
+          }}
+        />
+        <FocusView
+          list={list}
+          index={activeFocus}
+          showInfo={settings.focus_info_visible}
+          loop={settings.video_loop}
+          muted={settings.video_muted}
+          neighbors={settings.focus_neighbors}
+          tags={tags}
+          tagGroups={tagGroups}
+          onSelect={focusAt}
+          onToggleTag={(mediaId, tagId) => toggleTag(tagId, mediaId)}
+          onToggleImportant={(mediaId, important) => toggleImportant({ media_ids: [mediaId], folder_ids: [] }, important)}
+          onTagCreated={loadTagsAndViews}
+          onOpenZip={(zipId) => {
+            navigate({ view: "zip", folderId: nav.folderId, flat: false, zipMediaId: zipId, zipSubpath: "" });
+          }}
+          onVideo={onVideo}
+        />
+      </div>
     );
   } else if (settings.view_mode === "list") {
     main = (
@@ -1626,6 +1657,10 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         onFlat={(flat) => {
           navigate({ ...nav, flat });
         }}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndo={() => void handleUndo()}
+        onRedo={() => void handleRedo()}
         onSearch={setSearch}
         onSavedViewCreated={loadTagsAndViews}
       />
@@ -1689,6 +1724,9 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           {menuAction("Open", () => {
             if (activeFocus !== null) openIndex(activeFocus);
           })}
+          {menuAction("Select all", () => {
+            setSelection((sel) => selectAll(sel));
+          })}
           <hr />
           {menuAction("Tags…", () => {
             setTagPickerOpen(true);
@@ -1736,76 +1774,35 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           )}
 
           {settings.hotbar_visible && (
-          <Hotbar
-            focusOpen={showFocus}
-            showFilmstrip={settings.filmstrip_visible}
-            showNeighbors={settings.focus_neighbors}
-            onFilmstrip={() => {
-              updateSettings({ filmstrip_visible: !settings.filmstrip_visible });
-            }}
-            onNeighbors={() => {
-              updateSettings({ focus_neighbors: !settings.focus_neighbors });
-            }}
-            position={activeFocus !== null ? `${String(activeFocus + 1)} / ${String(total)}` : ""}
-            showInfo={settings.focus_info_visible}
-            loop={settings.video_loop}
-            muted={settings.video_muted}
-            isVideo={focusItem?.kind === "media" && focusItem.type === "video"}
-            canOpen={activeFocus !== null}
-            hasSelection={hasSelection}
-            pinnedTags={pinnedTags}
-            activeTagIds={activeTagIds}
-            someTagIds={someTagIds}
-            isImportant={focusItem?.important ?? false}
-            autoAdvance={settings.auto_advance}
-            canUndo={canUndo}
-            canRedo={canRedo}
-            onOpen={() => {
-              if (activeFocus !== null) openIndex(activeFocus);
-            }}
-            onClose={() => {
-              closeFocus();
-            }}
-            onSelectAll={() => {
-              setSelection((s) => selectAll(s));
-            }}
-            onInfo={() => {
-              updateSettings({ focus_info_visible: !settings.focus_info_visible });
-            }}
-            onLoop={() => {
-              updateSettings({ video_loop: !settings.video_loop });
-            }}
-            onMute={() => {
-              updateSettings({ video_muted: !settings.video_muted });
-            }}
-            onTogglePinnedTag={(slot) => {
-              perform(`tag${String(slot)}` as ActionId);
-            }}
-            onUnpin={unpin}
-            onReorderPinned={reorderPinned}
-            onToggleTagsPicker={() => {
-              setTagPickerOpen((o) => !o);
-            }}
-            onToggleImportant={() => void toggleImportant()}
-            onToggleAutoAdvance={() => {
-              perform("autoAdvance");
-            }}
-            onRename={() => void onRename()}
-            onMove={() => void onMove()}
-            canExtract={canExtract}
-            onExtract={() => void onExtract(false)}
-            onExtractArchive={() => void onExtract(true)}
-            onTrash={() => void trashSelected()}
-            canArchive={canArchive}
-            onArchive={() => void archiveSelected()}
-            openProjectName={openProject?.name}
-            onProject={() => void onProject()}
-            onUndo={() => void handleUndo()}
-            onRedo={() => void handleRedo()}
-            onHide={() => {
-              updateSettings({ hotbar_visible: false });
-            }}
-          />
+            <Hotbar
+              hasSelection={hasSelection}
+              pinnedTags={pinnedTags}
+              activeTagIds={activeTagIds}
+              someTagIds={someTagIds}
+              isImportant={focusItem?.important ?? false}
+              onTogglePinnedTag={(slot) => {
+                perform(`tag${String(slot)}` as ActionId);
+              }}
+              onUnpin={unpin}
+              onReorderPinned={reorderPinned}
+              onToggleTagsPicker={() => {
+                setTagPickerOpen((o) => !o);
+              }}
+              onToggleImportant={() => void toggleImportant()}
+              onRename={() => void onRename()}
+              onMove={() => void onMove()}
+              canExtract={canExtract}
+              onExtract={() => void onExtract(false)}
+              onExtractArchive={() => void onExtract(true)}
+              onTrash={() => void trashSelected()}
+              canArchive={canArchive}
+              onArchive={() => void archiveSelected()}
+              openProjectName={openProject?.name}
+              onProject={() => void onProject()}
+              onHide={() => {
+                updateSettings({ hotbar_visible: false });
+              }}
+            />
           )}
           {!settings.hotbar_visible && (
             <HotbarTab
@@ -1823,6 +1820,10 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         selectedBytes={selectedCount > 0 ? summary.bytes : 0}
         status={status}
         drive={drive}
+        autoAdvance={inLibrary ? settings.auto_advance : undefined}
+        onToggleAutoAdvance={() => {
+          perform("autoAdvance");
+        }}
         onCancelJob={onCancelJob}
         onShowErrors={() => {
           navigate({ view: "settings", folderId: null, flat: false });

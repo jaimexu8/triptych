@@ -47,7 +47,7 @@ export function Filmstrip({ list, index, collapsed, onSelect, onCollapse }: Prop
         <button
           key={item?.key ?? `pending-${String(i)}`}
           type="button"
-          className="filmstrip-cell"
+          className={item ? "filmstrip-cell" : "filmstrip-cell skeleton"}
           aria-current={current}
           aria-label={item?.name ?? "Loading"}
           title={item?.name}

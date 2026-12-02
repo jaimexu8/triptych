@@ -44,8 +44,8 @@ class BrowseParams(BaseModel):
 BrowseQ = Annotated[BrowseParams, Query()]
 
 
-def _query(params: BrowseParams) -> browse.BrowseQuery:
-    q = params.query()
+def _query(params: BrowseParams, services: Services) -> browse.BrowseQuery:
+    q = browse.resolve_view(services.catalog.conn(), params.query())
     if q.view == "folder" and q.folder_id is None:
         raise HTTPException(status_code=400, detail="folder_id is required")
     return q
@@ -58,7 +58,7 @@ def browse_page(
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=0, le=PAGE_MAX)] = 200,
 ) -> dict[str, object]:
-    q = _query(params)
+    q = _query(params, services)
     conn = services.catalog.conn()
     try:
         nf, nm = browse.counts(conn, q)
@@ -76,7 +76,7 @@ def browse_keys(
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=0, le=100_000)] = 1000,
 ) -> dict[str, object]:
-    q = _query(params)
+    q = _query(params, services)
     try:
         return {"offset": offset, "keys": browse.keys(services.catalog.conn(), q, offset, limit)}
     except browse.UnknownFolderError as exc:
@@ -102,7 +102,7 @@ def _parse_keys(keys: list[str]) -> tuple[set[int], set[int]]:
 
 @router.post("/selection/resolve")
 def selection_resolve(body: SelectionBody, services: ServicesDep) -> dict[str, list[int]]:
-    q = _query(body.view)
+    q = _query(body.view, services)
     folders, media = _parse_keys(body.keys)
     try:
         folder_ids, media_ids = browse.resolve(services.catalog.conn(), q, browse.Selection(body.all, folders, media))
@@ -113,7 +113,7 @@ def selection_resolve(body: SelectionBody, services: ServicesDep) -> dict[str, l
 
 @router.post("/selection/summary")
 def selection_summary(body: SelectionBody, services: ServicesDep) -> dict[str, int]:
-    q = _query(body.view)
+    q = _query(body.view, services)
     folders, media = _parse_keys(body.keys)
     try:
         count, size = browse.summarize(services.catalog.conn(), q, browse.Selection(body.all, folders, media))

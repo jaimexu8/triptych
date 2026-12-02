@@ -17,6 +17,7 @@ import {
 } from "./FileModals";
 import { Filmstrip } from "./Filmstrip";
 import { FocusView } from "./FocusView";
+import { Loading } from "./Loading";
 import { formatBytes } from "./format";
 import { Grid, type GridLayout, type RubberBand } from "./Grid";
 import { bindingOf, resolveKeymap, type ActionId } from "./keymap";
@@ -155,6 +156,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   const [status, setStatus] = useState<Status | null>(null);
   const [sources, setSources] = useState<Source[]>([]);
   const [drive, setDrive] = useState<DriveStatus | null>(null);
+  const [started, setStarted] = useState(remembered !== null);
   const [summary, setSummary] = useState({ count: 0, bytes: 0 });
   const [settingsAnchor, setSettingsAnchor] = useState<string | null>(null);
 
@@ -247,7 +249,6 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     void getJson<{ sources: Source[] }>("/api/sources").then((r) => {
       setSources(r.sources);
     });
-    void getJson<DriveStatus>("/api/drive").then(setDrive);
     loadTagsAndViews();
     checkHistory();
   }, [loadTagsAndViews, checkHistory]);
@@ -278,11 +279,12 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   const version = useSyncExternalStore(list.subscribe, list.getVersion);
 
   useEffect(() => {
+    if (!started) return;
     void list.load();
     return () => {
       list.dispose();
     };
-  }, [list]);
+  }, [list, started]);
 
   useEffect(() => {
     let cancelled = false;
@@ -447,6 +449,24 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     },
     [historyStack],
   );
+
+  const restored = useRef(remembered !== null);
+  useEffect(() => {
+    void getJson<DriveStatus>("/api/drive")
+      .then((d) => {
+        setDrive(d);
+        const root = d.connected ? d.root_folder_id : null;
+        if (!restored.current && root !== null) {
+          const start: Nav = { view: "folder", folderId: root, flat: false };
+          setNav(start);
+          replaceHistory({ nav: start, focusOpen: false, focusKey: null, openProject: null });
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        setStarted(true);
+      });
+  }, [replaceHistory]);
 
   const navigate = useCallback(
     (
@@ -849,7 +869,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   }, [resolveTargets, trashTargets]);
 
   const inArchive =
-    nav.view === "folder" &&
+    (nav.view === "folder" || nav.view === "archive") &&
     drive?.archive_folder_id != null &&
     list.breadcrumb.some((crumb) => crumb.id === drive.archive_folder_id);
   const canArchive = Boolean(drive?.connected) && drive?.root_folder_id != null && !inArchive;
@@ -1714,6 +1734,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
 
       <main className="main">
         {main}
+        {inLibrary && !showFocus && !list.loaded && !list.failed && <Loading label="Loading files…" />}
         {empty && !showFocus && inLibrary && (
           <EmptyState view={nav.view} sources={sources.length} />
         )}
@@ -1951,5 +1972,9 @@ function EmptyState({ view, sources }: { view: Nav["view"]; sources: number }) {
   else if (view === "recent") text = "Files you open in Triptych appear here.";
   else if (view === "all") text = "No images or videos found yet.";
   else if (view === "important") text = "No favorites yet.";
+  else if (view === "archive") {
+    text =
+      "Nothing archived yet. Select files or folders and press Shift+A, or choose Archive from the right-click menu, to move them to the Archive folder in Google Drive.";
+  }
   return <div className="empty">{text}</div>;
 }

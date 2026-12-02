@@ -51,8 +51,9 @@ function TileImpl(props: TileProps) {
   const style = { left, top, width, height };
   if (!item) {
     return (
-      <div className="tile" style={style}>
-        <div className="tile-frame" style={{ height: frame }} />
+      <div className="tile" style={style} aria-busy="true">
+        <div className="tile-frame skeleton" style={{ height: frame }} />
+        <span className="tile-name skeleton skeleton-line" style={{ width: "60%", margin: "8px auto 0" }} />
       </div>
     );
   }
@@ -129,8 +130,10 @@ export const Tile = memo(TileImpl);
 
 function Thumb({ item }: { item: MediaItem }) {
   if (item.has_thumb) return <img src={thumbUrl(item)} alt="" draggable={false} loading="lazy" />;
-  const label = item.status === "pending" ? "…" : item.ext;
-  return <div className="placeholder">{label}</div>;
+  const coming =
+    item.status === "pending" || (item.status === "ok" && !item.defer_load && (item.type === "image" || item.type === "video"));
+  if (coming) return <div className="placeholder skeleton" aria-label="Loading preview" />;
+  return <div className="placeholder">{item.ext}</div>;
 }
 
 function ReelPlayer({ item }: { item: MediaItem }) {

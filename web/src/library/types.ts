@@ -1,4 +1,4 @@
-export type View = "sources" | "folder" | "all" | "recent" | "important";
+export type View = "sources" | "folder" | "all" | "recent" | "important" | "archive";
 export type SortField =
   | "name"
   | "type"

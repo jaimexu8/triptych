@@ -3,8 +3,8 @@ import { expect, test } from "./fixtures";
 test("Google Drive browses without downloading and shows Drive thumbnails", async ({ page, enter }) => {
   await enter();
   const sidebar = page.getByRole("navigation", { name: "Library" });
-  await expect(sidebar.getByRole("button", { name: "All files" })).toHaveAttribute("aria-current", "page");
-  await expect(sidebar.getByRole("button", { name: "Google Drive" })).toBeVisible();
+  await expect(sidebar.getByRole("button", { name: "Google Drive" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("gridcell", { name: "Paris", exact: true })).toBeVisible();
   await expect(sidebar.getByText("My Drive")).toHaveCount(0);
   const navButtons = await sidebar.getByRole("button").allInnerTexts();
   expect(navButtons.slice(0, 3)).toEqual(["Google Drive", "All files", "Local folders"]);

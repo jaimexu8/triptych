@@ -53,7 +53,6 @@ export function FolderPopover({ folderId, anchor }: { folderId: number; anchor: 
     };
   }, [folderId]);
 
-  if (!preview) return null;
   const roomRight = window.innerWidth - anchor.right > WIDTH + 12;
   const left = roomRight ? anchor.right + 8 : Math.max(8, anchor.left - WIDTH - 8);
   const top = Math.min(Math.max(8, anchor.top), window.innerHeight - 380);
@@ -61,13 +60,14 @@ export function FolderPopover({ folderId, anchor }: { folderId: number; anchor: 
     <div className="popover" style={{ left, top }} role="tooltip">
       <div className="popover-grid">
         {Array.from({ length: 9 }, (_, i) => {
+          if (!preview) return <div key={i} className="skeleton" />;
           const sample = preview.samples[i];
           return <div key={i}>{sample?.has_thumb ? <img src={thumbUrl(sample)} alt="" /> : null}</div>;
         })}
       </div>
       <p>
-        {previewSummary(preview)}
-        {preview.more > 0 ? ` · +${formatCount(preview.more)} more` : ""}
+        {preview ? previewSummary(preview) : <span className="skeleton skeleton-line" style={{ width: "50%" }} />}
+        {preview && preview.more > 0 ? ` · +${formatCount(preview.more)} more` : ""}
       </p>
     </div>,
     document.body,

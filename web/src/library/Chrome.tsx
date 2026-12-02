@@ -21,13 +21,16 @@ export type Place =
   | "all"
   | "recent"
   | "important"
+  | "archive"
   | "settings"
   | "duplicates"
   | "projects"
   | "project_editor";
 
-export function isLibraryView(view: Place): view is "sources" | "folder" | "all" | "recent" | "important" {
-  return view === "sources" || view === "folder" || view === "all" || view === "recent" || view === "important";
+const LIBRARY_VIEWS = ["sources", "folder", "all", "recent", "important", "archive"] as const;
+
+export function isLibraryView(view: Place): view is (typeof LIBRARY_VIEWS)[number] {
+  return (LIBRARY_VIEWS as readonly Place[]).includes(view);
 }
 
 export interface Nav {
@@ -129,7 +132,6 @@ export function Sidebar({
   const target = { dragType, onDropOnFolder };
   const current = (view: Place, folderId: number | null = null) =>
     nav.view === view && !inArchive && (folderId === null || rootFolderId === folderId) ? "page" : undefined;
-  const archiveFolderId = drive?.archive_folder_id ?? null;
 
   return (
     <nav className="sidebar" aria-label="Library">
@@ -212,11 +214,10 @@ export function Sidebar({
       </button>
       {drive?.connected && (
         <button
-          aria-current={inArchive ? "page" : undefined}
-          disabled={archiveFolderId === null}
-          title={archiveFolderId === null ? "Nothing archived yet" : "Archive folder in Google Drive"}
+          aria-current={inArchive || nav.view === "archive" ? "page" : undefined}
+          title="Archive folder in Google Drive"
           onClick={() => {
-            if (archiveFolderId !== null) onNavigate({ view: "folder", folderId: archiveFolderId, flat: false });
+            onNavigate({ view: "archive", folderId: null, flat: false });
           }}
         >
           Archive
@@ -346,6 +347,7 @@ const TITLES: Record<Place, string> = {
   all: "All files",
   recent: "Recent",
   important: "Favorites",
+  archive: "Archive",
   settings: "Settings",
   duplicates: "Duplicates",
   projects: "Projects",
@@ -358,7 +360,8 @@ export function TopBar(props: TopBarProps) {
   const [sortOpen, setSortOpen] = useState(false);
   const browsing = isLibraryView(nav.view);
   const target = { dragType: props.dragType, onDropOnFolder: props.onDropOnFolder };
-  const onDrive = nav.view === "folder" && crumbs[0]?.source === "drive";
+  const inFolder = nav.view === "folder" || nav.view === "archive";
+  const onDrive = inFolder && crumbs[0]?.source === "drive";
 
   return (
     <header className="topbar">
@@ -389,7 +392,7 @@ export function TopBar(props: TopBarProps) {
         >
           {onDrive ? "Google Drive" : TITLES[nav.view]}
         </button>
-        {nav.view === "folder" &&
+        {inFolder &&
           (onDrive ? crumbs.slice(1) : crumbs).map((c) => (
             <span key={c.id} style={{ display: "contents" }}>
               <span className="sep">›</span>

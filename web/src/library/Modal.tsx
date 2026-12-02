@@ -9,6 +9,7 @@ interface ModalProps {
   title: string;
   onClose: () => void;
   wide?: boolean;
+  fill?: boolean;
   role?: "dialog" | "alertdialog";
   onSubmit?: (e: SyntheticEvent<HTMLFormElement>) => void;
   children: ReactNode;
@@ -19,6 +20,7 @@ export function Modal({
   title,
   onClose,
   wide = false,
+  fill = false,
   role = "dialog",
   onSubmit,
   children,
@@ -99,7 +101,7 @@ export function Modal({
     <div className="modal-backdrop" onClick={onClose}>
       <div
         ref={dialogRef}
-        className={wide ? "modal-dialog wide" : "modal-dialog"}
+        className={["modal-dialog", wide ? "wide" : "", fill ? "fill" : ""].filter(Boolean).join(" ")}
         role={role}
         aria-modal="true"
         aria-labelledby={titleId}

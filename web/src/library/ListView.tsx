@@ -86,12 +86,11 @@ function ListRow({
   const classes = ["list-row", selected ? "selected" : "", focused ? "focused" : "", over ? "drop-over" : ""];
   return (
     <div className={classes.join(" ")} style={{ top, height: ROW }} role="row" aria-selected={selected} {...events}>
-      {item &&
-        cols.map((c) => (
-          <div key={c.id} className={`col ${c.id}`} style={{ width: c.width, flex: "none" }}>
-            {c.render(item)}
-          </div>
-        ))}
+      {cols.map((c) => (
+        <div key={c.id} className={`col ${c.id}`} style={{ width: c.width, flex: "none" }}>
+          {item ? c.render(item) : <span className="skeleton skeleton-line" style={{ width: "70%" }} />}
+        </div>
+      ))}
     </div>
   );
 }

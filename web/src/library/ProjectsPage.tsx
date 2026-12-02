@@ -6,6 +6,7 @@ import { Modal } from "./Modal";
 import { CANVAS_PRESETS } from "./projectGeometry";
 import type { Nav } from "./Chrome";
 import type { ProjectSummary } from "./types";
+import { LoadingInline } from "./Loading";
 
 interface Props {
   onNavigate?: (nav: Nav) => void;
@@ -147,7 +148,9 @@ export function ProjectsPage({ onOpenProject, onToast }: Props) {
         </div>
 
         {loading ? (
-          <div className="projects-loading">Loading projects…</div>
+          <div className="projects-loading">
+            <LoadingInline label="Loading projects…" />
+          </div>
         ) : projects.length === 0 ? (
           <div className="projects-empty">
             <h2>No projects yet</h2>

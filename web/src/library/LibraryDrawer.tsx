@@ -3,14 +3,16 @@ import { getJson } from "../api";
 import { DRAG_TYPE } from "./drag";
 import { requestThumbs } from "./media";
 import type { BrowsePage, MediaItem } from "./types";
+import { LoadingInline } from "./Loading";
 
 interface Props {
   onFillSlide: (mediaIds: number[]) => Promise<boolean>;
+  onPreviewMedia: (mediaId: number) => void;
 }
 
 type TypeFilter = "all" | "image" | "video";
 
-export function LibraryDrawer({ onFillSlide }: Props) {
+export function LibraryDrawer({ onFillSlide, onPreviewMedia }: Props) {
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
   const [items, setItems] = useState<MediaItem[]>([]);
@@ -106,7 +108,9 @@ export function LibraryDrawer({ onFillSlide }: Props) {
 
       <div className="library-drawer-grid">
         {loading ? (
-          <div className="library-drawer-empty">Loading media…</div>
+          <div className="library-drawer-empty">
+            <LoadingInline label="Loading media…" />
+          </div>
         ) : items.length === 0 ? (
           <div className="library-drawer-empty">No matching media</div>
         ) : (
@@ -121,8 +125,12 @@ export function LibraryDrawer({ onFillSlide }: Props) {
                 aria-label={`${item.name}${selected ? " (selected)" : ""}`}
                 data-media-id={item.id}
                 draggable
+                title={`${item.name} (double-click to preview)`}
                 onClick={() => {
                   toggleSelect(item.id);
+                }}
+                onDoubleClick={() => {
+                  onPreviewMedia(item.id);
                 }}
                 onDragStart={(e) => {
                   e.dataTransfer.setData(DRAG_TYPE, item.key);

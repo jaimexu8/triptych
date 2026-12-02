@@ -232,3 +232,31 @@ test("Export dialog opens on seeded slide, runs background export, and displays 
   await exportDialog.getByRole("button", { name: "Done", exact: true }).click();
   await expect(exportDialog).not.toBeVisible();
 });
+
+test("double-clicking media in the project editor opens a preview", async ({ page }) => {
+  await page.goto(ENTER);
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Projects" }).click();
+  await page.getByRole("button", { name: "+ New Project" }).click();
+  const create = page.getByRole("dialog", { name: "New Project" });
+  await create.getByLabel("Project Name").fill("Preview Check");
+  await create.getByRole("button", { name: "Create", exact: true }).click();
+
+  const drawer = page.getByRole("complementary", { name: "Library media" });
+  await drawer.getByRole("button", { name: "Images", exact: true }).click();
+  const tile = drawer.locator(".library-drawer-tile").first();
+  const name = (await tile.locator(".library-drawer-name").textContent())?.trim() ?? "";
+
+  await tile.dblclick();
+  const preview = page.getByRole("dialog", { name });
+  await expect(preview.locator(`img[alt="${name}"]`)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(preview).toHaveCount(0);
+
+  const panel = page.locator('.editor-panel[data-panel-index="0"]');
+  await tile.dragTo(panel);
+  await expect(panel.locator(`img[alt="${name}"]`)).toBeVisible();
+  await panel.locator(".editor-panel-btn").dblclick();
+  await expect(preview.locator(`img[alt="${name}"]`)).toBeVisible();
+  await preview.getByRole("button", { name: /close/i }).click();
+  await expect(preview).toHaveCount(0);
+});

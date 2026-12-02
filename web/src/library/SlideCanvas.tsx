@@ -13,6 +13,7 @@ interface Props {
   onAutoFillPanel: (panelId: number) => Promise<void>;
   onEditPanelRule: (panel: ProjectPanel) => void;
   onRemoveFromTray: (trayId: number) => Promise<boolean>;
+  onPreviewMedia: (mediaId: number) => void;
 }
 
 export function SlideCanvas({
@@ -25,6 +26,7 @@ export function SlideCanvas({
   onAutoFillPanel,
   onEditPanelRule,
   onRemoveFromTray,
+  onPreviewMedia,
 }: Props) {
   const [dropPanelId, setDropPanelId] = useState<number | null>(null);
 
@@ -104,8 +106,12 @@ export function SlideCanvas({
                     className="editor-panel-btn"
                     aria-label={panelLabel}
                     aria-pressed={isSelected}
+                    title={panel.media ? "Double-click to preview" : undefined}
                     onClick={() => {
                       onSelectPanel(panel.id);
+                    }}
+                    onDoubleClick={() => {
+                      if (panel.media) onPreviewMedia(panel.media.id);
                     }}
                   >
                     {panel.media ? (

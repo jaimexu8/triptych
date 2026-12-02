@@ -13,6 +13,8 @@ import { SlideCanvas } from "./SlideCanvas";
 import { SlideStrip } from "./SlideStrip";
 import type { Nav } from "./Chrome";
 import type { Project, ProjectPanel, ProjectPanelGeometry, ProjectSlide } from "./types";
+import { LoadingInline } from "./Loading";
+import { MediaPreviewModal } from "./MediaPreviewModal";
 
 interface Props {
   projectId: number;
@@ -27,6 +29,7 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
   const [selectedPanelId, setSelectedPanelId] = useState<number | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(true);
   const [playing, setPlaying] = useState(false);
+  const [previewMediaId, setPreviewMediaId] = useState<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [customLayoutOpen, setCustomLayoutOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -66,7 +69,7 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
   if (!loadedProject) {
     return (
       <div className="projects-loading">
-        {loadFailedId === projectId ? "Could not load project." : "Loading project…"}
+        {loadFailedId === projectId ? "Could not load project." : <LoadingInline label="Loading project…" />}
       </div>
     );
   }
@@ -254,7 +257,7 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
       />
 
       <div className="editor-workspace">
-        {libraryOpen && <LibraryDrawer onFillSlide={fillSlide} />}
+        {libraryOpen && <LibraryDrawer onFillSlide={fillSlide} onPreviewMedia={setPreviewMediaId} />}
 
         {currentSlide && (
           <SlideCanvas
@@ -267,6 +270,7 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
             onAutoFillPanel={autoFillPanel}
             onEditPanelRule={setEditingRulePanel}
             onRemoveFromTray={removeFromTray}
+            onPreviewMedia={setPreviewMediaId}
           />
         )}
 
@@ -372,6 +376,14 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
         />
       )}
 
+      {previewMediaId !== null && (
+        <MediaPreviewModal
+          mediaId={previewMediaId}
+          onClose={() => {
+            setPreviewMediaId(null);
+          }}
+        />
+      )}
       {playing && (
         <ProjectPlayer
           project={loadedProject}

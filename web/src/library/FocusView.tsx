@@ -3,6 +3,7 @@ import { getJson, send, toQuery } from "../api";
 import { markActive } from "../activity";
 import { loadFolderPreview, previewSummary } from "./FolderPopover";
 import { formatBytes, formatDate, formatDuration } from "./format";
+import { Loading } from "./Loading";
 import { BROWSER_IMAGE, fileUrl, thumbUrl } from "./media";
 import { type Box, layoutNeighbors, type NeighborLayout } from "./neighborLayout";
 import type { PagedList } from "./pagedList";
@@ -169,6 +170,7 @@ function MediaStage({
 }) {
   const [info, setInfo] = useState<MediaInfo | null>(null);
   const [failed, setFailed] = useState(false);
+  const [ready, setReady] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const stageSize = useContentSize(stageRef);
@@ -212,7 +214,18 @@ function MediaStage({
   if (failed || item.status === "error") {
     stage = <p className="muted">{item.error ?? "This file can't be shown."}</p>;
   } else if (info?.view === "image" || info?.view === "display") {
-    stage = <img src={mediaSource(info)} alt={info.name} />;
+    stage = (
+      <img
+        src={mediaSource(info)}
+        alt={info.name}
+        onLoad={() => {
+          setReady(true);
+        }}
+        onError={() => {
+          setReady(true);
+        }}
+      />
+    );
   } else if (info?.view === "video" || info?.view === "stream") {
     stage = (
       <video
@@ -225,6 +238,12 @@ function MediaStage({
         playsInline
         poster={item.has_thumb ? thumbUrl(item) : undefined}
         onTimeUpdate={markActive}
+        onLoadedData={() => {
+          setReady(true);
+        }}
+        onError={() => {
+          setReady(true);
+        }}
       />
     );
   } else if (info?.type === "zip") {
@@ -254,6 +273,7 @@ function MediaStage({
   }
 
   const viewable = info !== null && info.view !== "none" && !failed && item.status !== "error";
+  const loading = !failed && item.status !== "error" && (info === null || (viewable && !ready));
   const current = dimensions(item);
   let layout: NeighborLayout | null = null;
   if (viewable && stageSize && current && (prev || next)) {
@@ -297,6 +317,7 @@ function MediaStage({
         ) : (
           stage
         )}
+        {loading && <Loading label="Loading…" />}
       </div>
       {showInfo && info && (
         <InfoPanel

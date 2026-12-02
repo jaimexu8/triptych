@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, TypedDict
 
 from triptych.catalog.db import Connection, Row
 from triptych.library.archive_scope import (
     ARCHIVE_NAME,
+    archive_folder_id,
     archived_folder,
     archived_media,
     deferred_media,
@@ -13,7 +14,7 @@ from triptych.library.archive_scope import (
 )
 from triptych.library.search_compiler import compile_query
 
-View = Literal["sources", "folder", "all", "recent", "important"]
+View = Literal["sources", "folder", "all", "recent", "important", "archive"]
 SortField = Literal[
     "name", "type", "modified", "size", "duration", "resolution", "aspect", "tags", "random", "taken", "importance"
 ]
@@ -116,6 +117,13 @@ def _folder_row(conn: Connection, folder_id: int) -> Row:
     return row
 
 
+def resolve_view(conn: Connection, q: BrowseQuery) -> BrowseQuery:
+    if q.view != "archive":
+        return q
+    found = archive_folder_id(conn)
+    return q if found is None else replace(q, view="folder", folder_id=found, flat=False)
+
+
 def _subtree_media(folder: Row) -> tuple[str, tuple[object, ...]]:
     visible = "m.status != 'missing'"
     rel = folder["rel_path"]
@@ -136,7 +144,7 @@ def _media_where(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, .
     base: tuple[str, tuple[object, ...]] | None
     if q.search and q.view == "sources":
         base = (f"{active} AND m.type IN ('image', 'video')", ())
-    elif q.view == "sources":
+    elif q.view in ("sources", "archive"):
         base = None
     elif q.view == "all":
         base = (f"{active} AND m.type IN ('image', 'video')", ())

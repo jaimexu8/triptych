@@ -44,3 +44,17 @@ test("archiving a local file uploads it to the Drive Archive, which loads previe
   await expect(thumb).toBeVisible({ timeout: 15_000 });
   await expect.poll(() => thumb.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
 });
+
+test("the Archive opens with a message when nothing is archived yet", async ({ page, enter }) => {
+  await page.route(/\/api\/browse\?.*view=archive/, async (route) => {
+    await route.fulfill({ json: { total: 0, folders: 0, media: 0, offset: 0, items: [], breadcrumb: [] } });
+  });
+  await enter();
+  const sidebar = page.getByRole("navigation", { name: "Library" });
+  const archive = sidebar.getByRole("button", { name: "Archive", exact: true });
+  await expect(archive).toBeEnabled();
+  await archive.click();
+  await expect(archive).toHaveAttribute("aria-current", "page");
+  await expect(page.getByText(/Nothing archived yet/)).toBeVisible();
+  await expect(page.getByLabel("Path").getByRole("button", { name: "Archive" })).toBeVisible();
+});

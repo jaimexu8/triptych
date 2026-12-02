@@ -173,6 +173,24 @@ def test_preview_prefers_media_with_thumbnails(conn: Connection) -> None:
     assert preview["more"] == preview["total"] - 3
 
 
+def test_archive_view_resolves_to_the_archive_folder(conn: Connection) -> None:
+    q = BrowseQuery(view="archive")
+    assert browse.resolve_view(conn, q) == q
+    assert browse.counts(conn, q) == (0, 0)
+    with transaction(conn):
+        conn.execute(
+            "INSERT INTO folder (id, source, parent_id, rel_path, name, name_key) VALUES "
+            "(30, 'drive', NULL, 'Archive', 'Archive', 'archive')"
+        )
+        conn.execute(
+            "INSERT INTO media (id, source, folder_id, rel_path, name, name_key, type, ext, size_bytes, mtime, status) "
+            "VALUES (310, 'drive', 30, 'Archive/old.png', 'old.png', 'old.png', 'image', 'png', 5, 1, 'ok')"
+        )
+    resolved = browse.resolve_view(conn, q)
+    assert (resolved.view, resolved.folder_id) == ("folder", 30)
+    assert browse.keys(conn, resolved, 0, 10) == ["m:310"]
+
+
 def test_drive_folder_preview(conn: Connection) -> None:
     with transaction(conn):
         conn.execute(

@@ -3,6 +3,7 @@ import { getJson, send } from "../api";
 import { formatBytes, formatCount } from "./format";
 import type { Crumb } from "./types";
 import { listZipSubpath, type ZipEntry } from "./zipTree";
+import { Loading } from "./Loading";
 
 interface ZipBrowseResponse {
   media_id: number;
@@ -162,7 +163,7 @@ export function ZipView({
 
   const hasEncrypted = useMemo(() => (data?.entries ?? []).some((e) => e.encrypted), [data?.entries]);
 
-  if (loading) return <div className="empty">Opening zip archive…</div>;
+  if (loading) return <Loading label="Opening zip archive…" />;
   if (error && !data) {
     return (
       <div className="empty">

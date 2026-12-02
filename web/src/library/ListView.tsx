@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { formatBytes, formatDate, formatDuration } from "./format";
+import { ImportantMark } from "./ImportantMark";
 import { requestThumbs, thumbUrl } from "./media";
 import type { PagedList } from "./pagedList";
 import { type ItemHandlers, useItemEvents } from "./itemEvents";
@@ -28,6 +29,7 @@ const COLUMNS: Column[] = [
     render: (item) => (
       <>
         {item.kind === "media" && item.has_thumb ? <img src={thumbUrl(item)} alt="" /> : <span className="mini" />}
+        {item.important && <ImportantMark />}
         <span>{item.name}</span>
       </>
     ),

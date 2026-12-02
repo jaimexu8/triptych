@@ -531,6 +531,11 @@ a {
   color: var(--text);
 }
 
+.important-mark {
+  margin-right: 4px;
+  color: var(--hl);
+}
+
 .zip-grid {
   display: grid;
   align-content: start;

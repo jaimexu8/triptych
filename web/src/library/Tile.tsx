@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { getJson } from "../api";
 import { FolderPopover } from "./FolderPopover";
+import { ImportantMark } from "./ImportantMark";
 import { formatDuration } from "./format";
 import { type ItemHandlers, useItemEvents } from "./itemEvents";
 import { BROWSER_VIDEO, fileUrl, requestThumbOnInteraction, thumbUrl } from "./media";
@@ -109,6 +110,7 @@ function TileImpl(props: TileProps) {
         )}
       </div>
       <div className="tile-name" title={item.name}>
+        {item.important && <ImportantMark />}
         {item.name}
       </div>
       {hovering && item.kind === "folder" && anchor && <FolderPopover folderId={item.id} anchor={anchor} />}

@@ -242,3 +242,17 @@ test("clicking empty space in the file grid clears the selection", async ({ page
   await expect(tile(page, "louvre.webp")).toHaveAttribute("aria-selected", "false");
   await page.keyboard.press("ControlOrMeta+z");
 });
+
+test("Important files and folders show a star in the grid and list", async ({ page, enter }) => {
+  await openFolder(page, enter, "Paris");
+  const star = tile(page, "night.heic").getByRole("img", { name: "Important" });
+  await expect(star).toHaveCount(0);
+  await tile(page, "night.heic").click();
+  await page.keyboard.press("i");
+  await expect(toast(page, "Marked 1 item important")).toBeVisible();
+  await expect(star).toBeVisible();
+  await expect(tile(page, "louvre.webp").getByRole("img", { name: "Important" })).toHaveCount(0);
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(star).toHaveCount(0);
+});

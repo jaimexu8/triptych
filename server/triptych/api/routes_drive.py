@@ -4,7 +4,7 @@ import html
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 
 from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
@@ -147,7 +147,12 @@ def drive_oauth_callback(
             status_code=400,
             headers=NO_STORE,
         )
-    return RedirectResponse("/?drive=connected", status_code=303, headers=NO_STORE)
+    return HTMLResponse(
+        '<!doctype html><meta http-equiv="refresh" content="0;url=/?drive=connected">'
+        '<title>Google Drive</title><p>Connected. <a href="/?drive=connected">Continue to Triptych</a></p>',
+        status_code=200,
+        headers=NO_STORE,
+    )
 
 
 @router.post("/drive/disconnect")

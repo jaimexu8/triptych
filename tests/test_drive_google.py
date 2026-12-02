@@ -436,12 +436,13 @@ def test_oauth_api_flow_persists_encrypted_and_disconnects(config: Config) -> No
     bad = unauthed.get("/api/drive/oauth/callback", params={"code": "abc", "state": "wrong"}, follow_redirects=False)
     assert bad.status_code == 400
 
-    # Valid Google redirect succeeds without session cookie (SameSite=Strict browser redirect).
+    # Valid Google redirect succeeds without session cookie (SameSite=Strict browser redirect)
+    # and returns a same-site HTML meta-refresh so the follow-up navigation sends the Strict cookie.
     ok = unauthed.get(
         "/api/drive/oauth/callback", params={"code": "auth-code-1", "state": oauth_state}, follow_redirects=False
     )
-    assert ok.status_code == 303
-    assert ok.headers["location"] == "/?drive=connected"
+    assert ok.status_code == 200
+    assert 'content="0;url=/?drive=connected"' in ok.text
 
     status = authed.get("/api/drive").json()
     assert status["connected"] is True

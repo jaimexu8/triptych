@@ -18,8 +18,10 @@ interface ZipBrowseResponse {
 interface ZipViewProps {
   mediaId: number;
   subpath: string;
+  entryPath: string | null;
   thumbSize: number;
   onSubpathChange: (nextSubpath: string) => void;
+  onEntryChange: (nextEntryPath: string | null) => void;
   onExitToFolder: (folderId: number | null) => void;
   onExtracted: (message: string) => void;
 }
@@ -27,15 +29,16 @@ interface ZipViewProps {
 export function ZipView({
   mediaId,
   subpath,
+  entryPath,
   thumbSize,
   onSubpathChange,
+  onEntryChange,
   onExitToFolder,
   onExtracted,
 }: ZipViewProps) {
   const [data, setData] = useState<ZipBrowseResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const [password, setPassword] = useState("");
   const [extracting, setExtracting] = useState(false);
 
@@ -63,9 +66,14 @@ export function ZipView({
     [data?.entries, subpath],
   );
 
+  const viewerIndex = useMemo(() => {
+    if (!entryPath) return null;
+    const idx = listing.files.findIndex((f) => f.path === entryPath);
+    return idx >= 0 ? idx : null;
+  }, [entryPath, listing.files]);
+
   const navigateSubpath = useCallback(
     (next: string) => {
-      setViewerIndex(null);
       onSubpathChange(next);
     },
     [onSubpathChange],
@@ -73,7 +81,7 @@ export function ZipView({
 
   const goUp = useCallback(() => {
     if (viewerIndex !== null) {
-      setViewerIndex(null);
+      onEntryChange(null);
       return;
     }
     if (!subpath) {
@@ -83,7 +91,7 @@ export function ZipView({
     const parts = subpath.split("/").filter(Boolean);
     parts.pop();
     navigateSubpath(parts.join("/"));
-  }, [viewerIndex, subpath, onExitToFolder, data?.folder_id, navigateSubpath]);
+  }, [viewerIndex, subpath, onEntryChange, onExitToFolder, data?.folder_id, navigateSubpath]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -91,13 +99,15 @@ export function ZipView({
       if (viewerIndex !== null) {
         if (e.key === "Escape" || e.key === "ArrowUp") {
           e.preventDefault();
-          setViewerIndex(null);
+          onEntryChange(null);
         } else if (e.key === "ArrowLeft" && viewerIndex > 0) {
           e.preventDefault();
-          setViewerIndex(viewerIndex - 1);
+          const prev = listing.files[viewerIndex - 1];
+          if (prev) onEntryChange(prev.path);
         } else if (e.key === "ArrowRight" && viewerIndex < listing.files.length - 1) {
           e.preventDefault();
-          setViewerIndex(viewerIndex + 1);
+          const next = listing.files[viewerIndex + 1];
+          if (next) onEntryChange(next.path);
         }
       } else if (e.key === "Backspace" || e.key === "Escape") {
         e.preventDefault();
@@ -108,7 +118,7 @@ export function ZipView({
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [viewerIndex, listing.files.length, goUp]);
+  }, [viewerIndex, listing.files, onEntryChange, goUp]);
 
   const entryQuery = (entryPath: string) => {
     const params = new URLSearchParams({ entry: entryPath });
@@ -289,7 +299,7 @@ export function ZipView({
             <button
               type="button"
               onClick={() => {
-                setViewerIndex(null);
+                onEntryChange(null);
               }}
             >
               Back<kbd>Esc</kbd>
@@ -298,7 +308,10 @@ export function ZipView({
               type="button"
               disabled={viewerIndex === 0}
               onClick={() => {
-                setViewerIndex((idx) => (idx !== null && idx > 0 ? idx - 1 : idx));
+                if (viewerIndex !== null && viewerIndex > 0) {
+                  const prev = listing.files[viewerIndex - 1];
+                  if (prev) onEntryChange(prev.path);
+                }
               }}
             >
               ← Prev
@@ -307,7 +320,10 @@ export function ZipView({
               type="button"
               disabled={viewerIndex === listing.files.length - 1}
               onClick={() => {
-                setViewerIndex((idx) => (idx !== null && idx < listing.files.length - 1 ? idx + 1 : idx));
+                if (viewerIndex !== null && viewerIndex < listing.files.length - 1) {
+                  const next = listing.files[viewerIndex + 1];
+                  if (next) onEntryChange(next.path);
+                }
               }}
             >
               Next →
@@ -373,7 +389,7 @@ export function ZipView({
               </span>
             </button>
           ))}
-          {listing.files.map((entry, idx) => (
+          {listing.files.map((entry) => (
             <button
               key={`zfile:${entry.path}`}
               type="button"
@@ -388,10 +404,10 @@ export function ZipView({
                 textAlign: "left",
               }}
               onClick={() => {
-                setViewerIndex(idx);
+                onEntryChange(entry.path);
               }}
               onDoubleClick={() => {
-                setViewerIndex(idx);
+                onEntryChange(entry.path);
               }}
             >
               <div

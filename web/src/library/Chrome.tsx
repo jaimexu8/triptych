@@ -37,6 +37,7 @@ export interface Nav {
   projectId?: number | null;
   zipMediaId?: number | null;
   zipSubpath?: string;
+  zipEntryPath?: string | null;
 }
 
 interface DropTarget {

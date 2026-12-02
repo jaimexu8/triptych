@@ -20,6 +20,7 @@ import { formatBytes } from "./format";
 import { Grid, type GridLayout, type RubberBand } from "./Grid";
 import { bindingOf, resolveKeymap, type ActionId } from "./keymap";
 import { ListView } from "./ListView";
+import { isHistoryEntry, NavHistoryStack, sameNav, type NavSnapshot } from "./navHistory";
 import { PagedList } from "./pagedList";
 import {
   count,
@@ -128,8 +129,6 @@ const ARROWS: Record<string, Direction> = { ArrowLeft: "left", ArrowRight: "righ
 export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTrash: boolean) => void }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [nav, setNav] = useState<Nav>(remembered?.nav ?? HOME);
-  const [back, setBack] = useState<Nav[]>([]);
-  const [forward, setForward] = useState<Nav[]>([]);
   const [seed, setSeed] = useState(1);
   const [search, setSearch] = useState("");
   const [selection, setSelection] = useState<Selection>(EMPTY);
@@ -170,6 +169,39 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   const searchInput = useRef<HTMLInputElement | null>(null);
   const dragged = useRef<Promise<Targets> | null>(null);
   const generation = useRef(-1);
+  const [historyStack] = useState(
+    () =>
+      new NavHistoryStack({
+        nav: remembered?.nav ?? HOME,
+        focusOpen: remembered?.focusOpen ?? false,
+        focusKey: remembered?.focusKey ?? null,
+        openProject: null,
+      }),
+  );
+
+  useEffect(() => {
+    window.history.replaceState(historyStack.current(), "");
+
+    const onPopState = (event: PopStateEvent) => {
+      if (!isHistoryEntry(event.state)) return;
+      const entry = historyStack.syncToPopped(event.state);
+      setNav(entry.nav);
+      setOpenProject(entry.openProject);
+      setSelection(EMPTY);
+      setFocusIndex(null);
+      setFocusOpen(entry.focusOpen);
+      setPendingKey(entry.focusKey);
+      setMenu(null);
+      setTagPickerOpen(false);
+      setCheatOpen(false);
+      if (entry.nav.view !== "settings") setSettingsAnchor(null);
+    };
+
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+    };
+  }, [historyStack]);
 
   const loadTagsAndViews = useCallback(() => {
     void getJson<{ tags: Tag[] }>("/api/tags").then((r) => {
@@ -384,10 +416,34 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     };
   }, [activeSelection, hasSelection, query, version]);
 
+  const pushHistory = useCallback(
+    (snapshot: NavSnapshot) => {
+      const { entry, pushed } = historyStack.push(snapshot);
+      if (pushed) {
+        window.history.pushState(entry, "");
+      } else {
+        window.history.replaceState(entry, "");
+      }
+    },
+    [historyStack],
+  );
+
+  const replaceHistory = useCallback(
+    (snapshot: NavSnapshot) => {
+      const entry = historyStack.replace(snapshot);
+      window.history.replaceState(entry, "");
+    },
+    [historyStack],
+  );
+
   const navigate = useCallback(
-    (next: Nav, focusKey: string | null = null, keepFocusOpen = false) => {
-      setBack((b) => [...b, nav]);
-      setForward([]);
+    (
+      next: Nav,
+      focusKey: string | null = null,
+      keepFocusOpen = false,
+      nextProject: { id: number; name: string } | null = openProject,
+    ) => {
+      pushHistory({ nav: next, focusOpen: keepFocusOpen, focusKey, openProject: nextProject });
       setNav(next);
       setSelection(EMPTY);
       setFocusIndex(null);
@@ -398,36 +454,30 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
       setCheatOpen(false);
       if (next.view !== "settings") setSettingsAnchor(null);
     },
-    [nav],
+    [openProject, pushHistory],
   );
 
   const goBack = useCallback(() => {
-    const previous = back[back.length - 1];
-    if (!previous) return;
-    setBack(back.slice(0, -1));
-    setForward((f) => [nav, ...f]);
-    setNav(previous);
-    setSelection(EMPTY);
-    setFocusIndex(null);
-    setFocusOpen(false);
-    setMenu(null);
-    setTagPickerOpen(false);
-    setCheatOpen(false);
-  }, [back, nav]);
+    if (historyStack.canGoBack()) {
+      window.history.back();
+    }
+  }, [historyStack]);
 
   const goForward = useCallback(() => {
-    const next = forward[0];
-    if (!next) return;
-    setForward(forward.slice(1));
-    setBack((b) => [...b, nav]);
-    setNav(next);
-    setSelection(EMPTY);
-    setFocusIndex(null);
+    if (historyStack.canGoForward()) {
+      window.history.forward();
+    }
+  }, [historyStack]);
+
+  const closeFocus = useCallback(() => {
+    const prev = historyStack.previous();
+    if (focusOpen && prev && !prev.focusOpen && sameNav(prev.nav, nav)) {
+      window.history.back();
+      return;
+    }
     setFocusOpen(false);
-    setMenu(null);
-    setTagPickerOpen(false);
-    setCheatOpen(false);
-  }, [forward, nav]);
+    pushHistory({ nav, focusOpen: false, focusKey: focusItem?.key ?? null, openProject });
+  }, [historyStack, focusOpen, nav, focusItem?.key, openProject, pushHistory]);
 
   const openIndex = useCallback(
     (index: number) => {
@@ -439,14 +489,23 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         return;
       }
       if (item.type === "zip") {
-        navigate({ view: "zip", folderId: item.folder_id, flat: false, zipMediaId: item.id, zipSubpath: "" });
+        navigate({
+          view: "zip",
+          folderId: item.folder_id,
+          flat: false,
+          zipMediaId: item.id,
+          zipSubpath: "",
+          zipEntryPath: null,
+        });
         return;
       }
+      replaceHistory({ nav, focusOpen: false, focusKey: item.key, openProject });
       setFocusIndex(index);
       setSelection(selectOnly(item.key, index));
       setFocusOpen(true);
+      pushHistory({ nav, focusOpen: true, focusKey: item.key, openProject });
     },
-    [list, navigate],
+    [list, navigate, nav, openProject, pushHistory, replaceHistory],
   );
 
   const onItemClick = useCallback(
@@ -1099,14 +1158,17 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
 
       if (focusOpen) {
         if (e.key === "Escape") {
-          setFocusOpen(false);
+          closeFocus();
         } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
           e.preventDefault();
           const next = step(activeFocus, e.key === "ArrowLeft" ? "left" : "right", 1, list.total);
           if (next !== null) {
             setFocusIndex(next);
             const it = list.item(next);
-            if (it) setSelection(selectOnly(it.key, next));
+            if (it) {
+              setSelection(selectOnly(it.key, next));
+              replaceHistory({ nav, focusOpen: true, focusKey: it.key, openProject });
+            }
           }
         } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
           e.preventDefault();
@@ -1172,6 +1234,10 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     list,
     activeSelection,
     openIndex,
+    closeFocus,
+    replaceHistory,
+    nav,
+    openProject,
     focusUpDown,
     parentNav,
     navigate,
@@ -1273,8 +1339,9 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           navigate(n);
         }}
         onOpenProject={(pid, pname) => {
-          setOpenProject({ id: pid, name: pname ?? `Project #${String(pid)}` });
-          navigate({ view: "project_editor", projectId: pid, folderId: null, flat: false });
+          const proj = { id: pid, name: pname ?? `Project #${String(pid)}` };
+          setOpenProject(proj);
+          navigate({ view: "project_editor", projectId: pid, folderId: null, flat: false }, null, false, proj);
         }}
         onToast={(msg, bid) => {
           addToast(msg, bid);
@@ -1299,9 +1366,26 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         key={nav.zipMediaId}
         mediaId={nav.zipMediaId}
         subpath={nav.zipSubpath ?? ""}
+        entryPath={nav.zipEntryPath ?? null}
         thumbSize={settings.thumb_size}
         onSubpathChange={(nextSubpath) => {
-          navigate({ ...nav, zipSubpath: nextSubpath });
+          navigate({ ...nav, zipSubpath: nextSubpath, zipEntryPath: null });
+        }}
+        onEntryChange={(nextEntryPath) => {
+          if (nextEntryPath === null) {
+            const prev = historyStack.previous();
+            if (prev && sameNav(prev.nav, { ...nav, zipEntryPath: null })) {
+              window.history.back();
+              return;
+            }
+            navigate({ ...nav, zipEntryPath: null });
+          } else if (nav.zipEntryPath) {
+            const nextNav = { ...nav, zipEntryPath: nextEntryPath };
+            replaceHistory({ nav: nextNav, focusOpen: false, focusKey: null, openProject });
+            setNav(nextNav);
+          } else {
+            navigate({ ...nav, zipEntryPath: nextEntryPath });
+          }
         }}
         onExitToFolder={(targetFolderId) => {
           if (targetFolderId !== null) {
@@ -1550,7 +1634,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
               if (activeFocus !== null) openIndex(activeFocus);
             }}
             onClose={() => {
-              setFocusOpen(false);
+              closeFocus();
             }}
             onSelectAll={() => {
               setSelection((s) => selectAll(s));

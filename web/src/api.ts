@@ -59,3 +59,13 @@ export function toQuery(params: Record<string, string | number | boolean | null>
   }
   return search.toString();
 }
+
+export async function postBytes<T>(path: string, params: Record<string, string | number | null>, body: Blob): Promise<T> {
+  const query = toQuery(params);
+  const response = await request(query ? `${path}?${query}` : path, {
+    method: "POST",
+    body,
+    headers: { "Content-Type": "application/octet-stream" },
+  });
+  return (await response.json()) as T;
+}

@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -149,6 +150,27 @@ def copy(body: PlaceBody, services: ServicesDep) -> dict[str, Any] | JSONRespons
     except _REFUSED as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"batch_id": res["batch_id"], "copied_count": res["count"]}
+
+
+@router.post("/folders/{folder_id}/upload")
+async def upload(
+    folder_id: int,
+    request: Request,
+    services: ServicesDep,
+    *,
+    name: Annotated[str, Query(min_length=1)],
+    mtime: int | None = None,
+    batch_id: str | None = None,
+) -> dict[str, Any]:
+    if request.headers.get("content-type") != "application/octet-stream":
+        raise HTTPException(status_code=415, detail="send the file as application/octet-stream")
+    data = await request.body()
+    try:
+        return await run_in_threadpool(
+            actions.upload_file, services, folder_id, name, data, mtime=mtime, batch_id=batch_id
+        )
+    except _REFUSED as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/actions/trash", response_model=None)

@@ -42,6 +42,7 @@ import {
 import { TagPicker } from "./TagPicker";
 import { ToastContainer, type ToastInfo } from "./Toast";
 import { type UndoResult, undoMessage } from "./undo";
+import { hasFiles, uploadFiles } from "./upload";
 import { ZipView } from "./ZipView";
 import type {
   ActionBatch,
@@ -177,6 +178,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   const [batchRename, setBatchRename] = useState<number[] | null>(null);
   const [moveTargets, setMoveTargets] = useState<Targets | null>(null);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [dropping, setDropping] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [cheatOpen, setCheatOpen] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -1011,6 +1013,25 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     [place],
   );
 
+  const uploadInto = useCallback(
+    async (folderId: number, files: File[]) => {
+      if (files.length === 0) return;
+      addToast(`Uploading ${plural(files.length, "file")}…`);
+      const summary = await uploadFiles(folderId, files);
+      if (summary.uploaded.length > 0) addToast(`Uploaded ${plural(summary.uploaded.length, "file")}`, summary.batchId);
+      for (const failure of summary.failed) addToast(`${failure.name} wasn't uploaded: ${failure.reason}`);
+      refreshAfterAction();
+    },
+    [addToast, refreshAfterAction],
+  );
+
+  const onDropFiles = useCallback(
+    (folderId: number, files: File[]) => {
+      void uploadInto(folderId, files);
+    },
+    [uploadInto],
+  );
+
   const onProject = useCallback(async () => {
     const t = await resolveTargets();
     if (t.media_ids.length === 0) {
@@ -1448,7 +1469,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   const appClass = settings.sidebar_visible ? "app" : "app no-sidebar";
   const empty = list.loaded && total === 0;
   const canPaste = clipboard !== null && nav.view === "folder";
-  const dropProps = { onDragItem, onDropOnFolder, dragType: DRAG_TYPE };
+  const dropProps = { onDragItem, onDropOnFolder, onDropFiles, dragType: DRAG_TYPE };
+  const uploadFolderId = nav.view === "folder" ? nav.folderId : null;
 
   let main: React.ReactNode;
   if (nav.view === "settings") {
@@ -1663,6 +1685,14 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         tagGroups={tagGroups}
         dragType={DRAG_TYPE}
         onDropOnFolder={onDropOnFolder}
+        onDropFiles={onDropFiles}
+        onUpload={
+          uploadFolderId === null
+            ? null
+            : (files) => {
+                void uploadInto(uploadFolderId, files);
+              }
+        }
         onNavigate={(next) => {
           navigate(next);
         }}
@@ -1701,6 +1731,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           tags={tags}
           dragType={DRAG_TYPE}
           onDropOnFolder={onDropOnFolder}
+          onDropFiles={onDropFiles}
           onNavigate={(next) => {
             navigate(next);
           }}
@@ -1737,7 +1768,29 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         />
       )}
 
-      <main className="main">
+      <main
+        className={dropping ? "main drop-files" : "main"}
+        onDragOver={(e) => {
+          if (!inLibrary || !hasFiles(e.dataTransfer)) return;
+          if (e.defaultPrevented) {
+            setDropping(false);
+            return;
+          }
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+          setDropping(uploadFolderId !== null);
+        }}
+        onDragLeave={(e) => {
+          if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setDropping(false);
+        }}
+        onDrop={(e) => {
+          if (!inLibrary || !hasFiles(e.dataTransfer) || e.defaultPrevented) return;
+          e.preventDefault();
+          setDropping(false);
+          if (uploadFolderId === null) addToast("Open a folder to upload files into it");
+          else void uploadInto(uploadFolderId, [...e.dataTransfer.files]);
+        }}
+      >
         {main}
         {inLibrary && !showFocus && !list.loaded && !list.failed && <Loading label="Loading files…" />}
         {empty && !showFocus && inLibrary && (

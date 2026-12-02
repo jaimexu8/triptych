@@ -68,9 +68,9 @@ class OpenedFile:
         return f"/dev/fd/{self.fd}"
 
 
-def _open_at(name: str, flags: int, dir_fd: int) -> int:
+def _open_at(name: str, flags: int, dir_fd: int, mode: int = 0o777) -> int:
     try:
-        return os.open(name, flags, dir_fd=dir_fd)
+        return os.open(name, flags, mode, dir_fd=dir_fd)
     except OSError as exc:
         if exc.errno in _REFUSED:
             raise UnsafePathError("symbolic links and special files are not followed") from exc
@@ -126,6 +126,17 @@ def mkdir_contained(root: SourceRoot, rel: str) -> None:
         os.mkdir(name, dir_fd=current)
     finally:
         os.close(current)
+
+
+def write_contained(root: SourceRoot, rel: str, data: bytes) -> None:
+    *dirs, name = _parts(rel)
+    current = open_contained_dir(root, "/".join(dirs))
+    try:
+        fd = _open_at(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, current, mode=0o644)
+    finally:
+        os.close(current)
+    with os.fdopen(fd, "wb") as out:
+        out.write(data)
 
 
 def rename_contained(root: SourceRoot, src_rel: str, dst_rel: str) -> None:

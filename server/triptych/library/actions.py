@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import functools
+import io
 import json
 import logging
 import os
@@ -27,11 +28,15 @@ from triptych.contained import (
     restore_trash_contained,
     rmdir_contained,
     trash_contained,
+    write_contained,
 )
 from triptych.drive.outbox import enqueue, pending_id
 from triptych.drive.props import IMPORTANT_KEY, encode_tags
 from triptych.drive.shared import uids_for
 from triptych.library import tags
+from triptych.library.indexer import PathEvent
+from triptych.media.formats import classify, ext_of
+from triptych.media.probe import ProbeError, probe_image_stream
 
 if TYPE_CHECKING:
     from triptych.config import Config
@@ -50,6 +55,7 @@ _VERBS = {
     "trash": "Trash",
     "new_folder": "Create",
     "copy": "Copy",
+    "upload": "Upload",
 }
 
 
@@ -806,6 +812,124 @@ def copy_items(
     return {"batch_id": bid, "count": copied}
 
 
+def _image_size(media_type: str, data: bytes) -> tuple[int | None, int | None]:
+    if media_type != "image":
+        return None, None
+    try:
+        probed = probe_image_stream(io.BytesIO(data))
+    except ProbeError:
+        return None, None
+    return probed.width, probed.height
+
+
+def stage_drive_file(conn: Connection, folder_id: int, name: str, *, blob_id: str, data: bytes, mtime: int) -> int:
+    folder = conn.execute("SELECT drive_folder_id, rel_path FROM folder WHERE id = ?", (folder_id,)).fetchone()
+    media_type = classify(name) or "other"
+    width, height = _image_size(media_type, data)
+    drive_id = pending_id()
+    with transaction(conn):
+        cur = conn.execute(
+            """
+            INSERT INTO media (source, drive_file_id, drive_parent_id, folder_id, sync_state, blob_id, rel_path,
+                               name, name_key, type, ext, width, height, size_bytes, mtime, status)
+            VALUES ('drive', ?, ?, ?, 'cached', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok')
+            """,
+            (
+                drive_id,
+                folder["drive_folder_id"],
+                folder_id,
+                blob_id,
+                _child_rel(folder["rel_path"], name),
+                name,
+                natural_key(name),
+                media_type,
+                ext_of(name),
+                width,
+                height,
+                len(data),
+                mtime,
+            ),
+        )
+        enqueue(conn, "upload", created=drive_id, parent=folder["drive_folder_id"], name=name, blob=blob_id)
+    return int(cur.lastrowid or 0)
+
+
+_UPLOADABLE = ("image", "video", "zip")
+
+
+@_serialized
+def upload_file(
+    services: Services,
+    folder_id: int,
+    name: str,
+    data: bytes,
+    *,
+    mtime: int | None = None,
+    batch_id: str | None = None,
+) -> dict[str, Any]:
+    clean = _clean_name(name)
+    if classify(clean) not in _UPLOADABLE:
+        raise ValueError(f"{clean} is not an image, video, or zip file")
+    bid = batch_id or generate_batch_id()
+    conn = services.catalog.conn()
+    target = conn.execute("SELECT * FROM folder WHERE id = ?", (folder_id,)).fetchone()
+    if target is None:
+        raise ValueError("target folder not found")
+    modified = mtime if mtime is not None else int(time.time() * 1000)
+    if target["source"] == "drive":
+        if services.blobs is None:
+            raise ValueError("Google Drive is not connected")
+        final = free_drive_name(conn, folder_id, clean, False, set())
+        rel = _child_rel(target["rel_path"], final)
+        blob_id = services.blobs.put(data)
+        media_id = stage_drive_file(conn, folder_id, final, blob_id=blob_id, data=data, mtime=modified)
+        drive_id = conn.execute("SELECT drive_file_id FROM media WHERE id = ?", (media_id,)).fetchone()[0]
+    else:
+        lf_id = int(target["local_folder_id"])
+        root = _root(services, lf_id)
+        final = _free_name(lambda n: exists_contained(root, _child_rel(target["rel_path"], n)), clean, is_dir=False)
+        rel = _child_rel(target["rel_path"], final)
+        write_contained(root, rel, data)
+        drive_id = None
+        with open_contained(root, rel) as opened:
+            disk_mtime = opened.mtime_ms
+        with transaction(conn):
+            cur = conn.execute(
+                """
+                INSERT INTO media (source, local_folder_id, folder_id, rel_path, name, name_key, type, ext,
+                                   size_bytes, mtime, status)
+                VALUES ('local', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                """,
+                (
+                    lf_id,
+                    folder_id,
+                    rel,
+                    final,
+                    natural_key(final),
+                    classify(final),
+                    ext_of(final),
+                    len(data),
+                    disk_mtime,
+                ),
+            )
+            media_id = int(cur.lastrowid or 0)
+    state = {
+        "media_id": media_id,
+        "source": target["source"],
+        "local_folder_id": target["local_folder_id"],
+        "drive_id": drive_id,
+        "rel_path": rel,
+        "name": final,
+        "status": "ok" if drive_id else "pending",
+    }
+    with transaction(conn):
+        log_action(conn, bid, "upload", media_id, None, before=None, after=state)
+    tags.recompute_importance(conn, [media_id], services.folder_stores)
+    if target["source"] == "local":
+        services.indexer.post(PathEvent(int(target["local_folder_id"]), "modified", rel, is_dir=False))
+    return {"batch_id": bid, "media_id": media_id, "name": final}
+
+
 def _copy_folder_rows(
     conn: Connection, src: sqlite3.Row, dest: _Dest, dst_rel: str, created: list[int]
 ) -> tuple[int, str | None]:
@@ -1298,7 +1422,7 @@ def _apply(services: Services, e: sqlite3.Row, *, undo: bool, pending: _Pending)
         else:
             before["trash_name"] = _send_to_trash(services, before)
             conn.execute("UPDATE action_log SET before_state = ? WHERE id = ?", (json.dumps(before), e["id"]))
-    elif action == "copy" and after:
+    elif action in ("copy", "upload") and after:
         if undo:
             state = dict(after)
             if "media_id" not in state:

@@ -436,6 +436,11 @@ a {
   display: flex;
 }
 
+.main.drop-files {
+  outline: 2px dashed var(--hl);
+  outline-offset: -4px;
+}
+
 .app.no-sidebar .main {
   grid-column: 1 / 3;
 }

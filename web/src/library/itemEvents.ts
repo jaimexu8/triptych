@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Item } from "./types";
+import { hasFiles } from "./upload";
 
 export interface ItemHandlers {
   dragType: string;
@@ -8,6 +9,7 @@ export interface ItemHandlers {
   onOpen: (index: number) => void;
   onDragItem: (index: number, item: Item, event: React.DragEvent) => void;
   onDropOnFolder: (folderId: number, copy: boolean) => void;
+  onDropFiles: (folderId: number, files: File[]) => void;
 }
 
 export function useItemEvents(index: number, item: Item | undefined, handlers: ItemHandlers) {
@@ -32,9 +34,10 @@ export function useItemEvents(index: number, item: Item | undefined, handlers: I
       },
       ...(folder && {
         onDragOver: (e: React.DragEvent) => {
-          if (!e.dataTransfer.types.includes(handlers.dragType)) return;
+          const files = hasFiles(e.dataTransfer);
+          if (!files && !e.dataTransfer.types.includes(handlers.dragType)) return;
           e.preventDefault();
-          e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
+          e.dataTransfer.dropEffect = files || e.altKey ? "copy" : "move";
           setOver(true);
         },
         onDragLeave: () => {
@@ -43,7 +46,8 @@ export function useItemEvents(index: number, item: Item | undefined, handlers: I
         onDrop: (e: React.DragEvent) => {
           e.preventDefault();
           setOver(false);
-          handlers.onDropOnFolder(item.id, e.altKey);
+          if (hasFiles(e.dataTransfer)) handlers.onDropFiles(item.id, [...e.dataTransfer.files]);
+          else handlers.onDropOnFolder(item.id, e.altKey);
         },
       }),
     },

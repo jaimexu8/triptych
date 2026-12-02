@@ -178,6 +178,7 @@ export function Grid(props: Props) {
                 onOpen={props.onOpen}
                 onDragItem={props.onDragItem}
                 onDropOnFolder={props.onDropOnFolder}
+                onDropFiles={props.onDropFiles}
               />,
             );
           }

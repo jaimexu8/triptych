@@ -1,6 +1,7 @@
-import { type RefObject, useState } from "react";
+import { type RefObject, useRef, useState } from "react";
 import { formatBytes, formatCount } from "./format";
 import { FilterPanel } from "./FilterPanel";
+import { hasFiles, UPLOAD_ACCEPT } from "./upload";
 import {
   SORT_LABELS,
   type Crumb,
@@ -46,6 +47,7 @@ export interface Nav {
 interface DropTarget {
   dragType: string;
   onDropOnFolder: (folderId: number, copy: boolean) => void;
+  onDropFiles: (folderId: number, files: File[]) => void;
 }
 
 function useDrop(folderId: number | null, target: DropTarget) {
@@ -55,9 +57,10 @@ function useDrop(folderId: number | null, target: DropTarget) {
     over,
     handlers: {
       onDragOver: (e: React.DragEvent) => {
-        if (!e.dataTransfer.types.includes(target.dragType)) return;
+        const files = hasFiles(e.dataTransfer);
+        if (!files && !e.dataTransfer.types.includes(target.dragType)) return;
         e.preventDefault();
-        e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
+        e.dataTransfer.dropEffect = files || e.altKey ? "copy" : "move";
         setOver(true);
       },
       onDragLeave: () => {
@@ -66,7 +69,8 @@ function useDrop(folderId: number | null, target: DropTarget) {
       onDrop: (e: React.DragEvent) => {
         e.preventDefault();
         setOver(false);
-        target.onDropOnFolder(folderId, e.altKey);
+        if (hasFiles(e.dataTransfer)) target.onDropFiles(folderId, [...e.dataTransfer.files]);
+        else target.onDropOnFolder(folderId, e.altKey);
       },
     },
   };
@@ -120,6 +124,7 @@ export function Sidebar({
   tags,
   dragType,
   onDropOnFolder,
+  onDropFiles,
   onNavigate,
   onSelectSavedView,
   onToggleSavedViewImportant,
@@ -129,7 +134,7 @@ export function Sidebar({
   onLock,
   onQuit,
 }: SidebarProps) {
-  const target = { dragType, onDropOnFolder };
+  const target = { dragType, onDropOnFolder, onDropFiles };
   const current = (view: Place, folderId: number | null = null) =>
     nav.view === view && !inArchive && (folderId === null || rootFolderId === folderId) ? "page" : undefined;
 
@@ -333,6 +338,7 @@ interface TopBarProps extends DropTarget {
   onReshuffle: () => void;
   onToggleSidebar: () => void;
   onFlat: (flat: boolean) => void;
+  onUpload: ((files: File[]) => void) | null;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -358,8 +364,9 @@ const TITLES: Record<Place, string> = {
 export function TopBar(props: TopBarProps) {
   const { nav, crumbs, viewMode, sortField, sortDesc } = props;
   const [sortOpen, setSortOpen] = useState(false);
+  const uploadInput = useRef<HTMLInputElement>(null);
   const browsing = isLibraryView(nav.view);
-  const target = { dragType: props.dragType, onDropOnFolder: props.onDropOnFolder };
+  const target = { dragType: props.dragType, onDropOnFolder: props.onDropOnFolder, onDropFiles: props.onDropFiles };
   const inFolder = nav.view === "folder" || nav.view === "archive";
   const onDrive = inFolder && crumbs[0]?.source === "drive";
 
@@ -422,6 +429,31 @@ export function TopBar(props: TopBarProps) {
 
       {browsing && (
         <div className="toolbar">
+          {props.onUpload && (
+            <>
+              <button
+                title="Upload images, videos, or zips into this folder (or drop them here)"
+                onClick={() => {
+                  uploadInput.current?.click();
+                }}
+              >
+                Upload
+              </button>
+              <input
+                ref={uploadInput}
+                type="file"
+                multiple
+                accept={UPLOAD_ACCEPT}
+                hidden
+                aria-label="Files to upload"
+                onChange={(e) => {
+                  const files = [...(e.currentTarget.files ?? [])];
+                  e.currentTarget.value = "";
+                  if (files.length > 0) props.onUpload?.(files);
+                }}
+              />
+            </>
+          )}
           {nav.view === "folder" && (
             <button
               aria-pressed={nav.flat}

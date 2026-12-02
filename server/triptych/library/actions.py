@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Concatenate, Literal
+from typing import TYPE_CHECKING, Any, Concatenate, Literal
 
 from triptych.catalog.db import Connection, natural_key, transaction
 from triptych.contained import (
@@ -30,7 +30,9 @@ from triptych.drive.outbox import enqueue, pending_id
 from triptych.drive.props import IMPORTANT_KEY, encode_tags
 from triptych.drive.shared import uids_for
 from triptych.library import tags
-from triptych.session import Services
+
+if TYPE_CHECKING:
+    from triptych.session import Services
 
 log = logging.getLogger(__name__)
 
@@ -601,12 +603,14 @@ def batch_rename(
     pattern: str,
     start: int = 1,
     step: int = 1,
+    *,
+    batch_id: str | None = None,
 ) -> list[dict[str, Any]]:
     previews = preview_batch_rename(services, media_ids, pattern, start, step)
     invalid = next((p for p in previews if not p["valid"]), None)
     if invalid is not None:
         raise ValueError(f"{invalid['old_name']}: {invalid['error']}")
-    bid = generate_batch_id()
+    bid = batch_id or generate_batch_id()
     return [
         rename_item(services, p["media_id"], None, p["new_name"], batch_id=bid)
         for p in previews
@@ -1002,7 +1006,13 @@ def _tag_sets(conn: Connection, media_ids: list[int]) -> dict[int, list[int]]:
 
 
 @_serialized
-def change_tags(services: Services, media_ids: list[int], tag_id: int, mode: TagMode) -> dict[str, Any]:
+def change_tags(
+    services: Services,
+    media_ids: list[int],
+    tag_id: int,
+    mode: TagMode,
+    batch_id: str | None = None,
+) -> dict[str, Any]:
     conn = services.catalog.conn()
     stores = services.folder_stores
     if not media_ids:
@@ -1020,7 +1030,7 @@ def change_tags(services: Services, media_ids: list[int], tag_id: int, mode: Tag
     changed = [mid for mid in media_ids if before[mid] != after[mid]]
     if not changed:
         return {"batch_id": None, "assigned": assigned}
-    bid = generate_batch_id()
+    bid = batch_id or generate_batch_id()
     with transaction(conn):
         for mid in changed:
             log_action(
@@ -1053,6 +1063,7 @@ def set_importance(
     kind: Literal["media", "folder"],
     ids: list[int],
     important: bool,
+    batch_id: str | None = None,
 ) -> dict[str, Any]:
     conn = services.catalog.conn()
     if not ids:
@@ -1066,7 +1077,7 @@ def set_importance(
         tags.set_media_important(conn, changed, important, services.folder_stores)
     else:
         tags.set_folder_important(conn, changed, important, services.folder_stores)
-    bid = generate_batch_id()
+    bid = batch_id or generate_batch_id()
     key = f"{kind}_id"
     with transaction(conn):
         for i in changed:

@@ -419,6 +419,7 @@ def status(services: ServicesDep, st: StateDep) -> dict[str, object]:
         "indexed": counts.get("ok", 0),
         "scanning": int(scanning),
         "background_jobs": services.work.pending(),
+        "active_jobs": services.batch_jobs.active_jobs() if services.batch_jobs is not None else [],
     }
 
 

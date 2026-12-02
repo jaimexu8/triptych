@@ -100,7 +100,7 @@ export function BatchRenameModal({
 }: {
   mediaIds: number[];
   onClose: () => void;
-  onApplied: (desc: string, batchId: string) => void;
+  onApplied: (desc: string, batchId?: string, queuedJobId?: string) => void;
 }) {
   const [pattern, setPattern] = useState("file_{n:03}");
   const [start, setStart] = useState(1);
@@ -139,13 +139,21 @@ export function BatchRenameModal({
     setBusy(true);
     setError(null);
     try {
-      const res = await send<{ batch_id: string; renamed_count: number }>("POST", "/api/actions/batch-rename", {
-        media_ids: mediaIds,
-        pattern: pattern.trim(),
-        start_index: start,
-        step,
-      });
-      onApplied(`Renamed ${String(res.renamed_count)} files`, res.batch_id);
+      const res = await send<{ batch_id: string; renamed_count: number; queued?: boolean; job?: { id: string; label: string } }>(
+        "POST",
+        "/api/actions/batch-rename",
+        {
+          media_ids: mediaIds,
+          pattern: pattern.trim(),
+          start_index: start,
+          step,
+        },
+      );
+      if (res.queued) {
+        onApplied(`${res.job?.label ?? "Batch rename"} queued in background`, undefined, res.job?.id);
+      } else {
+        onApplied(`Renamed ${String(res.renamed_count)} files`, res.batch_id);
+      }
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Batch rename failed");

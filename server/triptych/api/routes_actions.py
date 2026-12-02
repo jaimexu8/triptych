@@ -4,13 +4,14 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from triptych.api.deps import RequireUnlocked, ServicesDep
 from triptych.catalog.db import transaction
 from triptych.contained import UnsafePathError
 from triptych.drive.shared import queue_definitions
-from triptych.library import actions, tags
+from triptych.library import actions, batch_jobs, tags
 
 router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
 
@@ -26,11 +27,13 @@ class BatchRenameBody(BaseModel):
     pattern: str
     start_index: int = Field(default=1, ge=0)
     step: int = Field(default=1, ge=1)
+    background: bool | None = None
 
 
 class ItemsBody(BaseModel):
     media_ids: list[int] = Field(default_factory=list[int])
     folder_ids: list[int] = Field(default_factory=list[int])
+    background: bool | None = None
 
 
 class PlaceBody(ItemsBody):
@@ -103,8 +106,13 @@ def batch_rename_preview(body: BatchRenameBody, services: ServicesDep) -> dict[s
     }
 
 
-@router.post("/actions/batch-rename")
-def batch_rename(body: BatchRenameBody, services: ServicesDep) -> dict[str, Any]:
+@router.post("/actions/batch-rename", response_model=None)
+def batch_rename(body: BatchRenameBody, services: ServicesDep) -> dict[str, Any] | JSONResponse:
+    if batch_jobs.should_background(len(body.media_ids), body.background) and body.media_ids:
+        job = batch_jobs.enqueue_batch_rename(services, body.media_ids, body.pattern, body.start_index, body.step)
+        return JSONResponse(
+            {"queued": True, "job": job, "batch_id": job["batch_id"], "renamed_count": 0}, status_code=202
+        )
     try:
         results = actions.batch_rename(services, body.media_ids, body.pattern, body.start_index, body.step)
     except _REFUSED as exc:
@@ -112,8 +120,14 @@ def batch_rename(body: BatchRenameBody, services: ServicesDep) -> dict[str, Any]
     return {"batch_id": results[0]["batch_id"] if results else None, "renamed_count": len(results)}
 
 
-@router.post("/actions/move")
-def move(body: PlaceBody, services: ServicesDep) -> dict[str, Any]:
+@router.post("/actions/move", response_model=None)
+def move(body: PlaceBody, services: ServicesDep) -> dict[str, Any] | JSONResponse:
+    total = len(body.media_ids) + len(body.folder_ids)
+    if batch_jobs.should_background(total, body.background) and total > 0:
+        job = batch_jobs.enqueue_move(services, body.media_ids, body.folder_ids, body.target_folder_id)
+        return JSONResponse(
+            {"queued": True, "job": job, "batch_id": job["batch_id"], "moved_count": 0}, status_code=202
+        )
     try:
         res = actions.move_items(services, body.media_ids, body.folder_ids, body.target_folder_id)
     except _REFUSED as exc:
@@ -121,8 +135,14 @@ def move(body: PlaceBody, services: ServicesDep) -> dict[str, Any]:
     return {"batch_id": res["batch_id"], "moved_count": res["count"]}
 
 
-@router.post("/actions/copy")
-def copy(body: PlaceBody, services: ServicesDep) -> dict[str, Any]:
+@router.post("/actions/copy", response_model=None)
+def copy(body: PlaceBody, services: ServicesDep) -> dict[str, Any] | JSONResponse:
+    total = len(body.media_ids) + len(body.folder_ids)
+    if batch_jobs.should_background(total, body.background) and total > 0:
+        job = batch_jobs.enqueue_copy(services, body.media_ids, body.folder_ids, body.target_folder_id)
+        return JSONResponse(
+            {"queued": True, "job": job, "batch_id": job["batch_id"], "copied_count": 0}, status_code=202
+        )
     try:
         res = actions.copy_items(services, body.media_ids, body.folder_ids, body.target_folder_id)
     except _REFUSED as exc:
@@ -130,13 +150,40 @@ def copy(body: PlaceBody, services: ServicesDep) -> dict[str, Any]:
     return {"batch_id": res["batch_id"], "copied_count": res["count"]}
 
 
-@router.post("/actions/trash")
-def trash(body: ItemsBody, services: ServicesDep) -> dict[str, Any]:
+@router.post("/actions/trash", response_model=None)
+def trash(body: ItemsBody, services: ServicesDep) -> dict[str, Any] | JSONResponse:
+    total = len(body.media_ids) + len(body.folder_ids)
+    if batch_jobs.should_background(total, body.background) and total > 0:
+        job = batch_jobs.enqueue_trash(services, body.media_ids, body.folder_ids)
+        return JSONResponse(
+            {"queued": True, "job": job, "batch_id": job["batch_id"], "trashed_count": 0}, status_code=202
+        )
     try:
         res = actions.trash_items(services, body.media_ids, body.folder_ids)
     except _REFUSED as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"batch_id": res["batch_id"], "trashed_count": res["count"]}
+
+
+@router.get("/jobs")
+def list_jobs(services: ServicesDep) -> dict[str, Any]:
+    return {"jobs": services.batch_jobs.list_jobs() if services.batch_jobs is not None else []}
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: str, services: ServicesDep) -> dict[str, Any]:
+    job = services.batch_jobs.get(job_id) if services.batch_jobs is not None else None
+    if job is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    return job
+
+
+@router.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, services: ServicesDep) -> dict[str, Any]:
+    job = services.batch_jobs.cancel(job_id) if services.batch_jobs is not None else None
+    if job is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    return job
 
 
 @router.post("/actions/new-folder")

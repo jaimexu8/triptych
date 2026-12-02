@@ -239,6 +239,19 @@ export interface ListColumns {
   hidden?: string[];
 }
 
+export interface BatchJob {
+  id: string;
+  kind: "tag" | "important" | "move" | "copy" | "trash" | "batch_rename";
+  label: string;
+  status: "queued" | "running" | "completed" | "cancelled" | "failed";
+  done: number;
+  total: number;
+  batch_id: string;
+  error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface Status {
   generation: number;
   pending: number;
@@ -246,6 +259,7 @@ export interface Status {
   indexed: number;
   scanning: number;
   background_jobs: number;
+  active_jobs?: BatchJob[];
 }
 
 export interface Source {

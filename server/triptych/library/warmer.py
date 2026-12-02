@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from triptych.catalog.db import Catalog, transaction
 from triptych.jobs import Priority
+from triptych.library.archive_scope import deferred_media
 from triptych.library.assets import Assets
 from triptych.media.formats import BROWSER_VIDEO_EXTS
 
@@ -32,10 +33,10 @@ class Warmer:
     def warm_all(self) -> int:
         conn = self._catalog.conn()
         rows = conn.execute(
-            """
+            f"""
             SELECT m.id, m.type, m.ext, m.source
             FROM media m
-            WHERE m.important_effective = 1 AND m.status = 'ok'
+            WHERE m.important_effective = 1 AND m.status = 'ok' AND NOT {deferred_media()}
             """
         ).fetchall()
         queued = 0

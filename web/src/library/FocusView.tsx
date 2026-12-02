@@ -30,7 +30,7 @@ export function mediaSource(info: MediaInfo): string {
 }
 
 function prefetch(item: Item | undefined): void {
-  if (item?.kind === "media" && item.type === "image" && BROWSER_IMAGE.has(item.ext)) {
+  if (item?.kind === "media" && !item.defer_load && item.type === "image" && BROWSER_IMAGE.has(item.ext)) {
     new Image().src = fileUrl(item.id);
   }
 }

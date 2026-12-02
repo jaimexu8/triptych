@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import urllib.parse
 from collections.abc import Callable, Mapping
@@ -570,3 +571,44 @@ def test_switching_google_drive_accounts_resets_cached_drive_data(config: Config
     assert state_row["root_folder_id"] == "root-second"
     assert [r["name"] for r in conn.execute("SELECT name FROM media WHERE source = 'drive'")] == ["second_only.jpg"]
     st.lock()
+
+
+def test_upload_stream_sends_chunks_and_resumes_from_the_confirmed_range(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("triptych.drive.google.UPLOAD_CHUNK_BYTES", 4)
+    data = b"0123456789"
+    received = bytearray()
+    session = "https://www.googleapis.com/upload/drive/v3/files?upload_id=abc"
+    dropped = [False]
+
+    def handler(method: str, url: str, headers: Mapping[str, str], body: bytes | None) -> HttpResponse:
+        if method == "POST":
+            assert "uploadType=resumable" in url
+            assert headers["X-Upload-Content-Length"] == str(len(data))
+            meta = json.loads((body or b"").decode())
+            assert meta == {"name": "clip.mp4", "parents": ["archive-id"]}
+            return HttpResponse(200, {"location": session}, b"")
+        assert method == "PUT" and url == session
+        start = int(headers["Content-Range"].split(" ")[1].split("-")[0])
+        chunk = body or b""
+        if start == 4 and not dropped[0]:
+            dropped[0] = True
+            chunk = chunk[:2]
+        del received[start:]
+        received.extend(chunk)
+        if len(received) < len(data):
+            return HttpResponse(308, {"range": f"bytes=0-{len(received) - 1}"}, b"")
+        return _json_resp(_sample_file("up-9", "clip.mp4", parents=["archive-id"], size=str(len(received))))
+
+    client = GoogleDriveClient(
+        oauth_config=OAuthClientConfig("cid", "sec"),
+        access_token="tok",
+        refresh_token="ref-1",
+        expires_at=9_999_999_999,
+        account_email="user@example.com",
+        root_folder_id="root-id",
+        transport=StubTransport(handler),
+    )
+    uploaded = client.upload_stream("clip.mp4", io.BytesIO(data), len(data), "archive-id")
+    assert uploaded.id == "up-9"
+    assert bytes(received) == data
+    assert dropped[0]

@@ -7,7 +7,7 @@ import time
 import urllib.parse
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 
 from triptych.drive.client import (
     ChangesTokenExpiredError,
@@ -37,6 +37,7 @@ FILE_FIELDS = (
 COST_LIST = 100
 COST_EDIT = 50
 COST_DOWNLOAD = 200
+UPLOAD_CHUNK_BYTES = 32 * 256 * 1024
 DEFAULT_UNITS_PER_MIN = 260_000  # 80% of Drive's 325,000 units/min per-user quota
 TOKEN_REFRESH_MARGIN_S = 60
 
@@ -476,6 +477,43 @@ class GoogleDriveClient:
         raw = resp.json()
         self._cache_thumb_link(raw)
         return _parse_file(raw)
+
+    def upload_stream(self, name: str, stream: BinaryIO, size: int, parent: str) -> DriveFile:
+        mime = MIME.get(ext_of(name), "application/octet-stream")
+        params = urllib.parse.urlencode({"uploadType": "resumable", "fields": FILE_FIELDS})
+        started = self._request(
+            "POST",
+            f"{DRIVE_UPLOAD_API}/files?{params}",
+            cost=COST_EDIT,
+            headers={
+                "Content-Type": "application/json; charset=UTF-8",
+                "X-Upload-Content-Type": mime,
+                "X-Upload-Content-Length": str(size),
+            },
+            body=json.dumps({"name": name, "parents": [parent]}).encode("utf-8"),
+        )
+        session = started.headers.get("location")
+        if not session:
+            raise DriveError("Drive did not start the upload")
+        offset = 0
+        while True:
+            stream.seek(offset)
+            chunk = stream.read(UPLOAD_CHUNK_BYTES)
+            if not chunk and offset < size:
+                raise DriveError("file ended before the upload finished")
+            end = offset + len(chunk)
+            content_range = f"bytes {offset}-{end - 1}/{size}" if chunk else f"bytes */{size}"
+            resp = self._request(
+                "PUT", session, cost=COST_EDIT, headers={"Content-Range": content_range}, body=chunk, timeout=300.0
+            )
+            if resp.status in (200, 201):
+                raw = resp.json()
+                self._cache_thumb_link(raw)
+                return _parse_file(raw)
+            if resp.status != 308:
+                raise DriveError(f"Drive upload stopped ({resp.status})")
+            received = resp.headers.get("range", "")
+            offset = int(received.rsplit("-", 1)[1]) + 1 if "-" in received else 0
 
     def copy(self, file_id: str, parent: str, name: str) -> DriveFile:
         params = urllib.parse.urlencode({"fields": FILE_FIELDS})

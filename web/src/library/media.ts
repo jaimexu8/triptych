@@ -17,21 +17,36 @@ const requested = new Map<number, number>();
 let queued: number[] = [];
 let flushTimer: number | null = null;
 
-export function wantsThumb(item: MediaItem): boolean {
+function canHaveThumb(item: MediaItem): boolean {
   return !item.has_thumb && item.status === "ok" && (item.type === "image" || item.type === "video");
+}
+
+export function wantsThumb(item: MediaItem): boolean {
+  return canHaveThumb(item) && !item.defer_load;
+}
+
+function enqueueThumb(item: MediaItem, now: number): void {
+  const last = requested.get(item.id);
+  if (last !== undefined && now - last < RETRY_AFTER_MS) return;
+  requested.set(item.id, now);
+  queued.push(item.id);
 }
 
 export function requestThumbs(items: readonly MediaItem[], now: number = Date.now()): void {
   for (const item of items) {
-    if (!wantsThumb(item)) {
-      requested.delete(item.id);
-      continue;
-    }
-    const last = requested.get(item.id);
-    if (last !== undefined && now - last < RETRY_AFTER_MS) continue;
-    requested.set(item.id, now);
-    queued.push(item.id);
+    if (wantsThumb(item)) enqueueThumb(item, now);
+    else requested.delete(item.id);
   }
+  scheduleFlush();
+}
+
+export function requestThumbOnInteraction(item: MediaItem, now: number = Date.now()): void {
+  if (!canHaveThumb(item)) return;
+  enqueueThumb(item, now);
+  scheduleFlush();
+}
+
+function scheduleFlush(): void {
   if (queued.length === 0 || flushTimer !== null) return;
   flushTimer = window.setTimeout(() => {
     const ids = queued;

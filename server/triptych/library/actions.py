@@ -457,6 +457,33 @@ def create_folder(
     return {"batch_id": bid, "folder_id": state["folder_id"], "rel_path": state["rel_path"], "name": clean}
 
 
+def ensure_folder(services: Services, parent_folder_id: int, name: str) -> int:
+    conn = services.catalog.conn()
+    existing = conn.execute(
+        "SELECT id FROM folder WHERE parent_id = ? AND name = ? ORDER BY id LIMIT 1", (parent_folder_id, name)
+    ).fetchone()
+    if existing is not None:
+        return int(existing["id"])
+    parent = conn.execute("SELECT * FROM folder WHERE id = ?", (parent_folder_id,)).fetchone()
+    if parent is None:
+        raise ValueError("parent folder not found")
+    state: State = {
+        "folder_id": None,
+        "parent_id": parent["id"],
+        "source": parent["source"],
+        "local_folder_id": parent["local_folder_id"],
+        "drive_id": pending_id() if parent["source"] == "drive" else None,
+        "rel_path": _child_rel(parent["rel_path"], name),
+        "name": name,
+    }
+    with transaction(conn):
+        return _make_folder(services, state)
+
+
+def free_drive_name(conn: Connection, folder_id: int, name: str, is_dir: bool, also_taken: set[str]) -> str:
+    return _free_name(lambda n: n in also_taken or _drive_name_taken(conn, folder_id, n), name, is_dir)
+
+
 def _make_folder(services: Services, state: State, *, recreate: bool = False) -> int:
     conn = services.catalog.conn()
     drive_parent: str | None = None
@@ -836,6 +863,8 @@ def move_items(
     folder_ids: list[int],
     target_folder_id: int,
     batch_id: str | None = None,
+    *,
+    rename_on_conflict: bool = False,
 ) -> dict[str, Any]:
     bid = batch_id or generate_batch_id()
     conn = services.catalog.conn()
@@ -844,17 +873,28 @@ def move_items(
         raise ValueError("target folder not found")
     _check_target(conn, target, media_ids, folder_ids)
     placement = {"local_folder_id": target["local_folder_id"]}
+
+    def dest_name(name: str, is_dir: bool, **own: int) -> str:
+        if not rename_on_conflict:
+            return name
+        if target["source"] == "drive":
+            return _free_name(lambda n: _drive_name_taken(conn, target_folder_id, n, **own), name, is_dir)
+        root = _root(services, target["local_folder_id"])
+        return _free_name(lambda n: exists_contained(root, _child_rel(target["rel_path"], n)), name, is_dir)
+
     moved = 0
     for mid in media_ids:
         row = conn.execute("SELECT * FROM media WHERE id = ?", (mid,)).fetchone()
         if not row:
             continue
         before = _media_state(row)
+        name = dest_name(row["name"], is_dir=False, own_media=mid)
         after = {
             **before,
             **placement,
             "folder_id": target_folder_id,
-            "rel_path": _child_rel(target["rel_path"], row["name"]),
+            "rel_path": _child_rel(target["rel_path"], name),
+            "name": name,
         }
         with transaction(conn):
             _relocate(services, before, after)
@@ -867,11 +907,13 @@ def move_items(
         if not row:
             continue
         before = _folder_state(row)
+        name = dest_name(row["name"], is_dir=True, own_folder=fid)
         after = {
             **before,
             **placement,
             "parent_id": target_folder_id,
-            "rel_path": _child_rel(target["rel_path"], row["name"]),
+            "rel_path": _child_rel(target["rel_path"], name),
+            "name": name,
         }
         with transaction(conn):
             _relocate(services, before, after)

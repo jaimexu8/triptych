@@ -3,7 +3,7 @@ import { getJson } from "../api";
 import { FolderPopover } from "./FolderPopover";
 import { formatDuration } from "./format";
 import { type ItemHandlers, useItemEvents } from "./itemEvents";
-import { BROWSER_VIDEO, fileUrl, thumbUrl } from "./media";
+import { BROWSER_VIDEO, fileUrl, requestThumbOnInteraction, thumbUrl } from "./media";
 import type { Item, MediaItem, ReelInfo } from "./types";
 import { ZipPopover } from "./ZipPopover";
 
@@ -40,6 +40,11 @@ function TileImpl(props: TileProps) {
     },
     [],
   );
+
+  const interacted = selected || focused || hovering;
+  useEffect(() => {
+    if (interacted && item?.kind === "media" && item.defer_load) requestThumbOnInteraction(item);
+  }, [interacted, item]);
 
   const style = { left, top, width, height };
   if (!item) {

@@ -832,6 +832,34 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     });
   }, [resolveTargets, trashTargets]);
 
+  const inArchive =
+    nav.view === "folder" &&
+    drive?.archive_folder_id != null &&
+    list.breadcrumb.some((crumb) => crumb.id === drive.archive_folder_id);
+  const canArchive = Boolean(drive?.connected) && drive?.root_folder_id != null && !inArchive;
+
+  const archiveSelected = useCallback(async () => {
+    if (!canArchive) return;
+    const t = await resolveTargets();
+    if (size(t) === 0) return;
+    const survivor = survivorAfterRemoval();
+    await run(async () => {
+      const res = await send<{ batch_id: string; count: number; failed?: string[]; queued?: boolean; job?: BatchJob }>(
+        "POST",
+        "/api/actions/archive",
+        t,
+      );
+      if (res.queued && res.job) {
+        trackJob(res.job.id);
+        addToast(`${res.job.label} in background…`);
+      } else {
+        addToast(`Archived ${plural(res.count, "item")}`, res.batch_id);
+        for (const name of res.failed ?? []) addToast(`Couldn't archive ${name}`);
+      }
+      advanceTo(advances("trash") ? survivor : null);
+    }, "Archive failed");
+  }, [canArchive, resolveTargets, survivorAfterRemoval, run, trackJob, addToast, advanceTo, advances]);
+
   const onRename = useCallback(async () => {
     const t = await resolveTargets();
     const only = t.media_ids.length + t.folder_ids.length === 1;
@@ -1075,6 +1103,12 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         case "trash":
           void trashSelected();
           return true;
+        case "archive":
+          if (canArchive) {
+            void archiveSelected();
+            return true;
+          }
+          return false;
         case "rename":
           void onRename();
           return true;
@@ -1147,6 +1181,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
       handleUndo,
       handleRedo,
       trashSelected,
+      canArchive,
+      archiveSelected,
       onRename,
       onMove,
       toggleImportant,
@@ -1562,6 +1598,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           sources={sources}
           drive={drive}
           rootFolderId={rootFolderId}
+          inArchive={inArchive}
           savedViews={savedViews}
           tags={tags}
           dragType={DRAG_TYPE}
@@ -1621,6 +1658,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           {menuAction(focusItem?.important ? "Remove Important" : "Mark Important", () => void toggleImportant())}
           {menuAction("Rename…", () => void onRename())}
           {menuAction("Move to…", () => void onMove())}
+          {canArchive && menuAction("Archive", () => void archiveSelected())}
           {canExtract && menuAction("Extract", () => void onExtract())}
           <hr />
           {menuAction("Cut", () => void toClipboard("cut"))}
@@ -1698,6 +1736,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
             canExtract={canExtract}
             onExtract={() => void onExtract()}
             onTrash={() => void trashSelected()}
+            canArchive={canArchive}
+            onArchive={() => void archiveSelected()}
             openProjectName={openProject?.name}
             onProject={() => void onProject()}
             onUndo={() => void handleUndo()}

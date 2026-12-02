@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
 from triptych.catalog.db import Connection, Row
+from triptych.library.archive_scope import ARCHIVE_NAME, archived_media, deferred_media, is_archived_path
 from triptych.library.search_compiler import compile_query
 
 View = Literal["sources", "folder", "all", "recent"]
@@ -27,9 +28,10 @@ SORT_FIELDS: tuple[SortField, ...] = (
 MEDIA_COLUMNS = (
     "m.id, m.name, m.type, m.ext, m.width, m.height, m.duration_ms, m.size_bytes, m.mtime, m.taken_at, "
     "m.status, m.error, m.folder_id, m.local_folder_id, m.rel_path, m.tag_count, m.important_effective, m.source, "
-    "m.sync_state, (t.id IS NOT NULL) AS has_thumb, "
+    f"m.sync_state, (t.id IS NOT NULL) AS has_thumb, {archived_media()} AS archived, {deferred_media()} AS defer_load, "
     "(m.content_hash IS NOT NULL AND (SELECT count(*) FROM media d "
-    "WHERE d.content_hash = m.content_hash AND d.size_bytes = m.size_bytes AND d.status = 'ok') > 1) AS is_duplicate"
+    "WHERE d.content_hash = m.content_hash AND d.size_bytes = m.size_bytes AND d.status = 'ok' "
+    f"AND NOT {archived_media('d')}) > 1) AS is_duplicate"
 )
 _THUMB_JOIN = (
     "LEFT JOIN asset t ON t.media_id = m.id AND t.kind = 'thumb' "
@@ -110,15 +112,16 @@ def _folder_row(conn: Connection, folder_id: int) -> Row:
 
 def _media_where(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, ...]] | None:
     visible = "m.status != 'missing'"
+    active = f"{visible} AND NOT {archived_media()}"
     base: tuple[str, tuple[object, ...]] | None
     if q.search and q.view == "sources":
-        base = (f"{visible} AND m.type IN ('image', 'video')", ())
+        base = (f"{active} AND m.type IN ('image', 'video')", ())
     elif q.view == "sources":
         base = None
     elif q.view == "all":
-        base = (f"{visible} AND m.type IN ('image', 'video')", ())
+        base = (f"{active} AND m.type IN ('image', 'video')", ())
     elif q.view == "recent":
-        base = (f"{visible} AND m.last_opened_at IS NOT NULL", ())
+        base = (f"{active} AND m.last_opened_at IS NOT NULL", ())
     elif q.folder_id is None:
         raise UnknownFolderError(None)
     else:
@@ -127,6 +130,8 @@ def _media_where(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, .
             base = (f"{visible} AND m.folder_id = ?", (q.folder_id,))
         else:
             rel = folder["rel_path"]
+            if not is_archived_path(folder["source"], rel):
+                visible = active
             if folder["source"] == "drive":
                 scope: tuple[str, tuple[object, ...]] = ("m.source = 'drive'", ())
             else:
@@ -153,7 +158,7 @@ def _folder_where(q: BrowseQuery) -> tuple[str, tuple[object, ...]] | None:
     if q.view == "sources":
         return "f.parent_id IS NULL AND f.source = 'local'", ()
     if q.view == "folder" and not q.flat:
-        return "f.parent_id = ?", (q.folder_id,)
+        return "f.parent_id = ? AND NOT (f.source = 'drive' AND f.rel_path = ?)", (q.folder_id, ARCHIVE_NAME)
     return None
 
 
@@ -211,6 +216,8 @@ def media_item(row: Row) -> dict[str, object]:
         "location": "local" if row["source"] == "local" else (row["sync_state"] or "cloud"),
         "has_thumb": bool(row["has_thumb"]),
         "is_duplicate": bool(row["is_duplicate"]),
+        "archived": bool(row["archived"]),
+        "defer_load": bool(row["defer_load"]),
     }
 
 

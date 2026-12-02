@@ -142,3 +142,23 @@ def test_an_unreadable_drive_image_is_marked_like_a_local_one(api: tuple[TestCli
         future.result()
     errors = client.get("/api/errors").json()["errors"]
     assert any(e["path"].endswith("broken.jpg") for e in errors)
+
+
+def test_archive_endpoint_moves_drive_items_and_reports_the_archive_folder(api: tuple[TestClient, AppState]) -> None:
+    client, _ = api
+    status = client.post("/api/drive/sync").json()
+    assert status["archive_folder_id"] is None
+    top = client.get("/api/browse", params={"view": "folder", "folder_id": status["root_folder_id"]}).json()
+    square = next(i for i in top["items"] if i["name"] == "square.png")
+
+    res = client.post("/api/actions/archive", json={"media_ids": [square["id"]]})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["count"] == 1
+    archive = client.get("/api/drive").json()["archive_folder_id"]
+    assert archive == body["archive_folder_id"]
+
+    inside = client.get("/api/browse", params={"view": "folder", "folder_id": archive}).json()
+    assert [(i["name"], i["defer_load"]) for i in inside["items"]] == [("square.png", True)]
+    everything = client.get("/api/browse", params={"view": "all", "search": "square"}).json()
+    assert square["id"] not in [i["id"] for i in everything["items"]]

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable, Iterator
+from urllib.parse import quote
 
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
@@ -12,6 +13,12 @@ from triptych.contained import OpenedFile
 NO_STORE = {"Cache-Control": "no-store"}
 _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _READ = 256 * 1024
+_UNSAFE_HEADER_CHARS = re.compile(r'[^\x20-\x7e]|["\\]')
+
+
+def attachment(filename: str) -> str:
+    fallback = _UNSAFE_HEADER_CHARS.sub("_", filename)
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename, safe='')}"
 
 
 class _UnsatisfiableRangeError(Exception):

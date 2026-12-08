@@ -6,17 +6,18 @@ from collections.abc import Iterator
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from triptych.api.deps import ServicesDep, StateDep
-from triptych.api.http import NO_STORE, bytes_response, fd_response, range_response
+from triptych.api.http import NO_STORE, attachment, bytes_response, fd_response, range_response
 from triptych.catalog.db import Row, transaction
 from triptych.contained import OpenedFile, SourceRoot, UnsafePathError, open_contained_fd
 from triptych.drive.client import DriveError
 from triptych.jobs import Priority
-from triptych.library import browse, tags
+from triptych.library import browse, downloads, tags
 from triptych.library.assets import AssetKind, NotGeneratedError
+from triptych.library.exporter import open_media_stream
 from triptych.library.indexer import now_ms
 from triptych.media import video
 from triptych.media.formats import BROWSER_IMAGE_EXTS, BROWSER_VIDEO_EXTS, MIME
@@ -287,6 +288,39 @@ def media_file(media_id: int, request: Request, services: ServicesDep) -> Respon
         return _drive_response(services, row, request)
     _, _, opened = _open_local(services, row)
     return fd_response(request, opened, MIME.get(row["ext"], "application/octet-stream"))
+
+
+class DownloadBody(BaseModel):
+    media_ids: list[int] = Field(default_factory=list[int])
+    folder_ids: list[int] = Field(default_factory=list[int])
+
+
+@router.post("/downloads")
+def start_download(body: DownloadBody, services: ServicesDep) -> dict[str, object]:
+    try:
+        download = downloads.plan(services.catalog.conn(), body.media_ids, body.folder_ids)
+    except browse.UnknownFolderError as exc:
+        raise HTTPException(status_code=404, detail="no such folder") from exc
+    except downloads.NothingToDownloadError as exc:
+        raise HTTPException(status_code=400, detail="nothing to download") from exc
+    if services.drive_reader is None and any(e.cloud_only for e in download.entries):
+        raise HTTPException(status_code=503, detail="Google Drive can't be reached")
+    token = services.downloads.issue(download)
+    return {"url": f"/api/downloads/{token}", "name": download.filename, "count": len(download.entries)}
+
+
+@router.get("/downloads/{token}")
+def fetch_download(token: str, request: Request, services: ServicesDep) -> Response:
+    download = services.downloads.take(token)
+    if download is None:
+        raise HTTPException(status_code=404, detail="download expired")
+    if download.single:
+        response = media_file(download.entries[0].media_id, request, services)
+    else:
+        body = downloads.zip_stream(download.entries, lambda media_id: open_media_stream(services, media_id))
+        response = StreamingResponse(body, media_type="application/zip", headers=NO_STORE)
+    response.headers["Content-Disposition"] = attachment(download.filename)
+    return response
 
 
 @router.get("/media/{media_id}/display")

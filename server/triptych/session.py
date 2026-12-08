@@ -48,6 +48,7 @@ from triptych.lanes import Lanes, Performance
 from triptych.library import actions as actions_mod
 from triptych.library.assets import Assets, ReelSettings
 from triptych.library.batch_jobs import BatchJobManager
+from triptych.library.downloads import DownloadTickets
 from triptych.library.folder_store import FolderStore, FolderUnavailableError, locate, open_vault, salt_id
 from triptych.library.indexer import Indexer, ScanFolder, now_ms
 from triptych.library.warmer import Warmer
@@ -120,6 +121,7 @@ class Services:
     zip_thumbs: LruBytes = field(default_factory=lambda: LruBytes(512))
     lanes: Lanes = field(default_factory=Lanes)
     drive_downloader: SyncDownloader | None = None
+    downloads: DownloadTickets = field(default_factory=DownloadTickets)
 
     def reel_settings(self) -> ReelSettings:
         return ReelSettings(int(self.settings["reel_clip_ms"]), int(self.settings["reel_max_clips"]))
@@ -145,6 +147,7 @@ class Services:
         for store in self.folder_stores.values():
             store.close()
         self.zip_thumbs.clear()
+        self.downloads.clear()
         self.key.wipe()
 
 
@@ -343,6 +346,7 @@ class AppState:
             warmer=warmer,
             batch_jobs=batch_jobs,
             lanes=lanes,
+            downloads=DownloadTickets(self._clock),
         )
         if active_drive is not None:
             self._attach_drive_services(services, active_drive, reader)

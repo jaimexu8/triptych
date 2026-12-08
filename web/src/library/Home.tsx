@@ -901,6 +901,19 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     }, "Archive failed");
   }, [canArchive, resolveTargets, survivorAfterRemoval, run, trackJob, addToast, advanceTo, advances]);
 
+  const downloadSelected = useCallback(async () => {
+    const t = await resolveTargets();
+    if (size(t) === 0) return;
+    await run(async () => {
+      const res = await send<{ url: string; name: string; count: number }>("POST", "/api/downloads", t);
+      const link = document.createElement("a");
+      link.href = res.url;
+      link.download = res.name;
+      link.click();
+      addToast(res.count === 1 ? `Downloading ${res.name}` : `Downloading ${plural(res.count, "file")} as ${res.name}`);
+    }, "Download failed");
+  }, [resolveTargets, run, addToast]);
+
   const onRename = useCallback(async () => {
     const t = await resolveTargets();
     const only = t.media_ids.length + t.folder_ids.length === 1;
@@ -1170,7 +1183,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         if (pinned) void toggleTag(pinned.tag.id);
         return true;
       }
-      const needsSelection = ["trash", "rename", "move", "important", "cut", "copy"].includes(action);
+      const needsSelection = ["trash", "download", "rename", "move", "important", "cut", "copy"].includes(action);
       if (needsSelection && !hasSelection) return false;
       switch (action) {
         case "undo":
@@ -1188,6 +1201,9 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
             return true;
           }
           return false;
+        case "download":
+          void downloadSelected();
+          return true;
         case "rename":
           void onRename();
           return true;
@@ -1288,6 +1304,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
       trashSelected,
       canArchive,
       archiveSelected,
+      downloadSelected,
       onRename,
       onMove,
       toggleImportant,
@@ -1812,6 +1829,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           {menuAction(focusItem?.important ? "Remove Favorite" : "Mark Favorite", () => void toggleImportant())}
           {menuAction("Rename…", () => void onRename())}
           {menuAction("Move to…", () => void onMove())}
+          {menuAction("Download", () => void downloadSelected())}
           {canArchive && menuAction("Archive", () => void archiveSelected())}
           {canExtract && menuAction("Extract", () => void onExtract(false))}
           {canExtract && canArchive && menuAction("Extract and archive", () => void onExtract(true))}
@@ -1875,6 +1893,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
               onTrash={() => void trashSelected()}
               canArchive={canArchive}
               onArchive={() => void archiveSelected()}
+              onDownload={() => void downloadSelected()}
               openProjectName={openProject?.name}
               onProject={() => void onProject()}
               onHide={() => {

@@ -675,6 +675,7 @@ interface HotbarProps {
   onToggleImportant: () => void;
   onRename: () => void;
   onMove: () => void;
+  onDownload: () => void;
   onExtract?: () => void;
   onExtractArchive?: () => void;
   canExtract?: boolean;
@@ -759,6 +760,14 @@ export function Hotbar(props: HotbarProps) {
         title="Move to folder (M)"
       >
         Move<kbd>M</kbd>
+      </button>
+
+      <button
+        onClick={props.onDownload}
+        disabled={!props.hasSelection}
+        title="Download to this computer (D)"
+      >
+        Download<kbd>D</kbd>
       </button>
 
       {props.canExtract && props.onExtract && (

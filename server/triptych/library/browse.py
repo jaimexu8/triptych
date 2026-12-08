@@ -124,7 +124,7 @@ def resolve_view(conn: Connection, q: BrowseQuery) -> BrowseQuery:
     return q if found is None else replace(q, view="folder", folder_id=found, flat=False)
 
 
-def _subtree_media(folder: Row) -> tuple[str, tuple[object, ...]]:
+def subtree_media(folder: Row) -> tuple[str, tuple[object, ...]]:
     visible = "m.status != 'missing'"
     rel = folder["rel_path"]
     if not is_archived_path(folder["source"], rel):
@@ -156,7 +156,7 @@ def _media_where(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, .
         raise UnknownFolderError(None)
     else:
         folder = _folder_row(conn, q.folder_id)
-        base = _subtree_media(folder) if q.flat else (f"{visible} AND m.folder_id = ?", (q.folder_id,))
+        base = subtree_media(folder) if q.flat else (f"{visible} AND m.folder_id = ?", (q.folder_id,))
 
     if base is None:
         return None
@@ -376,7 +376,7 @@ def _spread_ids(conn: Connection, where: str, args: tuple[object, ...], limit: i
 def folder_preview(conn: Connection, folder_id: int, samples: int = 9) -> FolderPreview:
     folder = _folder_row(conn, folder_id)
     rel = folder["rel_path"]
-    where, args = _subtree_media(folder)
+    where, args = subtree_media(folder)
     by_type = {
         r["type"]: (int(r["n"]), int(r["bytes"]))
         for r in conn.execute(

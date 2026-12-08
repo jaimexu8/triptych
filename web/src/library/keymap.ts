@@ -3,6 +3,7 @@ export type ActionId =
   | "redo"
   | "trash"
   | "archive"
+  | "download"
   | "rename"
   | "move"
   | "tags"
@@ -51,6 +52,7 @@ export const ACTIONS: readonly ActionSpec[] = [
   { id: "redo", label: "Redo", defaults: ["Mod+Y", "Mod+Shift+Z"] },
   { id: "trash", label: "Trash", defaults: ["Delete", "Backspace", "Mod+Backspace"] },
   { id: "archive", label: "Archive", defaults: ["Shift+A"] },
+  { id: "download", label: "Download", defaults: ["D"] },
   { id: "rename", label: "Rename", defaults: ["F2", "R"] },
   { id: "move", label: "Move to folder", defaults: ["M"] },
   { id: "tags", label: "All tags", defaults: ["T"] },

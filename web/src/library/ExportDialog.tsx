@@ -3,6 +3,12 @@ import { ApiError, getJson, send } from "../api";
 import { Modal } from "./Modal";
 import type { DriveStatus, ExportFormatsInfo, ExportJob, Project, Settings } from "./types";
 
+const STAGE_LABELS: Record<NonNullable<ExportJob["stage"]>, string> = {
+  preparing: "Preparing media",
+  encoding: "Encoding",
+  uploading: "Uploading to Drive",
+};
+
 interface Props {
   project: Project;
   activeSlideIndex: number;
@@ -472,7 +478,10 @@ export function ExportDialog({ project, activeSlideIndex, onClose, onToast }: Pr
             <div className="export-progress-box">
               <div className="export-progress-head">
                 <span>
-                  Status: <strong className="export-status-label">{activeJob.status}</strong>
+                  Status:{" "}
+                  <strong className="export-status-label">
+                    {activeJob.status === "running" && activeJob.stage ? STAGE_LABELS[activeJob.stage] : activeJob.status}
+                  </strong>
                 </span>
                 <span>{Math.round(activeJob.progress * 100)}%</span>
               </div>

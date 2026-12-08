@@ -74,7 +74,7 @@ def create_app(config: Config, state: AppState | None = None) -> FastAPI:
             yield
         finally:
             task.cancel()
-            await run_in_threadpool(app_state.lock)
+            await run_in_threadpool(app_state.shutdown)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.triptych = app_state

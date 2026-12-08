@@ -234,8 +234,8 @@ def _asset_or_wait(services: Services, media_id: int, kind: AssetKind, wait: boo
 
 
 @router.get("/media/{media_id}/thumb")
-def media_thumb(media_id: int, request: Request, services: ServicesDep) -> Response:
-    data = _asset_or_wait(services, media_id, "thumb", wait=False)
+def media_thumb(media_id: int, request: Request, services: ServicesDep, wait: bool = False) -> Response:
+    data = _asset_or_wait(services, media_id, "thumb", wait=wait)
     if data is None:
         return Response(status_code=404, headers=NO_STORE)
     return bytes_response(request, data, "image/jpeg")
@@ -421,6 +421,7 @@ def status(services: ServicesDep, st: StateDep) -> dict[str, object]:
         "scanning": int(scanning),
         "background_jobs": services.work.pending(),
         "active_jobs": services.batch_jobs.active_jobs() if services.batch_jobs is not None else [],
+        "local_sync": services.drive_downloader.progress() if services.drive_downloader is not None else None,
     }
 
 

@@ -14,6 +14,7 @@ from typing import IO, TYPE_CHECKING, Any
 from triptych.catalog.db import Row
 from triptych.contained import open_contained_dir, open_contained_fd
 from triptych.drive.client import DriveError
+from triptych.drive.downloader import fetch_blob
 from triptych.library import actions, tags
 from triptych.library.actions import generate_batch_id
 from triptych.library.indexer import PathEvent
@@ -340,6 +341,7 @@ def extract_archive(
     advance: Callable[[int], None] = lambda _: None,
     is_cancelled: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
+    _make_local(services, media_id, is_cancelled)
     zf, row = open_zip_archive(services, media_id)
     with zf:
         plan = plan_extraction(zf, media_only)
@@ -358,6 +360,17 @@ def extract_archive(
         "extracted_bytes": created_bytes,
         "folder_name": Path(str(row["name"])).stem,
     }
+
+
+def _make_local(services: Services, media_id: int, is_cancelled: Callable[[], bool]) -> None:
+    if services.drive is None or services.blobs is None:
+        return
+    try:
+        fetch_blob(
+            services.catalog, services.drive, services.blobs, media_id, lanes=services.lanes, cancelled=is_cancelled
+        )
+    except DriveError as exc:
+        log.info("could not copy the zip locally before extracting: %s", type(exc).__name__)
 
 
 def _extract_to_drive(
@@ -421,7 +434,8 @@ def _extract_to_drive(
             _check_bomb(entry.info, entry.entry_path)
             with _open_entry(zf, entry.info, password) as src:
                 data = src.read()
-            blob_id = blobs.put(data)
+            with services.lanes.disk.slot():
+                blob_id = blobs.put(data, observe=services.lanes.disk.observe)
             with services.edits:
                 folder_id = ensure_dir(entry.parts[:-1])
                 created.append(

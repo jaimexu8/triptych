@@ -4,6 +4,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -328,7 +329,9 @@ def enqueue_extract(
         failed: list[str] = []
         archive_failed: list[str] = []
         job.result = {"extracted": extracted, "failed": failed, "archive_failed": archive_failed}
-        for mid in media_ids:
+        outcomes: dict[int, tuple[dict[str, Any] | None, str | None, bool]] = {}
+
+        def one(mid: int) -> None:
             if is_cancelled():
                 return
             name = names.get(mid, str(mid))
@@ -343,18 +346,32 @@ def enqueue_extract(
                     is_cancelled=is_cancelled,
                 )
             except Exception as exc:
-                failed.append(f"{name}: {exc}")
-                continue
-            extracted.append({"media_id": mid, "folder_name": res["folder_name"], "files": res["extracted_files"]})
+                outcomes[mid] = (None, f"{name}: {exc}", False)
+                return
+            done = {"media_id": mid, "folder_name": res["folder_name"], "files": res["extracted_files"]}
             if not archive or is_cancelled():
-                continue
+                outcomes[mid] = (done, None, False)
+                return
             try:
                 archived = archiving.archive_items(services, [mid], [], batch_id=job.batch_id)
             except Exception:
                 archived = {"count": 0}
-            if not archived.get("count"):
-                archive_failed.append(name)
+            outcomes[mid] = (done, None, not archived.get("count"))
             advance(1)
+
+        parallel = max(1, min(len(media_ids), services.lanes.cpu.limit))
+        with ThreadPoolExecutor(max_workers=parallel, thread_name_prefix="extract") as pool:
+            list(pool.map(one, media_ids))
+        for mid in media_ids:
+            if mid not in outcomes:
+                continue
+            done, error, archive_missed = outcomes[mid]
+            if done is not None:
+                extracted.append(done)
+            if error is not None:
+                failed.append(error)
+            if archive_missed:
+                archive_failed.append(names.get(mid, str(mid)))
 
     label = (
         f"Extracting {names[media_ids[0]]}"

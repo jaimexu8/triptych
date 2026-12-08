@@ -157,6 +157,7 @@ export interface Settings {
   drive_poll_seconds: number;
   local_export_dir: string;
   drive_export_folder: string;
+  performance: "reserve" | "throughput";
 }
 
 interface DuplicateCopy {
@@ -274,6 +275,18 @@ export interface Status {
   scanning: number;
   background_jobs: number;
   active_jobs?: BatchJob[];
+  local_sync?: LocalSyncProgress | null;
+}
+
+export interface LocalSyncProgress {
+  remaining_files: number;
+  remaining_bytes: number;
+  active: number;
+  done_files: number;
+  done_bytes: number;
+  paused: boolean;
+  low_space: boolean;
+  last_error: string | null;
 }
 
 export interface Source {
@@ -435,6 +448,7 @@ export interface ExportJob {
   format: string;
   settings: Record<string, unknown>;
   status: "pending" | "running" | "completed" | "failed" | "cancelled";
+  stage: "preparing" | "encoding" | "uploading" | null;
   progress: number;
   output_path: string | null;
   error: string | null;

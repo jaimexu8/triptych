@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+from sqlcipher3.dbapi2 import OperationalError
 
 from conftest import PASSPHRASE
 from triptych.catalog.db import Catalog, connect
 from triptych.catalog.migrations import load_migrations, migrate
 from triptych.drive.client import DriveOfflineError
 from triptych.drive.fake import ROOT_ID, FakeDrive
-from triptych.drive.sync import DriveSync
+from triptych.drive.sync import DrivePoller, DriveSync
 from triptych.session import AppState
 from triptych.vault import SecretKey
 
@@ -136,3 +139,34 @@ def test_migration_0018_reindexes_drive_to_pick_up_photo_rotation(tmp_path: Path
     assert 18 in migrate(db, key, tmp_path / "backups")
 
     assert db.execute("SELECT changes_token FROM drive_state WHERE id = 1").fetchone()[0] is None
+
+
+def test_seeding_skips_everything_inside_hidden_folders(tmp_path: Path) -> None:
+    (tmp_path / ".triptych" / "trash").mkdir(parents=True)
+    (tmp_path / ".triptych" / "tags.db").write_bytes(b"x")
+    (tmp_path / ".triptych" / "trash" / "old.png").write_bytes(b"x")
+    (tmp_path / "keep.png").write_bytes(b"x")
+    fake = FakeDrive()
+    fake.seed(tmp_path)
+    assert sorted(f.name for f in fake.list_all()) == ["My Drive", "keep.png"]
+
+
+def test_drive_poller_keeps_running_after_a_locked_catalog() -> None:
+    calls = {"n": 0}
+    sync = MagicMock()
+    outbox = MagicMock()
+    outbox.next_attempt_in.return_value = None
+
+    def once() -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OperationalError("database is locked")
+
+    sync.run_once.side_effect = once
+    poller = DrivePoller(sync, outbox, interval_s=lambda: 0.05)
+    poller.start()
+    deadline = time.monotonic() + 2
+    while calls["n"] < 2 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    poller.stop()
+    assert calls["n"] >= 2

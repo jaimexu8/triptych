@@ -3,15 +3,18 @@ from __future__ import annotations
 import html
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 
+from triptych import blob_dir
 from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
 from triptych.api.http import NO_STORE
-from triptych.drive.cache import free_space, get_storage_stats, update_storage_config
+from triptych.catalog.db import transaction
+from triptych.drive.cache import evict_cached_files, free_space, get_storage_stats, update_storage_config
 from triptych.drive.client import DriveError
 from triptych.drive.oauth import OAuthError
+from triptych.drive.scope import SyncMode, SyncScope, apply_scope, estimate, load_scope, save_scope
 from triptych.library.archive_scope import archive_folder_id
 from triptych.session import LockedError, Services
 
@@ -92,6 +95,92 @@ def put_drive_storage(body: StorageUpdateBody, services: ServicesDep, st: StateD
 @router.post("/drive/free-space")
 def post_drive_free_space(services: ServicesDep, st: StateDep) -> dict[str, int]:
     return free_space(services, on_change=st.bump)
+
+
+class ScopeBody(BaseModel):
+    mode: SyncMode = "remote"
+    favorites: bool = False
+    tag_ids: list[int] = []
+    include_archive: bool = False
+
+    def scope(self) -> SyncScope:
+        return SyncScope(self.mode, self.favorites, tuple(self.tag_ids), self.include_archive)
+
+
+def _local_sync(services: Services) -> dict[str, Any]:
+    conn = services.catalog.conn()
+    downloader = services.drive_downloader
+    return {
+        "scope": load_scope(conn).as_dict(),
+        "estimate": estimate(conn),
+        "progress": downloader.progress() if downloader is not None else None,
+    }
+
+
+@router.get("/drive/local-sync")
+def get_local_sync(services: ServicesDep) -> dict[str, Any]:
+    return _local_sync(services)
+
+
+@router.post("/drive/local-sync/estimate")
+def estimate_local_sync(body: ScopeBody, services: ServicesDep) -> dict[str, int]:
+    return estimate(services.catalog.conn(), body.scope())
+
+
+@router.put("/drive/local-sync")
+def put_local_sync(body: ScopeBody, services: ServicesDep, st: StateDep) -> dict[str, Any]:
+    conn = services.catalog.conn()
+    with services.edits:
+        with transaction(conn):
+            save_scope(conn, body.scope())
+        apply_scope(conn)
+        limit_row = conn.execute("SELECT cache_limit_bytes FROM drive_state WHERE id = 1").fetchone()
+        if limit_row and limit_row["cache_limit_bytes"]:
+            evict_cached_files(services, int(limit_row["cache_limit_bytes"]))
+    if services.drive_downloader is not None:
+        services.drive_downloader.poke()
+    st.bump()
+    return _local_sync(services)
+
+
+class PauseBody(BaseModel):
+    paused: bool
+
+
+@router.post("/drive/local-sync/pause")
+def pause_local_sync(body: PauseBody, services: ServicesDep) -> dict[str, Any]:
+    if services.drive_downloader is None:
+        raise HTTPException(status_code=409, detail="Google Drive is not connected")
+    services.drive_downloader.set_paused(body.paused)
+    return _local_sync(services)
+
+
+@router.get("/storage/blob-dir")
+def get_blob_dir(services: ServicesDep, st: StateDep) -> dict[str, Any]:
+    return blob_dir.describe(st.config, services.catalog.conn())
+
+
+class BlobDirBody(BaseModel):
+    path: str | None = None
+
+
+@router.put("/storage/blob-dir")
+def put_blob_dir(body: BlobDirBody, request: Request, background: BackgroundTasks, st: StateDep) -> dict[str, Any]:
+    services = st.services()
+    conn = services.catalog.conn()
+    sources = [str(r["host_path"]) for r in conn.execute("SELECT host_path FROM local_folder")]
+    previous = st.config.blob_dir_host
+    try:
+        chosen = blob_dir.choose(st.config, conn, body.path, sources)
+    except blob_dir.BlobDirBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except blob_dir.BlobDirError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    restarting = chosen != previous
+    if restarting:
+        st.lock(keep_syncing=False)
+        background.add_task(request.app.state.request_exit)
+    return {"path": chosen, "restarting": restarting}
 
 
 class OAuthStartBody(BaseModel):

@@ -17,6 +17,7 @@ import threading
 import time
 import zipfile
 from collections.abc import Callable, Generator, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -28,6 +29,7 @@ from triptych.catalog.db import Connection
 from triptych.config import Config, normalize_host_path
 from triptych.contained import UnsafePathError, open_contained, open_contained_fd
 from triptych.drive.client import DriveError, DriveNotFoundError
+from triptych.drive.downloader import FetchCancelledError, fetch_blob
 from triptych.library import projects
 from triptych.media import imaging
 from triptych.session import Services
@@ -1454,9 +1456,11 @@ def _render_video_slide_clip(
     return clip_path, slide_duration
 
 
-def _encode_final_video_args(video_format: str, quality: str, fps: int) -> list[str]:
+def _encode_final_video_args(video_format: str, quality: str, fps: int, threads: int) -> list[str]:
     if video_format == "webm":
         return [
+            "-threads",
+            str(threads),
             "-c:v",
             "libvpx-vp9",
             "-deadline",
@@ -1477,6 +1481,8 @@ def _encode_final_video_args(video_format: str, quality: str, fps: int) -> list[
             "128k",
         ]
     return [
+        "-threads",
+        str(threads),
         "-c:v",
         "libx264",
         "-preset",
@@ -1571,7 +1577,7 @@ def export_video_slideshow(
                     "-nostdin",
                     "-i",
                     str(only_clip),
-                    *_encode_final_video_args(video_format, quality, fps),
+                    *_encode_final_video_args(video_format, quality, fps, services.lanes.export_threads()),
                     str(out_path),
                 ]
                 _run_subprocess(cmd, timeout=240.0, check_cancelled=check_cancelled)
@@ -1609,7 +1615,7 @@ def export_video_slideshow(
                 f"[{prev_v}]",
                 "-map",
                 f"[{prev_a}]",
-                *_encode_final_video_args(video_format, quality, fps),
+                *_encode_final_video_args(video_format, quality, fps, services.lanes.export_threads()),
                 str(out_path),
             ]
             _run_subprocess(cmd, timeout=300.0, check_cancelled=check_cancelled)
@@ -1652,7 +1658,7 @@ def export_video_slideshow(
                     "0",
                     "-i",
                     str(concat_list_file),
-                    *_encode_final_video_args(video_format, quality, fps),
+                    *_encode_final_video_args(video_format, quality, fps, services.lanes.export_threads()),
                     str(out_path),
                 ]
             _run_subprocess(concat_cmd, timeout=240.0, check_cancelled=check_cancelled)
@@ -1775,7 +1781,8 @@ def create_export_job(
 def get_export_job(conn: Connection, job_id: int) -> dict[str, Any]:
     row = conn.execute(
         """
-        SELECT id, project_id, format, settings_json, status, progress, output_path, error, created_at, updated_at
+        SELECT id, project_id, format, settings_json, status, stage, progress, output_path, error, created_at,
+               updated_at
         FROM export_job
         WHERE id = ?
         """,
@@ -1790,6 +1797,7 @@ def get_export_job(conn: Connection, job_id: int) -> dict[str, Any]:
         "format": str(row["format"]),
         "settings": json.loads(row["settings_json"]),
         "status": str(row["status"]),
+        "stage": str(row["stage"]) if row["stage"] else None,
         "progress": float(row["progress"]),
         "output_path": str(row["output_path"]) if row["output_path"] else None,
         "error": str(row["error"]) if row["error"] else None,
@@ -1857,6 +1865,7 @@ def update_export_job(
     job_id: int,
     *,
     status: str | None = None,
+    stage: str | None = None,
     progress: float | None = None,
     output_path: str | None = None,
     error: str | None = None,
@@ -1868,6 +1877,9 @@ def update_export_job(
     if status is not None:
         clauses.append("status = ?")
         params.append(status)
+    if stage is not None:
+        clauses.append("stage = ?")
+        params.append(stage)
     if progress is not None:
         clauses.append("progress = ?")
         params.append(progress)
@@ -1905,6 +1917,58 @@ def _export_filename(project: dict[str, Any], fmt: str, settings: dict[str, Any]
     raise ExportError(f"Unsupported export format: {fmt}")
 
 
+def project_media_ids(project: dict[str, Any]) -> list[int]:
+    found: dict[int, None] = {}
+    for slide in project.get("slides", []):
+        for panel in slide.get("panels", []):
+            mid = panel.get("media_id")
+            if mid is not None and not panel.get("source_deleted"):
+                found[int(mid)] = None
+    return list(found)
+
+
+def prepare_media(
+    services: Services,
+    media_ids: list[int],
+    *,
+    on_progress: Callable[[float], None] = lambda _: None,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> int:
+    if not media_ids or services.drive is None or services.blobs is None:
+        return 0
+    conn = services.catalog.conn()
+    placeholders = ",".join("?" for _ in media_ids)
+    missing = [
+        (int(r["id"]), str(r["name"]))
+        for r in conn.execute(
+            f"SELECT id, name FROM media WHERE id IN ({placeholders}) AND source = 'drive' AND blob_id IS NULL "
+            "AND drive_file_id NOT LIKE 'pending:%'",
+            media_ids,
+        )
+    ]
+    if not missing:
+        return 0
+    drive, blobs, lanes = services.drive, services.blobs, services.lanes
+    names = dict(missing)
+    done = 0
+    on_progress(0.0)
+    with ThreadPoolExecutor(max_workers=max(1, lanes.network.limit), thread_name_prefix="export-prefetch") as pool:
+        futures = {
+            pool.submit(fetch_blob, services.catalog, drive, blobs, mid, lanes=lanes, cancelled=cancelled): mid
+            for mid, _ in missing
+        }
+        for future in as_completed(futures):
+            try:
+                future.result()
+            except FetchCancelledError as exc:
+                raise ExportCancelledError("Export cancelled by user") from exc
+            except DriveError as exc:
+                raise ExportError(f"Could not download {names[futures[future]]} from Google Drive") from exc
+            done += 1
+            on_progress(done / len(missing))
+    return done
+
+
 def run_export_job(
     services: Services,
     job_id: int,
@@ -1923,18 +1987,35 @@ def run_export_job(
     fmt = str(job["format"]).lower()
     settings = job.get("settings", {})
 
+    floor = 0.05
+
+    def is_cancelled() -> bool:
+        cur = services.catalog.conn().execute("SELECT status FROM export_job WHERE id = ?", (job_id,)).fetchone()
+        return bool(cur and cur["status"] == "cancelled")
+
     def progress_cb(val: float) -> None:
-        cur = conn.execute("SELECT status FROM export_job WHERE id = ?", (job_id,)).fetchone()
-        if cur and cur["status"] == "cancelled":
+        if is_cancelled():
             raise ExportCancelledError("Export cancelled by user")
-        update_export_job(conn, job_id, progress=min(0.99, max(0.05, val)))
+        scaled = floor + (min(0.99, max(0.05, val)) - 0.05) * (0.99 - floor) / 0.94
+        update_export_job(conn, job_id, progress=min(0.99, scaled))
 
     out_file: Path | None = None
     try:
+        update_export_job(conn, job_id, stage="preparing")
+        fetched = prepare_media(
+            services,
+            project_media_ids(project),
+            on_progress=lambda f: update_export_job(conn, job_id, progress=0.05 + 0.15 * f),
+            cancelled=is_cancelled,
+        )
+        if fetched:
+            floor = 0.2
+        update_export_job(conn, job_id, stage="encoding")
         dest_kind, drive_folder_name, local_dir = resolve_export_destination(services, settings, exports_dir, config)
         filename, ext = _export_filename(project, fmt, settings)
 
         with contextlib.ExitStack() as stack:
+            stack.enter_context(services.lanes.export.slot())
             if dest_kind == "drive":
                 tmp_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="triptych_drive_export_")))
                 render_path = tmp_dir / filename
@@ -1997,6 +2078,7 @@ def run_export_job(
             if dest_kind == "drive":
                 if services.drive is None:
                     raise ExportError("Google Drive is not connected")
+                update_export_job(conn, job_id, stage="uploading")
                 folder_id = ensure_drive_export_folder(services, drive_folder_name)
                 uploaded = services.drive.upload(filename, render_path.read_bytes(), folder_id)
                 if services.drive_sync is not None:

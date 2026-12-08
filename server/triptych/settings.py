@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from triptych.catalog.db import Connection, transaction
+from triptych.lanes import PERFORMANCE_MODES
 from triptych.library.browse import SORT_FIELDS
 
 
@@ -24,6 +25,7 @@ class Spec:
 
 SPECS: dict[str, Spec] = {
     "auto_lock_minutes": Spec(5, int, 1, 240),
+    "sync_while_locked": Spec(True, bool),
     "hover_previews": Spec(True, bool),
     "reel_clip_ms": Spec(1500, int, 500, 5000),
     "reel_max_clips": Spec(10, int, 1, 10),
@@ -50,6 +52,7 @@ SPECS: dict[str, Spec] = {
     "recent_move_targets": Spec([], list, item=int),
     "local_export_dir": Spec("", str),
     "drive_export_folder": Spec("Triptych Exports", str),
+    "performance": Spec("reserve", str, choices=PERFORMANCE_MODES),
 }
 
 

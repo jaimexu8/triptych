@@ -171,6 +171,18 @@ def _find_group_tag_ids(conn: Connection, group_name: str) -> list[int]:
     return [int(r["id"]) for r in rows]
 
 
+def tagged_condition(tag_ids: list[int], alias: str = "m") -> tuple[str, list[int]]:
+    placeholders = ",".join("?" for _ in tag_ids)
+    m = alias
+    sql = (
+        f"({m}.id IN (SELECT media_id FROM media_tag WHERE tag_id IN ({placeholders})) OR EXISTS ("
+        "SELECT 1 FROM folder_tag ft JOIN folder f ON f.id = ft.folder_id "
+        f"WHERE ft.tag_id IN ({placeholders}) AND f.source = {m}.source AND f.local_folder_id IS {m}.local_folder_id "
+        f"AND (f.rel_path = '' OR substr({m}.rel_path, 1, length(f.rel_path) + 1) = f.rel_path || '/')))"
+    )
+    return sql, [*tag_ids, *tag_ids]
+
+
 class Compiler:
     def __init__(self, conn: Connection, current_folder_id: int | None = None) -> None:
         self.conn = conn
@@ -208,14 +220,9 @@ class Compiler:
                 return "1=1"
 
     def _tagged(self, tag_ids: list[int]) -> str:
-        placeholders = ",".join("?" for _ in tag_ids)
-        self.params.extend([*tag_ids, *tag_ids])
-        return (
-            f"(m.id IN (SELECT media_id FROM media_tag WHERE tag_id IN ({placeholders})) OR EXISTS ("
-            "SELECT 1 FROM folder_tag ft JOIN folder f ON f.id = ft.folder_id "
-            f"WHERE ft.tag_id IN ({placeholders}) AND f.source = m.source AND f.local_folder_id IS m.local_folder_id "
-            "AND (f.rel_path = '' OR substr(m.rel_path, 1, length(f.rel_path) + 1) = f.rel_path || '/')))"
-        )
+        sql, params = tagged_condition(tag_ids)
+        self.params.extend(params)
+        return sql
 
     def _compile_flag(self, name: str) -> str:
         match name:

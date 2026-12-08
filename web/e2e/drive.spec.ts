@@ -3,13 +3,14 @@ import { expect, test } from "./fixtures";
 test("Google Drive browses without downloading and shows Drive thumbnails", async ({ page, enter }) => {
   await enter();
   const sidebar = page.getByRole("navigation", { name: "Library" });
-  await expect(sidebar.getByRole("button", { name: "Google Drive" })).toHaveAttribute("aria-current", "page");
-  await expect(page.getByRole("gridcell", { name: "Paris", exact: true })).toBeVisible();
+  await expect(sidebar.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
   await expect(sidebar.getByText("My Drive")).toHaveCount(0);
   const navButtons = await sidebar.getByRole("button").allInnerTexts();
   expect(navButtons.slice(0, 3)).toEqual(["Google Drive", "All files", "Local folders"]);
 
   await sidebar.getByRole("button", { name: "Google Drive" }).click();
+  await expect(sidebar.getByRole("button", { name: "Google Drive" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("gridcell", { name: "Paris", exact: true })).toBeVisible();
   const path = page.getByLabel("Path");
   await expect(path.getByRole("button", { name: "Google Drive" })).toBeVisible();
   await expect(path.getByRole("button", { name: "My Drive" })).toHaveCount(0);
@@ -98,7 +99,7 @@ test("Google Drive settings section displays storage breakdown and updates cache
   await cacheSelect.selectOption("1073741824");
   await expect(cacheSelect).toHaveValue("1073741824");
 
-  const offlineToggle = page.getByRole("checkbox", { name: "Keep favorites offline" });
+  const offlineToggle = page.getByRole("checkbox", { name: "Prepare favorite previews" });
   await expect(offlineToggle).toBeVisible();
   await offlineToggle.check();
   await expect(offlineToggle).toBeChecked();

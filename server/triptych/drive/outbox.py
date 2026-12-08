@@ -15,6 +15,7 @@ from triptych.blobs import BlobCorruptError, BlobStore
 from triptych.catalog.db import Catalog, Connection, Row, transaction
 from triptych.drive.client import RETRYABLE, DriveClient, DriveError
 from triptych.drive.model import DriveFile
+from triptych.lanes import Lanes
 
 log = logging.getLogger(__name__)
 
@@ -73,10 +74,13 @@ class Outbox:
         client: DriveClient,
         on_change: Callable[[], None],
         resync: Callable[[str], None],
+        *,
         blobs: BlobStore | None = None,
+        lanes: Lanes | None = None,
     ) -> None:
         self._catalog = catalog
         self._blobs = blobs
+        self._lanes = lanes
         self._uploads = ThreadPoolExecutor(max_workers=UPLOAD_WORKERS, thread_name_prefix="drive-upload")
         self._client = client
         self._on_change = on_change
@@ -196,6 +200,15 @@ class Outbox:
         return list(self._uploads.map(self._upload, jobs))
 
     def _upload(self, job: _Upload) -> DriveFile | DriveError:
+        if self._lanes is None:
+            return self._upload_now(job)
+        with self._lanes.network.slot():
+            outcome = self._upload_now(job)
+        if isinstance(outcome, RETRYABLE):
+            self._lanes.network.backoff()
+        return outcome
+
+    def _upload_now(self, job: _Upload) -> DriveFile | DriveError:
         try:
             if job.resumed:
                 found = self._client.find_by_property(job.parent, UPLOAD_MARKER_KEY, job.marker)

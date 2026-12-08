@@ -50,8 +50,13 @@ class Config:
     fake_drive: Path | None = None
     mounts: tuple[tuple[str, str], ...] = ()
     kdf: KdfParams = field(default_factory=KdfParams)
-    workers: int = 2
     launcher_trash: bool = False
+    launcher: bool = False
+    blob_dir: Path | None = None
+    blob_dir_host: str | None = None
+    blob_dir_suggestion: str | None = None
+    blob_backing: Path | None = None
+    blob_backing_label: str | None = None
 
     @property
     def vault_file(self) -> Path:
@@ -70,8 +75,16 @@ class Config:
         return self.data_dir / "thumbs"
 
     @property
+    def launcher_conf(self) -> Path:
+        return self.data_dir / "launcher.conf"
+
+    @property
+    def restart_flag(self) -> Path:
+        return self.data_dir / ".restart-requested"
+
+    @property
     def blobs_dir(self) -> Path:
-        return self.data_dir / "vault"
+        return self.blob_dir if self.blob_dir is not None else self.data_dir / "vault"
 
     @property
     def backups_dir(self) -> Path:
@@ -124,6 +137,8 @@ class Config:
         if not token:
             raise SystemExit("TRIPTYCH_TOKEN is required; start Triptych with the launcher")
         mounts = parse_mounts(env.get("TRIPTYCH_MOUNTS", ""))
+        blob_dir = env.get("TRIPTYCH_BLOB_DIR")
+        blob_backing = env.get("TRIPTYCH_BLOB_BACKING")
         return Config(
             data_dir=Path(env.get("TRIPTYCH_DATA", str(Path.home() / "Triptych"))),
             token=token,
@@ -136,4 +151,10 @@ class Config:
             fake_drive=Path(fake_drive) if fake_drive else None,
             mounts=mounts,
             launcher_trash=env.get("TRIPTYCH_LAUNCHER_TRASH") == "1",
+            launcher=env.get("TRIPTYCH_LAUNCHER") == "1",
+            blob_dir=Path(blob_dir) if blob_dir else None,
+            blob_dir_host=env.get("TRIPTYCH_BLOB_HOST") or None,
+            blob_dir_suggestion=env.get("TRIPTYCH_BLOB_SUGGEST") or None,
+            blob_backing=Path(blob_backing) if blob_backing else None,
+            blob_backing_label=env.get("TRIPTYCH_BLOB_BACKING_LABEL") or None,
         )

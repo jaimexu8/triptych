@@ -197,9 +197,9 @@ def test_launcher_drain_trash_moves_valid_entries_and_removes_handoff(home: Path
     assert untouched.read_bytes() == b"keep-me"
 
 
-def test_normal_instance_moves_to_the_next_free_port_when_8000_is_taken(home: Path, tmp_path: Path) -> None:
+def test_normal_instance_moves_to_the_next_free_port_when_8010_is_taken(home: Path, tmp_path: Path) -> None:
     with contextlib.ExitStack() as held:
-        for port in (8000, 8001):
+        for port in (8010, 8011):
             sock = held.enter_context(socket.socket())
             with contextlib.suppress(OSError):
                 sock.bind(("127.0.0.1", port))
@@ -209,8 +209,32 @@ def test_normal_instance_moves_to_the_next_free_port_when_8000_is_taken(home: Pa
 
         assert result.returncode == 0, result.stderr
         lines = result.stdout.splitlines()
-        assert lines[0] == f"Port 8000 is in use; using {lines[-1]} instead."
+        assert lines[0] == f"Port 8010 is in use; using {lines[-1]} instead."
         chosen = int(lines[-1])
-        assert chosen >= 8002
+        assert chosen >= 8012
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", chosen))
+
+
+ON_WSL = Path("/proc/version").exists() and "microsoft" in Path("/proc/version").read_text().lower()
+
+
+@pytest.mark.skipif(not ON_WSL, reason="WSL only")
+def test_the_launcher_finds_the_windows_drive_behind_the_wsl_disk(home: Path, tmp_path: Path) -> None:
+    local_app = tmp_path / "localappdata"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    base = r"C:\\Users\\me\\AppData\\Local\\wsl\\{x}"
+    app = r"C:\\Users\\me\\AppData\\Local"
+    (bin_dir / "powershell.exe").write_text(f"#!/bin/sh\nprintf '{base}\\r\\n{app}\\r\\n'\n")
+    (bin_dir / "wslpath").write_text(f"#!/bin/sh\nprintf '%s' '{local_app}'\n")
+    for name in ("powershell.exe", "wslpath"):
+        (bin_dir / name).chmod(0o755)
+
+    result = run(home, tmp_path, "_blob-backing")
+
+    assert result.returncode == 0, result.stderr
+    probe, label = result.stdout.splitlines()
+    assert probe == f"{local_app}/Triptych/space-probe"
+    assert label == "C:"
+    assert Path(probe).is_dir()

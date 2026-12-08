@@ -11,16 +11,19 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
+from triptych import blob_dir
 from triptych import settings as settings_mod
-from triptych.blobs import BlobStore
+from triptych.blobs import BlobStore, SealedWriter
 from triptych.catalog.db import Catalog, Connection, connect, transaction
 from triptych.catalog.files import catalog_path
 from triptych.catalog.migrations import migrate
 from triptych.config import Config, OutsideMountError, normalize_host_path
 from triptych.contained import SourceRoot, UnsafePathError, open_contained_dir
 from triptych.drive.client import DriveClient
+from triptych.drive.downloader import SyncDownloader
 from triptych.drive.fake import FakeDrive
 from triptych.drive.google import GoogleDriveClient, fetch_account_and_root
+from triptych.drive.locked_sync import LockedSync, Wanted, apply_journal
 from triptych.drive.oauth import (
     FLOW_TTL_S,
     HttpTransport,
@@ -41,6 +44,7 @@ from triptych.drive.outbox import Outbox
 from triptych.drive.reader import DriveReader
 from triptych.drive.sync import DrivePoller, DriveSync, reset_drive_catalog
 from triptych.jobs import Priority, WorkQueue
+from triptych.lanes import Lanes, Performance
 from triptych.library import actions as actions_mod
 from triptych.library.assets import Assets, ReelSettings
 from triptych.library.batch_jobs import BatchJobManager
@@ -114,6 +118,8 @@ class Services:
     warmer: Warmer | None = None
     batch_jobs: BatchJobManager | None = None
     zip_thumbs: LruBytes = field(default_factory=lambda: LruBytes(512))
+    lanes: Lanes = field(default_factory=Lanes)
+    drive_downloader: SyncDownloader | None = None
 
     def reel_settings(self) -> ReelSettings:
         return ReelSettings(int(self.settings["reel_clip_ms"]), int(self.settings["reel_max_clips"]))
@@ -123,8 +129,11 @@ class Services:
             self.batch_jobs.cancel_all()
         if self.drive_poller is not None:
             self.drive_poller.stop()
+        if self.drive_downloader is not None:
+            self.drive_downloader.stop()
         if self.drive_outbox is not None:
             self.drive_outbox.close()
+        self.lanes.stop()
         if self.watcher is not None:
             self.watcher.stop()
         self.indexer.stop()
@@ -167,6 +176,7 @@ class AppState:
         self._auto_prefix_steps = 0
         self._last_activity = clock()
         self._history_started = False
+        self._locked_sync: LockedSync | None = None
         self.generation = 0
 
     @property
@@ -284,9 +294,16 @@ class AppState:
         catalog = Catalog(path, catalog_key)
         current_settings = settings_mod.load_all(catalog.conn())
         roots, stores = self._open_sources(catalog, passphrase)
-        work = WorkQueue(config.workers if self._start_background else 0)
+        lanes = Lanes(_performance(current_settings))
+        background = self._start_background
+        work = WorkQueue(lanes.cpu.limit if background else 0, interactive_workers=1 if background else 0)
+        lanes.cpu_demand = work.pending
+        if background:
+            lanes.on_cpu_limit = work.resize
         thumbs = BlobStore(config.thumbs_dir, key.derive("thumbs"))
         blobs = BlobStore(config.blobs_dir, key.derive("blobs"))
+        self._stop_locked_sync()
+        apply_journal(catalog, blobs, self.journal_path)
         active_drive = self._drive or self._load_google_drive(catalog)
         reader = DriveReader(active_drive) if active_drive is not None else None
         assets = Assets(
@@ -325,6 +342,7 @@ class AppState:
             blobs=blobs,
             warmer=warmer,
             batch_jobs=batch_jobs,
+            lanes=lanes,
         )
         if active_drive is not None:
             self._attach_drive_services(services, active_drive, reader)
@@ -334,11 +352,14 @@ class AppState:
         self._services = services
         self._last_activity = self._clock()
         if self._start_background:
+            lanes.start()
             indexer.start()
             if watcher is not None:
                 watcher.start()
             if services.drive_poller is not None:
                 services.drive_poller.start()
+            if services.drive_downloader is not None:
+                services.drive_downloader.start()
             warmer.warm_all()
         for lf_id in roots:
             indexer.post(ScanFolder(lf_id))
@@ -387,11 +408,33 @@ class AppState:
         if services.drive_outbox is not None:
             services.drive_outbox.close()
         services.drive_outbox = Outbox(
-            services.catalog, client, self.bump, services.drive_sync.refresh_one, blobs=services.blobs
+            services.catalog,
+            client,
+            self.bump,
+            services.drive_sync.refresh_one,
+            blobs=services.blobs,
+            lanes=services.lanes,
         )
+        if services.drive_downloader is not None:
+            services.drive_downloader.stop()
+            services.drive_downloader = None
+        if services.blobs is not None:
+            config = self.config
+            services.drive_downloader = SyncDownloader(
+                services.catalog,
+                client,
+                services.blobs,
+                services.lanes,
+                self.bump,
+                free_space=lambda: _free_bytes(config),
+            )
         if self._start_background:
+            downloader = services.drive_downloader
             services.drive_poller = DrivePoller(
-                services.drive_sync, services.drive_outbox, lambda: float(services.settings["drive_poll_seconds"])
+                services.drive_sync,
+                services.drive_outbox,
+                lambda: float(services.settings["drive_poll_seconds"]),
+                after_sync=downloader.poke if downloader is not None else None,
             )
 
     def start_drive_oauth(self, raw_config: str | dict[str, Any], redirect_uri: str) -> str:
@@ -443,6 +486,8 @@ class AppState:
             if services.drive_poller is not None:
                 services.drive_poller.start()
                 services.drive_poller.poke()
+            if services.drive_downloader is not None and self._start_background:
+                services.drive_downloader.start()
             self.bump()
         return account
 
@@ -457,6 +502,9 @@ class AppState:
             delete_oauth_record(conn)
             reset_drive_catalog(conn, blobs=services.blobs, thumbs=services.thumbs)
             self._drive = None
+            if services.drive_downloader is not None:
+                services.drive_downloader.stop()
+                services.drive_downloader = None
             services.drive = None
             services.drive_reader = None
             services.drive_sync = None
@@ -642,21 +690,74 @@ class AppState:
                 _clear_history(self._services.catalog)
                 if empty_trash:
                     disposed = actions_mod.dispose_local_trash(self._services, self.config)
-            self.lock()
+            self.lock(keep_syncing=False)
             return disposed
 
-    def lock(self) -> None:
+    def lock(self, *, keep_syncing: bool = True) -> None:
         with self._lock:
             self._pending_oauth = None
             self._clear_auto_prefix()
             services = self._services
             if services is None:
+                if not keep_syncing:
+                    self._stop_locked_sync()
                 return
             self._services = None
             store_dirs = [store.location.directory for store in services.folder_stores.values()]
+            locked_sync = self._prepare_locked_sync(services) if keep_syncing else None
             services.close()
             self._settle_disk(store_dirs)
+            if locked_sync is not None:
+                self._locked_sync = locked_sync
+                if self._start_background:
+                    locked_sync.start()
             self.bump()
+
+    def shutdown(self) -> None:
+        self.lock(keep_syncing=False)
+
+    @property
+    def journal_path(self) -> Path:
+        return self.config.data_dir / "locked-sync.journal"
+
+    @property
+    def locked_sync(self) -> LockedSync | None:
+        return self._locked_sync
+
+    def _stop_locked_sync(self) -> None:
+        current = self._locked_sync
+        self._locked_sync = None
+        if current is not None:
+            current.stop()
+
+    def _prepare_locked_sync(self, services: Services) -> LockedSync | None:
+        downloader, client, blobs = services.drive_downloader, services.drive, services.blobs
+        if downloader is None or client is None or blobs is None:
+            return None
+        if not services.settings.get("sync_while_locked", True) or downloader.paused():
+            return None
+        downloader.stop()
+        rows = (
+            services.catalog.conn()
+            .execute(
+                "SELECT id, drive_file_id, size_bytes FROM media WHERE source = 'drive' AND sync_state = 'pinned' "
+                "AND blob_id IS NULL AND status != 'missing' AND drive_file_id NOT LIKE 'pending:%' "
+                "ORDER BY important_effective DESC, size_bytes ASC, id ASC"
+            )
+            .fetchall()
+        )
+        if not rows:
+            return None
+        wanted = [Wanted(int(r["id"]), str(r["drive_file_id"]), int(r["size_bytes"])) for r in rows]
+        config = self.config
+        return LockedSync(
+            client,
+            SealedWriter(blobs.root, blobs.public_key()),
+            self.journal_path,
+            wanted,
+            free_space=lambda: _free_bytes(config),
+            on_change=self.bump,
+        )
 
     def _settle_disk(self, store_dirs: list[Path]) -> None:
         entries = list(self.config.data_dir.glob("catalog*.db*"))
@@ -683,7 +784,18 @@ class AppState:
     def update_settings(self, changes: dict[str, Any]) -> dict[str, Any]:
         services = self.services()
         services.settings = settings_mod.save(services.catalog.conn(), changes)
+        if "performance" in changes:
+            services.lanes.set_policy(_performance(services.settings))
         return services.settings
+
+
+def _free_bytes(config: Config) -> int | None:
+    usage = blob_dir.blob_volume(config)
+    return usage[0] if usage else None
+
+
+def _performance(values: dict[str, Any]) -> Performance:
+    return "throughput" if values.get("performance") == "throughput" else "reserve"
 
 
 def _clear_history(catalog: Catalog) -> None:

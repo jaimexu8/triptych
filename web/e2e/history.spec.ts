@@ -3,6 +3,8 @@ import { expect, test } from "./fixtures";
 test("browser back and forward navigation steps through folders and focus view", async ({ page, enter }) => {
   await enter();
   const sidebar = page.getByRole("navigation", { name: "Library" });
+  await expect(sidebar.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+  await sidebar.getByRole("button", { name: "Google Drive" }).click();
   await expect(sidebar.getByRole("button", { name: "Google Drive" })).toHaveAttribute("aria-current", "page");
 
   await sidebar.getByRole("button", { name: "library" }).click();

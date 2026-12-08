@@ -67,6 +67,7 @@ const TOAST_MS = 6000;
 const CONFIRM_TRASH_AT = 10;
 const RECENT_TARGETS = 5;
 const HOME: Nav = { view: "all", folderId: null, flat: true };
+const SETTINGS: Nav = { view: "settings", folderId: null, flat: false };
 const NO_TARGETS: Targets = { media_ids: [], folder_ids: [] };
 
 interface Remembered {
@@ -147,7 +148,7 @@ const ARROWS: Record<string, Direction> = { ArrowLeft: "left", ArrowRight: "righ
 
 export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTrash: boolean) => void }) {
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [nav, setNav] = useState<Nav>(remembered?.nav ?? HOME);
+  const [nav, setNav] = useState<Nav>(remembered?.nav ?? SETTINGS);
   const [seed, setSeed] = useState(1);
   const [search, setSearch] = useState("");
   const [selection, setSelection] = useState<Selection>(EMPTY);
@@ -193,7 +194,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   const [historyStack] = useState(
     () =>
       new NavHistoryStack({
-        nav: remembered?.nav ?? HOME,
+        nav: remembered?.nav ?? SETTINGS,
         focusOpen: remembered?.focusOpen ?? false,
         focusKey: remembered?.focusKey ?? null,
         openProject: null,
@@ -460,11 +461,9 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     void getJson<DriveStatus>("/api/drive")
       .then((d) => {
         setDrive(d);
-        const root = d.connected ? d.root_folder_id : null;
-        if (!restored.current && root !== null) {
-          const start: Nav = { view: "folder", folderId: root, flat: false };
-          setNav(start);
-          replaceHistory({ nav: start, focusOpen: false, focusKey: null, openProject: null });
+        if (!restored.current) {
+          setNav(SETTINGS);
+          replaceHistory({ nav: SETTINGS, focusOpen: false, focusKey: null, openProject: null });
         }
       })
       .catch(() => undefined)
@@ -1904,6 +1903,9 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           perform("autoAdvance");
         }}
         onCancelJob={onCancelJob}
+        onToggleLocalSync={(paused) => {
+          void send("POST", "/api/drive/local-sync/pause", { paused }).catch(() => undefined);
+        }}
         onShowErrors={() => {
           navigate({ view: "settings", folderId: null, flat: false });
           setSettingsAnchor("errors");

@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-import json
 import zipfile
 from pathlib import Path
 
 import pytest
 
 from conftest import PASSPHRASE, FakeClock
+from triptych.catalog.db import transaction
 from triptych.config import Config
 from triptych.drive.fake import FakeDrive
+from triptych.drive.scope import SyncScope, apply_scope, save_scope
 from triptych.library import actions, archiving, batch_jobs, browse, duplicates
 from triptych.library.archive_scope import archive_folder_id
 from triptych.session import AppState, Services
@@ -96,14 +97,19 @@ def test_archiving_a_drive_file_moves_it_into_archive_and_out_of_normal_views(sr
     assert row_id(srv, "media", "drive", "Paris/eiffel.png") == mid
 
 
-def test_archived_files_load_normally_when_the_whole_drive_is_local(srv: Services) -> None:
+@pytest.mark.parametrize(("include_archive", "deferred"), [(True, False), (False, True)])
+def test_archived_files_load_normally_only_when_local_sync_includes_the_archive(
+    srv: Services, include_archive: bool, deferred: bool
+) -> None:
     mid = row_id(srv, "media", "drive", "square.png")
     archiving.archive_items(srv, [mid], [])
     conn = srv.catalog.conn()
     archive = archive_folder_id(conn)
-    conn.execute("UPDATE drive_state SET pinned_folders = ? WHERE id = 1", (json.dumps(["*"]),))
+    with transaction(conn):
+        save_scope(conn, SyncScope(mode="everything", include_archive=include_archive))
+    apply_scope(conn)
     inside = browse.page(conn, browse.BrowseQuery(view="folder", folder_id=archive), 0, 100)
-    assert [(i["name"], i["defer_load"]) for i in inside] == [("square.png", False)]
+    assert [(i["name"], i["defer_load"]) for i in inside] == [("square.png", deferred)]
 
 
 def test_archive_renames_on_name_clash_and_skips_already_archived_items(

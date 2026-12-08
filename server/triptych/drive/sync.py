@@ -316,6 +316,7 @@ class DriveSync:
         if media_type is None:
             self._remove(conn, file.id)
             return
+        self._drop_stale_blob(conn, file)
         conn.execute(
             f"""
             INSERT INTO media (source, drive_file_id, drive_parent_id, sync_state, rel_path, name, name_key,
@@ -373,6 +374,20 @@ class DriveSync:
                     conn.executemany(
                         "INSERT INTO media_tag (media_id, tag_id) VALUES (?, ?)", [(media_id, tid) for tid in to_add]
                     )
+
+    def _drop_stale_blob(self, conn: Connection, file: DriveFile) -> None:
+        row = conn.execute(
+            "SELECT id, blob_id, content_hash FROM media WHERE drive_file_id = ? AND blob_id IS NOT NULL", (file.id,)
+        ).fetchone()
+        if row is None or row["content_hash"] is None or file.md5 is None or row["content_hash"] == file.md5:
+            return
+        conn.execute(
+            "UPDATE media SET blob_id = NULL, sync_state = CASE WHEN sync_state = 'pinned' THEN 'pinned' "
+            "ELSE 'cloud' END WHERE id = ?",
+            (row["id"],),
+        )
+        if self._blobs is not None:
+            self._blobs.delete(str(row["blob_id"]))
 
     def _touch(self, conn: Connection, drive_id: str, scan: int) -> None:
         conn.execute("UPDATE folder SET seen_scan = ? WHERE source = 'drive' AND drive_folder_id = ?", (scan, drive_id))
@@ -443,10 +458,17 @@ class DriveSync:
 
 
 class DrivePoller:
-    def __init__(self, sync: DriveSync, outbox: Outbox, interval_s: Callable[[], float]) -> None:
+    def __init__(
+        self,
+        sync: DriveSync,
+        outbox: Outbox,
+        interval_s: Callable[[], float],
+        after_sync: Callable[[], None] | None = None,
+    ) -> None:
         self._sync = sync
         self._outbox = outbox
         self._interval_s = interval_s
+        self._after_sync = after_sync
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread = threading.Thread(target=self._run, name="drive-sync", daemon=True)
@@ -468,12 +490,17 @@ class DrivePoller:
             try:
                 self._outbox.flush()
                 self._sync.run_once()
+                if self._after_sync is not None:
+                    self._after_sync()
                 retry = self._outbox.next_attempt_in()
             except DriveError as exc:
                 log.warning("drive sync failed: %s", type(exc).__name__)
                 retry = None
             except RuntimeError:
                 return
+            except Exception:
+                log.exception("drive sync failed")
+                retry = None
             interval = self._interval_s()
             self._wake.wait(interval if retry is None else min(interval, retry))
             self._wake.clear()

@@ -12,7 +12,7 @@ from triptych.session import AppState
 
 
 def _make_config(data_dir: Path) -> Config:
-    return Config(data_dir=data_dir, token="tok", kdf=FAST_KDF, workers=1)
+    return Config(data_dir=data_dir, token="tok", kdf=FAST_KDF)
 
 
 def _create_folder(root: Path) -> Path:

@@ -199,7 +199,9 @@ def test_staged_files_are_never_evicted_before_they_upload(state: AppState, driv
     archives.extract_archive(srv, zip_id)
     conn = srv.catalog.conn()
 
-    assert evict_cached_files(srv, 0) == 0
+    assert conn.execute("SELECT blob_id FROM media WHERE id = ?", (zip_id,)).fetchone()["blob_id"] is not None
+    assert evict_cached_files(srv, 0) == 1
+    assert conn.execute("SELECT blob_id FROM media WHERE id = ?", (zip_id,)).fetchone()["blob_id"] is None
     staged = conn.execute("SELECT blob_id FROM media WHERE blob_id IS NOT NULL").fetchall()
     assert len(staged) == 3
     assert srv.blobs is not None

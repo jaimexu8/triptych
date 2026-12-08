@@ -554,6 +554,7 @@ interface StatusBarProps {
   onToggleAutoAdvance?: (() => void) | undefined;
   onShowErrors: () => void;
   onCancelJob?: (jobId: string) => void;
+  onToggleLocalSync?: (paused: boolean) => void;
 }
 
 export function StatusBar({
@@ -566,7 +567,9 @@ export function StatusBar({
   onToggleAutoAdvance,
   onShowErrors,
   onCancelJob,
+  onToggleLocalSync,
 }: StatusBarProps) {
+  const localSync = status?.local_sync;
   let work = "";
   const activeJobs = status?.active_jobs ?? [];
   if (status && activeJobs.length === 0) {
@@ -617,6 +620,27 @@ export function StatusBar({
       )}
       {drive?.connected && !drive.last_error && drive.waiting > 0 && (
         <span>Syncing, {formatCount(drive.waiting)} waiting</span>
+      )}
+      {localSync && (localSync.paused || localSync.remaining_files > 0) && (
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <span>
+            {localSync.paused
+              ? `Local copies paused, ${formatCount(localSync.remaining_files)} left`
+              : localSync.low_space
+                ? `Local copies stopped: the drive is almost full, ${formatCount(localSync.remaining_files)} left`
+                : `Keeping files local, ${formatCount(localSync.remaining_files)} left (${formatBytes(localSync.remaining_bytes)})`}
+          </span>
+          {onToggleLocalSync && (
+            <button
+              type="button"
+              onClick={() => {
+                onToggleLocalSync(!localSync.paused);
+              }}
+            >
+              {localSync.paused ? "Resume" : "Pause"}
+            </button>
+          )}
+        </span>
       )}
       {drive?.connected && drive.failed > 0 && (
         <span className="warning" title="Drive's version was kept">

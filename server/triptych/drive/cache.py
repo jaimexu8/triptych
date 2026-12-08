@@ -3,11 +3,14 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
-from triptych.catalog.db import Connection, transaction
+from triptych.catalog.db import transaction
 from triptych.drive.client import DriveError
+from triptych.drive.downloader import fetch_blob
 from triptych.drive.outbox import PENDING_PREFIX
+from triptych.drive.scope import apply_scope, load_scope, save_scope
 from triptych.session import Services
 
 log = logging.getLogger(__name__)
@@ -78,8 +81,14 @@ def update_storage_config(
                     "UPDATE drive_state SET keep_important_offline = ? WHERE id = 1", (int(keep_important_offline),)
                 )
             if pinned_folders is not None:
-                conn.execute("UPDATE drive_state SET pinned_folders = ? WHERE id = 1", (json.dumps(pinned_folders),))
-                _apply_pinned_folders(conn, pinned_folders)
+                folders = [f for f in pinned_folders if f != "*"]
+                conn.execute("UPDATE drive_state SET pinned_folders = ? WHERE id = 1", (json.dumps(folders),))
+                if "*" in pinned_folders:
+                    save_scope(conn, replace(load_scope(conn), mode="everything", include_archive=True))
+        if pinned_folders is not None:
+            apply_scope(conn)
+            if services.drive_downloader is not None:
+                services.drive_downloader.poke()
         if cache_limit_bytes is not None and cache_limit_bytes > 0:
             evict_cached_files(services, cache_limit_bytes)
         if keep_important_offline and services.warmer:
@@ -89,78 +98,29 @@ def update_storage_config(
         return get_storage_stats(services)
 
 
-def _apply_pinned_folders(conn: Connection, pinned_folders: list[str]) -> None:
-    if "*" in pinned_folders:
-        conn.execute("UPDATE media SET sync_state = 'pinned' WHERE source = 'drive'")
-        return
-    folder_ids: set[str] = set()
-    for pf in pinned_folders:
-        if pf.isdigit():
-            row = conn.execute(
-                "SELECT drive_folder_id FROM folder WHERE id = ? AND source = 'drive'", (int(pf),)
-            ).fetchone()
-            if row and row["drive_folder_id"]:
-                folder_ids.add(str(row["drive_folder_id"]))
-        else:
-            folder_ids.add(pf)
-    if not folder_ids:
-        conn.execute("UPDATE media SET sync_state = 'cached' WHERE source = 'drive' AND sync_state = 'pinned'")
-        return
-
-    all_drive_folder_ids = set(folder_ids)
-    added = True
-    while added:
-        added = False
-        rows = conn.execute(
-            "SELECT drive_folder_id, drive_parent_id FROM folder WHERE source = 'drive' AND drive_folder_id IS NOT NULL"
-        ).fetchall()
-        for r in rows:
-            fid = str(r["drive_folder_id"])
-            pid = str(r["drive_parent_id"]) if r["drive_parent_id"] else None
-            if pid in all_drive_folder_ids and fid not in all_drive_folder_ids:
-                all_drive_folder_ids.add(fid)
-                added = True
-    placeholders = ",".join("?" for _ in all_drive_folder_ids)
-    conn.execute(
-        f"UPDATE media SET sync_state = 'pinned' WHERE source = 'drive' AND drive_parent_id IN ({placeholders})",
-        tuple(all_drive_folder_ids),
-    )
-    conn.execute(
-        f"UPDATE media SET sync_state = 'cached' WHERE source = 'drive' "
-        f"AND sync_state = 'pinned' AND drive_parent_id NOT IN ({placeholders})",
-        tuple(all_drive_folder_ids),
-    )
-
-
 def cache_drive_file(services: Services, media_id: int, on_change: Callable[[], None] | None = None) -> str | None:
+    conn = services.catalog.conn()
+    row = conn.execute("SELECT blob_id FROM media WHERE id = ?", (media_id,)).fetchone()
+    if row is None:
+        return None
+    if row["blob_id"] is not None:
+        return str(row["blob_id"])
+    if services.drive is None or services.blobs is None:
+        return None
+    try:
+        blob_id = fetch_blob(services.catalog, services.drive, services.blobs, media_id)
+    except DriveError:
+        return None
+    if blob_id is None:
+        return None
     with services.edits:
-        conn = services.catalog.conn()
-        row = conn.execute(
-            "SELECT drive_file_id, size_bytes, sync_state, blob_id FROM media WHERE id = ?", (media_id,)
-        ).fetchone()
-        if row is None or not row["drive_file_id"]:
-            return None
-        if row["blob_id"] is not None:
-            return str(row["blob_id"])
-        reader = services.drive_reader
-        blobs = services.blobs
-        if reader is None or blobs is None:
-            return None
-        try:
-            data = reader.read_all(str(row["drive_file_id"]), int(row["size_bytes"]))
-        except DriveError:
-            return None
-        blob_id = blobs.put(data)
-        with transaction(conn):
-            new_state = "pinned" if row["sync_state"] == "pinned" else "cached"
-            conn.execute("UPDATE media SET blob_id = ?, sync_state = ? WHERE id = ?", (blob_id, new_state, media_id))
         state = conn.execute("SELECT cache_limit_bytes FROM drive_state WHERE id = 1").fetchone()
         limit = int(state["cache_limit_bytes"]) if state and state["cache_limit_bytes"] else 0
-        if limit > 0 and new_state == "cached":
+        if limit > 0:
             evict_cached_files(services, limit)
-        if on_change is not None:
-            on_change()
-        return blob_id
+    if on_change is not None:
+        on_change()
+    return blob_id
 
 
 def evict_cached_files(services: Services, limit_bytes: int) -> int:

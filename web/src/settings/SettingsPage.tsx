@@ -331,6 +331,40 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onTag
 
       <GoogleDriveSection settings={settings} onChange={onChange} />
 
+      <section aria-labelledby="performance">
+        <h2 id="performance">Performance</h2>
+        <div className="setting-row">
+          <span className="label">
+            Background work
+            <small>
+              {settings.performance === "throughput"
+                ? "Bulk downloads, extracts and exports use most of the machine. Triptych still adapts to load."
+                : "Bulk work leaves a reserve so the desktop and opening files stay snappy."}
+            </small>
+          </span>
+          <div className="segmented" role="group" aria-label="Background work">
+            <button
+              type="button"
+              aria-pressed={settings.performance === "reserve"}
+              onClick={() => {
+                onChange({ performance: "reserve" });
+              }}
+            >
+              Leave a reserve
+            </button>
+            <button
+              type="button"
+              aria-pressed={settings.performance === "throughput"}
+              onClick={() => {
+                onChange({ performance: "throughput" });
+              }}
+            >
+              Prefer throughput
+            </button>
+          </div>
+        </div>
+      </section>
+
       <section aria-labelledby="export-settings">
         <h2 id="export-settings">Export</h2>
         <TextRow

@@ -154,7 +154,7 @@ class Assets:
             return True
         source = self._source(media_id)
         if source is None:
-            if kind == "thumb" and self._drive_thumbnail(media_id):
+            if kind == "thumb" and not self._has_file_blob(media_id) and self._drive_thumbnail(media_id):
                 return True
             if kind in ("thumb", "display") and self._drive_image(media_id, kind):
                 return True
@@ -201,6 +201,15 @@ class Assets:
             raise NotGeneratedError(str(exc)) from exc
         self._store(media_id, kind, data, meta, (mtime, size))
         return True
+
+    def _has_file_blob(self, media_id: int) -> bool:
+        row = self._catalog.conn().execute("SELECT blob_id FROM media WHERE id = ?", (media_id,)).fetchone()
+        return (
+            row is not None
+            and row["blob_id"] is not None
+            and self._file_blobs is not None
+            and self._file_blobs.exists(str(row["blob_id"]))
+        )
 
     def _drive_thumbnail(self, media_id: int) -> bool:
         row = (

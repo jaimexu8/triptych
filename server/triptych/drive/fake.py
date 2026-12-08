@@ -243,9 +243,13 @@ class FakeDrive:
         parent: str | None = None,
         trashed: bool | None = None,
         app_properties: dict[str, str] | None = None,
+        content: bytes | None = None,
     ) -> DriveFile:
         with self._lock:
             file = self._files[file_id]
+            if content is not None:
+                self._content[file_id] = content
+                file = replace(file, size=len(content), md5=hashlib.md5(content, usedforsecurity=False).hexdigest())
             if name is not None:
                 file = replace(file, name=name)
             if parent is not None:
@@ -276,7 +280,7 @@ class FakeDrive:
     def seed(self, directory: Path) -> None:
         folders = {directory: ROOT_ID}
         for path in sorted(directory.rglob("*")):
-            if path.name.startswith(".") or path.is_symlink():
+            if path.is_symlink() or any(part.startswith(".") for part in path.relative_to(directory).parts):
                 continue
             parent = folders[path.parent]
             if path.is_dir():

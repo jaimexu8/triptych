@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -129,3 +131,35 @@ def test_tag_count_trigger(tmp_path: Path) -> None:
         conn.execute("DELETE FROM media_tag WHERE tag_id = 1")
     assert conn.execute("SELECT tag_count FROM media WHERE id = 1").fetchone()[0] == 1
     conn.close()
+
+
+def test_transaction_retries_when_catalog_is_briefly_locked(tmp_path: Path) -> None:
+    key = SecretKey.generate()
+    path = tmp_path / "catalog.db"
+    writer = connect(path, key)
+    migrate(writer, key, tmp_path / "backups")
+    reader = connect(path, key)
+    writer.execute("BEGIN IMMEDIATE")
+    writer.execute("INSERT INTO setting (key, value) VALUES ('held', '1')")
+    done = threading.Event()
+    errors: list[BaseException] = []
+
+    def other() -> None:
+        try:
+            with transaction(reader):
+                reader.execute("INSERT INTO setting (key, value) VALUES ('other', '1')")
+            done.set()
+        except BaseException as exc:
+            errors.append(exc)
+            done.set()
+
+    thread = threading.Thread(target=other)
+    thread.start()
+    time.sleep(0.2)
+    writer.execute("COMMIT")
+    assert done.wait(5)
+    thread.join(timeout=5)
+    assert errors == []
+    assert reader.execute("SELECT value FROM setting WHERE key = 'other'").fetchone()[0] == "1"
+    writer.close()
+    reader.close()

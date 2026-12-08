@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import re
 import threading
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,8 +18,11 @@ Connection = dbapi2.Connection
 Row = dbapi2.Row
 DatabaseError = dbapi2.DatabaseError
 IntegrityError = dbapi2.IntegrityError
+OperationalError = dbapi2.OperationalError
 
 _DIGITS = re.compile(r"(\d+)")
+_BUSY_TIMEOUT_MS = 30_000
+_LOCK_RETRY_S = (0.05, 0.1, 0.2, 0.5, 1.0, 2.0)
 
 
 def natural_key(name: str) -> str:
@@ -37,7 +41,7 @@ class WrongKeyError(Exception):
 
 
 def connect(path: Path, key: SecretKey) -> Connection:
-    conn = sqlcipher3.connect(str(path), isolation_level=None, check_same_thread=False, timeout=10)
+    conn = sqlcipher3.connect(str(path), isolation_level=None, check_same_thread=False, timeout=_BUSY_TIMEOUT_MS / 1000)
     conn.execute(f"PRAGMA key = \"x'{key.raw().hex()}'\"")
     try:
         conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
@@ -48,15 +52,27 @@ def connect(path: Path, key: SecretKey) -> Connection:
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
     conn.row_factory = Row
     conn.create_function("natural_key", 1, natural_key, deterministic=True)
     conn.create_function("seeded_rank", 2, seeded_rank, deterministic=True)
     return conn
 
 
+def _locked(exc: BaseException) -> bool:
+    return isinstance(exc, OperationalError) and "locked" in str(exc).lower()
+
+
 @contextmanager
 def transaction(conn: Connection) -> Generator[Connection]:
-    conn.execute("BEGIN IMMEDIATE")
+    for delay in (*_LOCK_RETRY_S, None):
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            break
+        except OperationalError as exc:
+            if not _locked(exc) or delay is None:
+                raise
+            time.sleep(delay)
     try:
         yield conn
     except BaseException:

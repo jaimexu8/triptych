@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { getJson, send } from "../api";
 import { formatBytes, formatDate } from "../library/format";
 import type { Settings } from "../library/types";
+import { LocalSyncSection } from "./LocalSyncSection";
 
 interface DriveStatus {
   connected: boolean;
@@ -206,6 +207,8 @@ export function GoogleDriveSection({
             </div>
           </div>
 
+          <LocalSyncSection />
+
           {storage && (
             <>
               <div className="setting-row">
@@ -258,12 +261,12 @@ export function GoogleDriveSection({
 
               <label className="setting-row">
                 <span className="label">
-                  Keep favorites offline
-                  <small>Automatically pre-download and keep media marked as Favorite.</small>
+                  Prepare favorite previews
+                  <small>Make thumbnails, reels and preview copies for Favorites ahead of time.</small>
                 </span>
                 <input
                   type="checkbox"
-                  aria-label="Keep favorites offline"
+                  aria-label="Prepare favorite previews"
                   checked={storage.keep_important_offline}
                   onChange={(e) => {
                     void updateStorage({ keep_important_offline: e.target.checked });

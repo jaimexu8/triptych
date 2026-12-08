@@ -9,6 +9,12 @@ services:
       TRIPTYCH_TOKEN: ${TRIPTYCH_TOKEN:?the launcher sets a session token}
       TRIPTYCH_MOUNTS: ${TRIPTYCH_MOUNTS:?the launcher maps the mount roots}
       TRIPTYCH_LAUNCHER_TRASH: ${TRIPTYCH_LAUNCHER_TRASH:-0}
+      TRIPTYCH_LAUNCHER: ${TRIPTYCH_LAUNCHER:-0}
+      TRIPTYCH_BLOB_DIR: ${TRIPTYCH_BLOB_DIR:-}
+      TRIPTYCH_BLOB_HOST: ${TRIPTYCH_BLOB_HOST:-}
+      TRIPTYCH_BLOB_SUGGEST: ${TRIPTYCH_BLOB_SUGGEST:-}
+      TRIPTYCH_BLOB_BACKING: ${TRIPTYCH_BLOB_BACKING:-}
+      TRIPTYCH_BLOB_BACKING_LABEL: ${TRIPTYCH_BLOB_BACKING_LABEL:-}
     volumes:
       - ${TRIPTYCH_DATA_DIR:?the launcher sets the data folder}:/data
     tmpfs:

@@ -26,7 +26,9 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 
 **Google Drive**
 
-- Browse and search all of My Drive without downloading it. Files can stay cloud-only, be cached on demand, or be kept synced locally.
+- Browse and search all of My Drive without downloading it. Files can stay cloud-only, download when you open them, or be kept as encrypted local copies.
+- Local Sync in Settings chooses what to keep on disk: nothing extra, selected favorites and tags (Archive optional), or everything. Downloads run in the background with a live progress line in the terminal, favorites and smaller files first, and can continue while Triptych is locked.
+- Encrypted copies live in a vault folder (default `~/Triptych/vault`). Point that at a large drive with `./triptych blob-dir set <path>`; the path must sit inside a mount root.
 - Renames, moves, tags, favorites, and uploads sync back to Drive in the background and work offline until Drive is reachable. Uploads run several at a time over reused connections, and anything still waiting resumes the next time you unlock Triptych.
 - Tags and projects are stored on Drive, so every computer sees the same library.
 
@@ -79,11 +81,13 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 ./triptych rebuild                  # rebuild the image, then start
 ./triptych mount-root list          # show the parent folders Triptych can see
 ./triptych mount-root add <path>    # let Triptych see another folder (e.g. an external drive)
+./triptych blob-dir                 # show where encrypted Drive copies are stored
+./triptych blob-dir set <path>      # move that vault (must be inside a mount root)
 ```
 
-Triptych opens at `http://127.0.0.1:8000`, or at the next free port if something else is using 8000; the launcher prints the address it chose.
+Triptych opens at `http://127.0.0.1:8010`, or at the next free port if something else is using 8010; the launcher prints the address it chose.
 
-Local folders added in Settings must sit inside a mount root. Folders must be real paths, not symbolic links.
+Local folders added in Settings must sit inside a mount root. Folders must be real paths, not symbolic links. The blob directory holds encrypted local copies of Google Drive files and must sit inside a mount root too (for example `/mnt/d/Triptych/vault` on WSL).
 
 ### Development
 

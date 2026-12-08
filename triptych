@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKTREE="$(basename "$ROOT" | LC_ALL=C tr -c 'a-zA-Z0-9_.\n-' '-')"
-NORMAL_PORT=8000
+NORMAL_PORT=8010
 DEV_FIRST_PORT=8001
 SESSION_COOKIE=triptych_session
 
@@ -19,12 +19,20 @@ Usage:
   ./triptych mount-root add <path> [--dev]
   ./triptych mount-root remove <path> [--dev]
                                    manage the parent folders Triptych can see
+  ./triptych blob-dir [show] [--dev]
+  ./triptych blob-dir set <path> [--dev]
+  ./triptych blob-dir reset [--dev]
+                                   choose where encrypted Drive file copies live
 
 Mount roots are parent folders mounted into the container: by default your Downloads folder.
 Local folders added in Settings must sit inside one of them.
 Recommended roots: your Downloads folder, external drives under /Volumes (macOS) or
 /mnt/<drive> (WSL).
 Folders must be real paths, not symbolic links. --dev may go anywhere after the command.
+
+The blob directory holds encrypted local copies of Google Drive files. It defaults to
+the vault folder inside the data folder and must sit inside a mount root, for example
+/mnt/d/Triptych/vault (WSL). Changing it moves the existing copies before Triptych starts.
 EOF
 }
 
@@ -112,10 +120,17 @@ clean_root() {
 
 read_roots() {
   ROOTS=()
+  BLOB_DIR=""
+  BLOB_MOVE_FROM=""
   if [ -f "$CONF" ]; then
     local line
     while IFS= read -r line || [ -n "$line" ]; do
-      case "$line" in mount_root=*) ROOTS+=("$(clean_root "${line#mount_root=}")") ;; esac
+      case "$line" in
+        mount_root=*) ROOTS+=("$(clean_root "${line#mount_root=}")") ;;
+        blob_dir=*) BLOB_DIR="$(clean_root "${line#blob_dir=}")" ;;
+        blob_move_from=default) BLOB_MOVE_FROM="$DATA_DIR/vault" ;;
+        blob_move_from=*) BLOB_MOVE_FROM="$(clean_root "${line#blob_move_from=}")" ;;
+      esac
     done <"$CONF"
   fi
   if [ ${#ROOTS[@]} -eq 0 ]; then default_roots; fi
@@ -126,6 +141,8 @@ write_roots() {
   local tmp root
   tmp="$(umask 077 && mktemp "$DATA_DIR/.launcher.conf.XXXXXX")"
   for root in "${ROOTS[@]}"; do printf 'mount_root=%s\n' "$root" >>"$tmp"; done
+  if [ -n "$BLOB_DIR" ]; then printf 'blob_dir=%s\n' "$BLOB_DIR" >>"$tmp"; fi
+  if [ -n "$BLOB_MOVE_FROM" ]; then printf 'blob_move_from=%s\n' "$BLOB_MOVE_FROM" >>"$tmp"; fi
   chmod 600 "$tmp"
   mv "$tmp" "$CONF"
 }
@@ -177,6 +194,7 @@ prepare_mounts() {
     i=$((i + 1))
   done
   [ -n "$TRIPTYCH_MOUNTS" ] || die "none of the mount roots exist; fix them with ./triptych mount-root"
+  prepare_blob_dir
   FIXTURE_TARGET=""
   FAKE_DRIVE_TARGET=""
   if [ "$MODE" = dev ]; then
@@ -188,10 +206,128 @@ prepare_mounts() {
   fi
 }
 
+blob_suggestion() {
+  if is_wsl && [ -d /mnt/d ]; then printf '%s' /mnt/d/Triptych/vault; fi
+}
+
+file_size() {
+  stat -c %s "$1" 2>/dev/null || stat -f %z "$1"
+}
+
+same_volume() {
+  [ "$(df -P "$1" | awk 'NR==2 {print $1}')" = "$(df -P "$2" | awk 'NR==2 {print $1}')" ]
+}
+
+move_blobs() {
+  local from="$1" to="$2" total moved=0 need free file rel dest
+  [ "$from" != "$to" ] || return 0
+  [ -d "$from" ] || return 0
+  mkdir -p "$to" || die "can't create $to; is the drive connected?"
+  chmod 700 "$to" 2>/dev/null || true
+  total="$(find "$from" -mindepth 2 -maxdepth 2 -type f ! -name '*.part' | wc -l | tr -d ' ')"
+  if [ "$total" -gt 0 ] && ! same_volume "$from" "$to"; then
+    need="$(du -sk "$from" | awk '{print $1}')"
+    free="$(df -Pk "$to" | awk 'NR==2 {print $4}')"
+    [ "$need" -lt "$free" ] || die "$to has $((free / 1024)) MB free but the local copies take $((need / 1024)) MB"
+  fi
+  [ "$total" = 0 ] || echo "Moving $total local copies from $from to $to…"
+  while IFS= read -r -d '' file; do
+    rel="${file#"$from"/}"
+    dest="$to/$rel"
+    mkdir -p "$(dirname "$dest")"
+    if [ -f "$dest" ] && [ "$(file_size "$dest")" = "$(file_size "$file")" ]; then
+      rm -f "$file"
+    elif same_volume "$from" "$to"; then
+      mv -f "$file" "$dest" || die "could not move $file"
+    else
+      cp -p "$file" "$dest.part" || die "could not copy $file to $to; nothing was lost, run ./triptych again to resume"
+      mv -f "$dest.part" "$dest"
+      rm -f "$file"
+    fi
+    touch -r "$dest" "$(dirname "$dest")"
+    moved=$((moved + 1))
+    if [ $((moved % 25)) = 0 ] || [ "$moved" = "$total" ]; then echo "  moved $moved of $total"; fi
+  done < <(find "$from" -mindepth 2 -maxdepth 2 -type f ! -name '*.part' -print0)
+  find "$from" -mindepth 2 -maxdepth 2 -type f -name '*.part' -delete
+  find "$from" -mindepth 1 -maxdepth 1 -type d -empty -delete
+}
+
+finish_blob_move() {
+  [ -n "$BLOB_MOVE_FROM" ] || return 0
+  move_blobs "$BLOB_MOVE_FROM" "${BLOB_DIR:-$DATA_DIR/vault}"
+  BLOB_MOVE_FROM=""
+  write_roots
+}
+
+windows_drive_of() {
+  local path="${1#'\\?\'}"
+  case "$path" in [A-Za-z]:*) printf '%s' "${path%%:*}" | tr 'A-Z' 'a-z' ;; esac
+}
+
+find_backing_probe() {
+  BACKING_PROBE=""
+  BACKING_LABEL=""
+  is_wsl || return 0
+  command -v powershell.exe >/dev/null || return 0
+  command -v wslpath >/dev/null || return 0
+  local distro="${WSL_DISTRO_NAME:-}" out base local_app letter probe
+  case "$distro" in *[!A-Za-z0-9._-]*) distro="" ;; esac
+  out="$(powershell.exe -NoProfile -NonInteractive -Command "\$want='$distro'; \$all = Get-ChildItem HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss | ForEach-Object { Get-ItemProperty \$_.PSPath } | Where-Object { \$_.BasePath -and \$_.DistributionName -notlike 'docker-desktop*' }; if (\$want) { \$all = \$all | Where-Object { \$_.DistributionName -eq \$want } }; if (@(\$all).Count -eq 1) { @(\$all)[0].BasePath } else { '' }; \$env:LOCALAPPDATA" 2>/dev/null | tr -d '\r')" || return 0
+  base="$(printf '%s\n' "$out" | sed -n 1p)"
+  local_app="$(printf '%s\n' "$out" | sed -n 2p)"
+  letter="$(windows_drive_of "$base")"
+  [ -n "$letter" ] || return 0
+  if [ "$(windows_drive_of "$local_app")" = "$letter" ]; then
+    probe="$(wslpath -u "$local_app")/Triptych/space-probe"
+  else
+    probe="/mnt/$letter/Triptych-space-probe"
+  fi
+  mkdir -p "$probe" 2>/dev/null || return 0
+  BACKING_PROBE="$probe"
+  BACKING_LABEL="$(printf '%s' "$letter" | tr 'a-z' 'A-Z'):"
+}
+
+on_wsl_disk() {
+  is_wsl || return 1
+  case "$1/" in /mnt/[A-Za-z]/*) return 1 ;; esac
+  return 0
+}
+
+prepare_blob_dir() {
+  TRIPTYCH_BLOB_DIR=""
+  TRIPTYCH_BLOB_HOST=""
+  TRIPTYCH_BLOB_BACKING=""
+  TRIPTYCH_BLOB_BACKING_LABEL=""
+  TRIPTYCH_BLOB_SUGGEST="$(blob_suggestion)"
+  finish_blob_move
+  if on_wsl_disk "${BLOB_DIR:-$DATA_DIR/vault}"; then
+    [ "${BACKING_SEARCHED:-0}" = 1 ] || { find_backing_probe; BACKING_SEARCHED=1; }
+    if [ -n "$BACKING_PROBE" ]; then
+      MOUNT_ARGS+=(-v "$BACKING_PROBE:/backing:ro")
+      TRIPTYCH_BLOB_BACKING=/backing
+      TRIPTYCH_BLOB_BACKING_LABEL="$BACKING_LABEL"
+    fi
+  fi
+  [ -n "$BLOB_DIR" ] || return 0
+  if [ -z "$(root_for "$BLOB_DIR")" ]; then
+    die "the blob directory $BLOB_DIR is outside every mount root; add one with ./triptych mount-root add, or run ./triptych blob-dir reset"
+  fi
+  if ! mkdir -p "$BLOB_DIR" 2>/dev/null; then
+    die "can't create the blob directory $BLOB_DIR; is the drive connected? Run ./triptych blob-dir reset to use the default"
+  fi
+  chmod 700 "$BLOB_DIR" 2>/dev/null || true
+  MOUNT_ARGS+=(-v "$BLOB_DIR:/blobs")
+  TRIPTYCH_BLOB_DIR=/blobs
+  TRIPTYCH_BLOB_HOST="$BLOB_DIR"
+}
+
 compose() {
   TRIPTYCH_IMAGE_TAG="$TAG" TRIPTYCH_DATA_DIR="$DATA_DIR" TRIPTYCH_MOUNTS="${TRIPTYCH_MOUNTS:-}" \
     TRIPTYCH_FIXTURE_DIR="${FIXTURE_DIR:-}" TRIPTYCH_FIXTURE_TARGET="${FIXTURE_TARGET:-}" \
-    TRIPTYCH_FAKE_DRIVE="${FAKE_DRIVE_TARGET:-}" TRIPTYCH_LAUNCHER_TRASH=1 \
+    TRIPTYCH_FAKE_DRIVE="${FAKE_DRIVE_TARGET:-}" TRIPTYCH_LAUNCHER_TRASH=1 TRIPTYCH_LAUNCHER=1 \
+    TRIPTYCH_BLOB_DIR="${TRIPTYCH_BLOB_DIR:-}" TRIPTYCH_BLOB_HOST="${TRIPTYCH_BLOB_HOST:-}" \
+    TRIPTYCH_BLOB_SUGGEST="${TRIPTYCH_BLOB_SUGGEST:-}" TRIPTYCH_BLOB_BACKING="${TRIPTYCH_BLOB_BACKING:-}" \
+    TRIPTYCH_BLOB_BACKING_LABEL="${TRIPTYCH_BLOB_BACKING_LABEL:-}" \
     TRIPTYCH_TOKEN="${TOKEN:-unset}" TRIPTYCH_UID="$(id -u)" TRIPTYCH_GID="$(id -g)" \
     docker compose --project-directory "$ROOT" -p "$PROJECT" "${COMPOSE_FILES[@]}" "$@"
 }
@@ -357,8 +493,7 @@ start() {
   while true; do
     rm -f "$DATA_DIR/.restart-requested"
     prepare_mounts
-    echo "Mounting ${ROOTS[*]}; local folders must be inside one of them."
-    compose run --rm -T --name "$CONTAINER" -p "127.0.0.1:$PORT:$TARGET_PORT" "${MOUNT_ARGS[@]}" app </dev/null &
+    compose run --rm --name "$CONTAINER" -p "127.0.0.1:$PORT:$TARGET_PORT" "${MOUNT_ARGS[@]}" app </dev/null &
     RUN_PID=$!
     if wait_for_server; then
       echo "Triptych ($MODE) is running at http://127.0.0.1:$PORT"
@@ -374,7 +509,7 @@ start() {
     wait "$RUN_PID" || status=$?
     drain_quit_trash
     if [ -f "$DATA_DIR/.restart-requested" ]; then
-      echo "Restarting with the new mount roots…"
+      echo "Restarting with the new mounts…"
       continue
     fi
     [ "$status" = 0 ] || echo "triptych: the container exited with status $status" >&2
@@ -555,6 +690,53 @@ cmd_mount_root() {
   fi
 }
 
+cmd_blob_dir() {
+  local action="$1" path="${2:-}"
+  read_roots
+  if [ -n "$BLOB_MOVE_FROM" ] && [ "$action" != show ] && [ -n "$action" ] && ! { docker_up && running; }; then
+    finish_blob_move
+  fi
+  case "$action" in
+    show | "")
+      if [ -n "$BLOB_DIR" ]; then echo "$BLOB_DIR"; else echo "$DATA_DIR/vault (default)"; fi
+      return 0
+      ;;
+    set)
+      [ -n "$path" ] || die "usage: ./triptych blob-dir set <path> [--dev]"
+      case "$path" in /*) ;; *) die "the blob directory must be an absolute path: $path" ;; esac
+      if [ -d "$path" ]; then
+        refuse_symlinked "$path"
+        path="$(cd "$path" && pwd -P)"
+      fi
+      path="$(clean_root "$path")"
+      [ -n "$(root_for "$path")" ] || die "$path is outside every mount root (${ROOTS[*]}); add one with ./triptych mount-root add"
+      [ "$path" != "$BLOB_DIR" ] || { echo "Already using $path."; return 0; }
+      [ -z "$BLOB_MOVE_FROM" ] || die "a move from $BLOB_MOVE_FROM is still waiting for Triptych to restart"
+      blob_dir_is_empty "${BLOB_DIR:-$DATA_DIR/vault}" || BLOB_MOVE_FROM="${BLOB_DIR:-$DATA_DIR/vault}"
+      BLOB_DIR="$path"
+      ;;
+    reset)
+      [ -n "$BLOB_DIR" ] || { echo "Already using the default blob directory."; return 0; }
+      [ -z "$BLOB_MOVE_FROM" ] || die "a move from $BLOB_MOVE_FROM is still waiting for Triptych to restart"
+      blob_dir_is_empty "$BLOB_DIR" || BLOB_MOVE_FROM="$BLOB_DIR"
+      BLOB_DIR=""
+      ;;
+    *) die "usage: ./triptych blob-dir show|set|reset [<path>] [--dev]" ;;
+  esac
+  write_roots
+  if [ -n "$BLOB_DIR" ]; then echo "Blob directory: $BLOB_DIR"; else echo "Blob directory: $DATA_DIR/vault (default)"; fi
+  if docker_up && running; then
+    echo "Restarting Triptych to apply the change; the move runs before it starts again…"
+    request_restart
+  else
+    finish_blob_move
+  fi
+}
+
+blob_dir_is_empty() {
+  [ ! -d "$1" ] || [ -z "$(find "$1" -type f -print -quit)" ]
+}
+
 main() {
   local cmd="${1:-start}" dev=0 arg
   USE_REAL_DRIVE=0
@@ -592,10 +774,19 @@ main() {
       if [ "$dev" = 1 ]; then configure dev; else configure normal; fi
       cmd_mount_root "${first:-list}" "$second"
       ;;
+    blob-dir)
+      if [ "$dev" = 1 ]; then configure dev; else configure normal; fi
+      cmd_blob_dir "${first:-show}" "$second"
+      ;;
     _pick-port)
       if [ "$dev" = 1 ]; then configure dev; else configure normal; fi
       pick_port
       echo "$PORT"
+      ;;
+    _blob-backing)
+      if [ "$dev" = 1 ]; then configure dev; else configure normal; fi
+      find_backing_probe
+      printf '%s\n%s\n' "$BACKING_PROBE" "$BACKING_LABEL"
       ;;
     _drain-trash)
       if [ "$dev" = 1 ]; then configure dev; else configure normal; fi

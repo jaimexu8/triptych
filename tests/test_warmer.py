@@ -104,8 +104,11 @@ def test_warmer_queues_proxy_for_pinned_non_browser_video(
 
         return _Done()
 
+    def fake_has(media_id: int, kind: str) -> bool:
+        return False
+
     monkeypatch.setattr(services.assets, "ensure", fake_ensure)
-    monkeypatch.setattr(services.assets, "has", lambda media_id, kind: False)
+    monkeypatch.setattr(services.assets, "has", fake_has)
     assert services.warmer.warm_media(mkv_id) >= 1
     assert (mkv_id, "proxy") in queued
     row = conn.execute("SELECT protected FROM warm_state WHERE media_id = ?", (mkv_id,)).fetchone()

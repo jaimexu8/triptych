@@ -6,6 +6,7 @@ import types
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import resources
+from importlib.resources.abc import Traversable
 from pathlib import Path
 
 from triptych.catalog.db import Connection, DatabaseError
@@ -27,17 +28,21 @@ class SchemaTooNewError(Exception):
     pass
 
 
-def _load_py(entry: object, version: int) -> Callable[[Connection], None]:
-    source = entry.read_text("utf-8")  # type: ignore[attr-defined]
+def _load_py(entry: Traversable, version: int) -> Callable[[Connection], None]:
+    source = entry.read_text(encoding="utf-8")
     module = types.ModuleType(f"triptych_migration_{version}")
     exec(  # noqa: S102 — load trusted migration modules packaged with the app
-        compile(source, getattr(entry, "name", f"migration_{version}.py"), "exec"),
+        compile(source, entry.name, "exec"),
         module.__dict__,
     )
     apply = getattr(module, "apply", None)
     if not callable(apply):
-        raise RuntimeError(f"migration {getattr(entry, 'name', version)} must define apply(conn)")
-    return apply
+        raise RuntimeError(f"migration {entry.name} must define apply(conn)")
+
+    def run(conn: Connection) -> None:
+        apply(conn)
+
+    return run
 
 
 def load_migrations() -> list[Migration]:

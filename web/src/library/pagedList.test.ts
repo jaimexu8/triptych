@@ -159,6 +159,39 @@ describe("PagedList", () => {
     expect(list.item(PAGE)).toBeUndefined();
   });
 
+  it("refreshes only the pages last in view and refetches the others when they come back", async () => {
+    const total = PAGE * 3;
+    const pageOf = (n: number) =>
+      makePage(n * PAGE, total, Array.from({ length: PAGE }, (_, i) => makeMedia(n * PAGE + i + 1)));
+    mockedGetJson.mockImplementation((_url, query) =>
+      Promise.resolve(pageOf((query as { offset: number }).offset / PAGE)),
+    );
+
+    const list = new PagedList(BASE_QUERY);
+    await list.load();
+    list.ensure(PAGE, PAGE * 3 - 1);
+    await vi.waitFor(() => {
+      expect(list.item(PAGE * 2)).toBeDefined();
+    });
+    list.ensure(PAGE * 2, PAGE * 2 + 10);
+    mockedGetJson.mockClear();
+
+    list.refresh();
+    await vi.waitFor(() => {
+      expect(mockedGetJson).toHaveBeenCalled();
+    });
+    const offsets = () => mockedGetJson.mock.calls.map(([, query]) => (query as { offset: number }).offset);
+    expect(offsets().sort((a, b) => a - b)).toEqual([PAGE, PAGE * 2]);
+
+    mockedGetJson.mockClear();
+    list.ensure(0, 10);
+    list.ensure(0, 10);
+    await vi.waitFor(() => {
+      expect(offsets()).toEqual([0]);
+    });
+    expect(list.item(0)?.key).toBe("m:1");
+  });
+
   it("fetches range keys via /api/browse/keys", async () => {
     mockedGetJson.mockResolvedValueOnce({ keys: ["m:5", "m:6", "m:7"] });
     const list = new PagedList(BASE_QUERY);

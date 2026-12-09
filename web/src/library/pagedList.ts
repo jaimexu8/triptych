@@ -22,6 +22,9 @@ export class PagedList {
   loaded = false;
   failed = false;
   private pages = new Map<number, Item[]>();
+  private stale = new Set<number>();
+  private touched = new Set<number>();
+  private active = new Set<number>([0]);
   private inflight = new Set<number>();
   private listeners = new Set<() => void>();
   private version = 0;
@@ -56,7 +59,8 @@ export class PagedList {
   ensure(start: number, end: number): void {
     const last = Math.min(end, Math.max(0, this.total - 1));
     for (let page = Math.floor(Math.max(0, start) / PAGE); page <= Math.floor(last / PAGE); page++) {
-      if (!this.pages.has(page)) void this.fetchPage(page);
+      this.touched.add(page);
+      if (!this.pages.has(page) || this.stale.has(page)) void this.fetchPage(page, true);
     }
   }
 
@@ -71,9 +75,12 @@ export class PagedList {
   }
 
   refresh(): void {
-    const loaded = [...this.pages.keys()];
-    if (loaded.length === 0) loaded.push(0);
-    for (const page of loaded) void this.fetchPage(page, true);
+    if (this.touched.size > 0) {
+      this.active = this.touched;
+      this.touched = new Set();
+    }
+    for (const page of this.pages.keys()) if (!this.active.has(page)) this.stale.add(page);
+    for (const page of this.active) void this.fetchPage(page, true);
   }
 
   async keys(start: number, end: number): Promise<string[]> {
@@ -92,12 +99,18 @@ export class PagedList {
       const data = await getJson<BrowsePage>("/api/browse", { ...params(this.query), offset: page * PAGE, limit: PAGE });
       if (this.disposed) return;
       if (data.total !== this.total) {
-        for (const key of [...this.pages.keys()]) if (key * PAGE >= data.total) this.pages.delete(key);
+        for (const key of [...this.pages.keys()]) {
+          if (key * PAGE >= data.total) {
+            this.pages.delete(key);
+            this.stale.delete(key);
+          }
+        }
       }
       this.total = data.total;
       this.folders = data.folders;
       this.breadcrumb = data.breadcrumb;
       this.pages.set(page, data.items);
+      this.stale.delete(page);
       this.loaded = true;
       this.failed = false;
     } catch {

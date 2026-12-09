@@ -288,11 +288,11 @@ test("sidebar view changes clear search; opening a folder keeps it", async ({ pa
   const search = page.getByPlaceholder(/Search or filter/);
   await search.fill("eiffel");
   await page.keyboard.press("Enter");
-  await expect(tile(page, "eiffel.png")).toBeVisible();
+  await expect(tile(page, "eiffel.png").first()).toBeVisible();
 
-  await tile(page, "Paris").dblclick();
+  await tile(page, "Paris").first().dblclick();
   await expect(search).toHaveValue("eiffel");
-  await expect(tile(page, "eiffel.png")).toBeVisible();
+  await expect(tile(page, "eiffel.png").first()).toBeVisible();
 
   await sidebar.getByRole("button", { name: "All files" }).click();
   await expect(search).toHaveValue("");

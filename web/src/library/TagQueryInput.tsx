@@ -10,34 +10,28 @@ type Props = Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange"> &
 };
 
 export function TagQueryInput({ value, onChange, tags: tagsProp, ...rest }: Props) {
-  const [loaded, setLoaded] = useState<Tag[] | null>(tagsProp ?? null);
+  const [fetched, setFetched] = useState<Tag[]>([]);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
   const listId = useId();
 
   useEffect(() => {
-    if (tagsProp) {
-      setLoaded(tagsProp);
-      return;
-    }
+    if (tagsProp) return;
     let cancelled = false;
     void getJson<{ tags: Tag[] }>("/api/tags").then((r) => {
-      if (!cancelled) setLoaded(r.tags);
+      if (!cancelled) setFetched(r.tags);
     });
     return () => {
       cancelled = true;
     };
   }, [tagsProp]);
 
-  const tags = tagsProp ?? loaded ?? [];
+  const tags = tagsProp ?? fetched;
   const token = activeTagToken(value);
   const suggestions = token ? matchTagQuery(tags, token.needle).slice(0, 8) : [];
   const show = open && token !== null && suggestions.length > 0;
-
-  useEffect(() => {
-    setActive(0);
-  }, [token?.needle, show]);
+  const highlight = suggestions.length === 0 ? 0 : Math.min(active, suggestions.length - 1);
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -53,6 +47,7 @@ export function TagQueryInput({ value, onChange, tags: tagsProp, ...rest }: Prop
     if (!token) return;
     onChange(insertTagSuggestion(value, tag.name, token));
     setOpen(false);
+    setActive(0);
   };
 
   return (
@@ -66,6 +61,7 @@ export function TagQueryInput({ value, onChange, tags: tagsProp, ...rest }: Prop
         onChange={(e) => {
           onChange(e.target.value);
           setOpen(true);
+          setActive(0);
         }}
         onFocus={() => {
           setOpen(true);
@@ -79,7 +75,7 @@ export function TagQueryInput({ value, onChange, tags: tagsProp, ...rest }: Prop
             e.preventDefault();
             setActive((i) => Math.max(i - 1, 0));
           } else if (e.key === "Enter" || e.key === "Tab") {
-            const choice = suggestions[active];
+            const choice = suggestions[highlight];
             if (choice) {
               e.preventDefault();
               pick(choice);
@@ -92,10 +88,10 @@ export function TagQueryInput({ value, onChange, tags: tagsProp, ...rest }: Prop
       {show && (
         <ul id={listId} className="tag-query-suggestions" role="listbox">
           {suggestions.map((t, i) => (
-            <li key={t.id} role="option" aria-selected={i === active}>
+            <li key={t.id} role="option" aria-selected={i === highlight}>
               <button
                 type="button"
-                className={i === active ? "active" : undefined}
+                className={i === highlight ? "active" : undefined}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   pick(t);

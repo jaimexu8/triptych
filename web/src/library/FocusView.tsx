@@ -10,7 +10,7 @@ import { type Box, fitContain, pickNeighbor, type NeighborSlot } from "./neighbo
 import type { PagedList } from "./pagedList";
 import { AHEAD, BEHIND, type Direction, preloadable, preloader, preloadOrder } from "./preload";
 import { matchTagQuery, tagDisplayPath } from "./tagTree";
-import type { BrowsePage, FolderPreview, Item, MediaInfo, MediaItem, Tag } from "./types";
+import type { BrowsePage, FolderPreview, MediaInfo, MediaItem, Tag } from "./types";
 
 interface Props {
   list: PagedList;
@@ -41,7 +41,9 @@ export function mediaSource(info: MediaInfo): string {
 function neighborCandidates(list: PagedList, idxs: number[], from: number, dir: -1 | 1): { item: MediaItem; index: number }[] {
   const out: { item: MediaItem; index: number }[] = [];
   let cur = from;
-  for (let n = 0; n < idxs.length; n++) {
+  let stepsLeft = idxs.length;
+  while (stepsLeft > 0) {
+    stepsLeft -= 1;
     const next = stepMedia(idxs, cur, dir);
     if (next === null || next === from) break;
     const item = list.item(next);
@@ -354,7 +356,7 @@ function MediaStage({
   const nextDimmed = nextCandidates.filter((c) => dimensions(c.item));
   const prevShown = prevPick ? prevDimmed[prevPick.index] : undefined;
   const nextShown = nextPick ? nextDimmed[nextPick.index] : undefined;
-  const showNeighbors = Boolean(viewable && shown && (prevPick || nextPick));
+  const showNeighbors = Boolean(viewable && shown && (prevPick ?? nextPick));
 
   return (
     <>

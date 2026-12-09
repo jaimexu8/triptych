@@ -29,8 +29,9 @@ describe("layoutNeighbors", () => {
     const neighbor = { w: ideal + NEIGHBOR_GAP, h: 800 };
     const layout = layoutNeighbors(stage, current, neighbor, null);
     expect(layout.prev).not.toBeNull();
-    expect(layout.prev?.crop).toBe(true);
-    expect(layout.prev!.box.w / (ideal + NEIGHBOR_GAP)).toBeGreaterThanOrEqual(1 - MAX_NEIGHBOR_CROP);
+    if (!layout.prev) throw new Error("expected prev neighbor");
+    expect(layout.prev.crop).toBe(true);
+    expect(layout.prev.box.w / (ideal + NEIGHBOR_GAP)).toBeGreaterThanOrEqual(1 - MAX_NEIGHBOR_CROP);
   });
 
   it("hides a neighbor that would need more than 20% crop", () => {

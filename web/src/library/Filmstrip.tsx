@@ -31,8 +31,10 @@ export function Filmstrip({ list, index, mediaIndices: mediaIdxs, collapsed, onS
   const windowIdxs = idxs.slice(startPos, endPos + 1);
 
   useEffect(() => {
-    if (!collapsed && windowIdxs.length > 0) {
-      list.ensure(windowIdxs[0]!, windowIdxs[windowIdxs.length - 1]!);
+    const first = windowIdxs[0];
+    const last = windowIdxs[windowIdxs.length - 1];
+    if (!collapsed && first !== undefined && last !== undefined) {
+      list.ensure(first, last);
     }
   }, [list, windowIdxs, collapsed]);
 

@@ -39,7 +39,6 @@ export function layoutNeighbors(
   current: Box,
   prev: Box | null,
   next: Box | null,
-  _skipFit = false,
 ): NeighborLayout {
   const shown = fitContain(current, stage);
   const room = (stage.w - shown.w) / 2;

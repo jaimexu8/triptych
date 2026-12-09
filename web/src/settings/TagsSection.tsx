@@ -222,6 +222,7 @@ export function TagsSection({ onChanged }: { onChanged: () => void }) {
         {tags.length === 0 && <p className="muted">No tags yet.</p>}
       </div>
       <NewTagForm
+        key={selected?.id ?? "root"}
         tags={tags}
         defaultParentId={selected?.id ?? null}
         parentHint={selected ? `Under ${selected.name}` : "Top level"}
@@ -408,10 +409,6 @@ function NewTagForm({
   const [parentId, setParentId] = useState<number | null>(defaultParentId);
   const [exclusive, setExclusive] = useState(false);
   const [implies, setImplies] = useState(false);
-
-  useEffect(() => {
-    setParentId(defaultParentId);
-  }, [defaultParentId]);
 
   return (
     <form

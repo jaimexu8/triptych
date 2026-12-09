@@ -1,7 +1,7 @@
 import type { Item } from "./types";
 
 export function isFocusableMedia(item: Item | undefined | null): item is Item & { kind: "media" } {
-  if (!item || item.kind !== "media") return false;
+  if (item?.kind !== "media") return false;
   return item.type === "image" || item.type === "video";
 }
 
@@ -27,14 +27,14 @@ export function stepMedia(
       const next = mediaIdxs.find((i) => i > currentListIndex);
       return next ?? mediaIdxs[0] ?? null;
     }
-    for (let i = mediaIdxs.length - 1; i >= 0; i--) {
+    for (let i = mediaIdxs.length - 1; i >= 0; i -= 1) {
       const idx = mediaIdxs[i];
       if (idx !== undefined && idx < currentListIndex) return idx;
     }
-    return mediaIdxs[mediaIdxs.length - 1] ?? null;
+    return mediaIdxs.at(-1) ?? null;
   }
-  const next = (pos + dir + mediaIdxs.length) % mediaIdxs.length;
-  return mediaIdxs[next] ?? null;
+  const nextPos = (pos + dir + mediaIdxs.length) % mediaIdxs.length;
+  return mediaIdxs[nextPos] ?? null;
 }
 
 export function mediaPosition(mediaIdxs: readonly number[], currentListIndex: number): { n: number; m: number } {

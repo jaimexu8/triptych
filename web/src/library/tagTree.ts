@@ -42,7 +42,7 @@ export function matchTagQuery(tags: Tag[], needle: string): Tag[] {
 /** Incomplete `tag:` / `tag:=` / `-tag:` token at the end of a query, if any. */
 export function activeTagToken(query: string): { start: number; prefix: string; needle: string } | null {
   const match = /(?:^|\s)(-?tag:=?)([^\s]*)$/i.exec(query);
-  if (!match || match.index === undefined) return null;
+  if (!match) return null;
   const full = match[0];
   const prefix = match[1] ?? "tag:";
   const needle = (match[2] ?? "").replace(/^"|"$/g, "");

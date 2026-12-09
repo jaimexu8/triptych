@@ -319,10 +319,11 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   const activeSelection = usePending && selection === EMPTY ? selectOnly(pendingKey, pendingIndex) : selection;
 
   const focusItem = activeFocus !== null ? list.item(activeFocus) : undefined;
-  const focusMediaIdxs = useMemo(() => {
-    const items = Array.from({ length: list.total }, (_, i) => list.item(i));
-    return mediaIndices(items, list.total);
-  }, [list, version]);
+  // Recomputes on render; `version` from the list store already triggers re-render when pages load.
+  const focusMediaIdxs = mediaIndices(
+    Array.from({ length: list.total }, (_, i) => list.item(i)),
+    list.total,
+  );
   const focusMediaPos = activeFocus !== null ? mediaPosition(focusMediaIdxs, activeFocus) : { n: 0, m: 0 };
   useEffect(() => {
     remembered = { nav, focusKey: focusItem?.key ?? null, focusOpen };

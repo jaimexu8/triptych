@@ -47,7 +47,10 @@ describe("tagTree helpers", () => {
   it("finds and replaces the active tag token", () => {
     const token = activeTagToken("is:portrait tag:bea");
     expect(token).toEqual({ start: 12, prefix: "tag:", needle: "bea" });
-    expect(insertTagSuggestion("is:portrait tag:bea", "beach", token!)).toBe("is:portrait tag:beach");
+    expect(token).not.toBeNull();
+    if (token) {
+      expect(insertTagSuggestion("is:portrait tag:bea", "beach", token)).toBe("is:portrait tag:beach");
+    }
     expect(activeTagToken("tag:=New")?.prefix).toBe("tag:=");
   });
 
@@ -58,6 +61,7 @@ describe("tagTree helpers", () => {
       tag({ id: 3, name: "Alice", path: "People/Family/Alice", parent_id: 2 }),
     ];
     expect([...tagDescendants(tags, 1)].sort()).toEqual([1, 2, 3]);
-    expect(tagDisplayPath(tags[2]!)).toBe("People › Family › Alice");
+    const alice = tags[2];
+    expect(alice && tagDisplayPath(alice)).toBe("People › Family › Alice");
   });
 });

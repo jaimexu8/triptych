@@ -206,7 +206,7 @@ def test_a_drive_image_with_a_local_blob_gets_its_thumbnail_locally(srv: Service
     download_all(srv)
     drive.calls.clear()
     mid = media_id(srv, "Paris/eiffel.png")
-    assert srv.assets.ensure(mid, "thumb", 1).done() is False
+    assert srv.assets.ensure(mid, "thumb", Priority.INTERACTIVE).done() is False
     srv.work.drain()
     assert srv.assets.has(mid, "thumb")
     assert "thumbnail" not in drive.calls

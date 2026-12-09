@@ -3,18 +3,18 @@ from __future__ import annotations
 import io
 
 from triptych.drive import console_progress
-from triptych.drive.console_progress import ConsoleProgress, _bar, _fmt_bytes, _fmt_percent, shared_progress
+from triptych.drive.console_progress import ConsoleProgress, bar, fmt_bytes, fmt_percent, shared_progress
 
 
 def test_fmt_bytes_and_bar() -> None:
-    assert _fmt_bytes(500) == "500 B"
-    assert _fmt_bytes(2048).endswith("KB")
-    assert _bar(0.0, 4) == "----"
-    assert _bar(1.0, 4) == "####"
-    assert _bar(0.5, 4) == "##--"
-    assert _fmt_percent(0.0) == "  0.0%"
-    assert _fmt_percent(0.0002) == " 0.02%"
-    assert _fmt_percent(0.5) == " 50.0%"
+    assert fmt_bytes(500) == "500 B"
+    assert fmt_bytes(2048).endswith("KB")
+    assert bar(0.0, 4) == "----"
+    assert bar(1.0, 4) == "####"
+    assert bar(0.5, 4) == "##--"
+    assert fmt_percent(0.0) == "  0.0%"
+    assert fmt_percent(0.0002) == " 0.02%"
+    assert fmt_percent(0.5) == " 50.0%"
 
 
 def test_console_progress_updates_one_line_without_filenames() -> None:

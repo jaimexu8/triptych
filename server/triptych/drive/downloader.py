@@ -6,6 +6,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from typing import TypedDict
 
 from triptych.blobs import BlobStore
 from triptych.catalog.db import Catalog, transaction
@@ -24,6 +25,17 @@ GIVE_UP_S = 15 * 60.0
 MAX_PARALLEL = 16
 RESERVE_BYTES = 5 * (1 << 30)
 _STAGED = f"{PENDING_PREFIX}%"
+
+
+class SyncProgress(TypedDict):
+    remaining_files: int
+    remaining_bytes: int
+    active: int
+    done_files: int
+    done_bytes: int
+    paused: bool
+    low_space: bool
+    last_error: str | None
 
 
 class FetchCancelledError(Exception):
@@ -178,10 +190,10 @@ class SyncDownloader:
     def _refresh_console_totals(self) -> None:
         snap = self.progress()
         self._console.set_totals(
-            remaining_files=int(snap["remaining_files"]),
-            remaining_bytes=int(snap["remaining_bytes"]),
-            done_files=int(snap["done_files"]),
-            done_bytes=int(snap["done_bytes"]),
+            remaining_files=snap["remaining_files"],
+            remaining_bytes=snap["remaining_bytes"],
+            done_files=snap["done_files"],
+            done_bytes=snap["done_bytes"],
         )
 
     def _candidates(self, limit: int) -> list[int]:
@@ -336,7 +348,7 @@ class SyncDownloader:
             self._wake.wait(self._idle_s)
             self._wake.clear()
 
-    def progress(self) -> dict[str, object]:
+    def progress(self) -> SyncProgress:
         conn = self._catalog.conn()
         row = conn.execute(
             "SELECT count(*) AS files, COALESCE(sum(size_bytes), 0) AS bytes FROM media "

@@ -7,7 +7,6 @@ import os
 import struct
 import threading
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -129,11 +128,6 @@ class LockedSync:
         self._stop.set()
         for thread in self._threads:
             thread.join(timeout=30)
-
-    def run_until_done(self) -> None:
-        with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
-            for _ in range(PARALLEL):
-                pool.submit(self._run)
 
     def progress(self) -> dict[str, object]:
         with self._lock:

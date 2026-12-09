@@ -15,7 +15,7 @@ _shared_lock = threading.Lock()
 _shared_box: dict[str, ConsoleProgress | None] = {"progress": None}
 
 
-def _fmt_bytes(n: int) -> str:
+def fmt_bytes(n: int) -> str:
     value = float(max(0, n))
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if value < 1024 or unit == "TB":
@@ -26,14 +26,14 @@ def _fmt_bytes(n: int) -> str:
     return f"{int(value)} B"
 
 
-def _fmt_percent(fraction: float) -> str:
+def fmt_percent(fraction: float) -> str:
     pct = max(0.0, min(100.0, fraction * 100.0))
     if 0.0 < pct < 1.0:
         return f"{pct:5.2f}%"
     return f"{pct:5.1f}%"
 
 
-def _bar(fraction: float, width: int = 20) -> str:
+def bar(fraction: float, width: int = 20) -> str:
     filled = max(0, min(width, round(max(0.0, min(1.0, fraction)) * width)))
     return "#" * filled + "-" * (width - filled)
 
@@ -87,7 +87,7 @@ class ConsoleProgress:
             self._done_files = max(0, done_files)
             self._done_bytes = max(0, done_bytes)
             if not self._active and self._remaining_files == 0 and self._done_files > 0:
-                self._finish_line(f"local sync  done  {self._done_files} files  {_fmt_bytes(self._done_bytes)}")
+                self._finish_line(f"local sync  done  {self._done_files} files  {fmt_bytes(self._done_bytes)}")
             elif self._active or self._done_files:
                 self._draw(force=True)
 
@@ -154,19 +154,19 @@ class ConsoleProgress:
             else (1.0 if total_files and not self._remaining_files else 0.0)
         )
         line = (
-            f"local sync  [{_bar(fraction)}] {_fmt_percent(fraction)}  "
+            f"local sync  [{bar(fraction)}] {fmt_percent(fraction)}  "
             f"{self._done_files}/{total_files or self._done_files} files  "
-            f"{_fmt_bytes(overall_bytes)}/{_fmt_bytes(total_bytes)}"
+            f"{fmt_bytes(overall_bytes)}/{fmt_bytes(total_bytes)}"
         )
         if self._active:
             file_frac = (active_received / active_size) if active_size else 1.0
             if len(self._active) == 1:
                 lead = next(iter(self._active.values()))
-                line += f"  file {_fmt_bytes(lead.received)}/{_fmt_bytes(lead.size)} ({file_frac * 100:.0f}%)"
+                line += f"  file {fmt_bytes(lead.received)}/{fmt_bytes(lead.size)} ({file_frac * 100:.0f}%)"
             else:
                 line += (
                     f"  x{len(self._active)} active  "
-                    f"{_fmt_bytes(active_received)}/{_fmt_bytes(active_size)} ({file_frac * 100:.0f}%)"
+                    f"{fmt_bytes(active_received)}/{fmt_bytes(active_size)} ({file_frac * 100:.0f}%)"
                 )
         if line == self._last_line and self._visible:
             return

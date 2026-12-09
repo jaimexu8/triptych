@@ -90,60 +90,6 @@ class Warmer:
             )
         return queued
 
-    def warm_media(self, media_ids: list[int]) -> int:
-        if not media_ids:
-            return 0
-        conn = self._catalog.conn()
-        placeholders = ",".join("?" for _ in media_ids)
-        rows = conn.execute(
-            f"""
-            SELECT m.id, m.type, m.ext
-            FROM media m
-            WHERE m.id IN ({placeholders}) AND m.important_effective = 1 AND m.status = 'ok'
-            """,
-            tuple(media_ids),
-        ).fetchall()
-        queued = 0
-        now = int(time.time() * 1000)
-        with transaction(conn):
-            for r in rows:
-                mid = int(r["id"])
-                mtype = str(r["type"])
-                ext = str(r["ext"]).lower()
-                thumb_ready = int(self._assets.has(mid, "thumb"))
-                reel_ready = int(self._assets.has(mid, "reel")) if mtype == "video" else 1
-                needs_display = ext in ("heic", "heif")
-                needs_proxy = mtype == "video" and ext not in BROWSER_VIDEO_EXTS
-                display_ready = int(self._assets.has(mid, "display")) if needs_display else 1
-                proxy_ready = int(self._assets.has(mid, "proxy")) if needs_proxy else 1
-                preview_ready = int(bool(display_ready and proxy_ready))
-                conn.execute(
-                    """
-                    INSERT INTO warm_state (media_id, thumb_ready, reel_ready, preview_ready, protected, checked_at)
-                    VALUES (?, ?, ?, ?, 1, ?)
-                    ON CONFLICT (media_id) DO UPDATE SET
-                        thumb_ready = excluded.thumb_ready,
-                        reel_ready = excluded.reel_ready,
-                        preview_ready = excluded.preview_ready,
-                        protected = 1,
-                        checked_at = excluded.checked_at
-                    """,
-                    (mid, thumb_ready, reel_ready, preview_ready, now),
-                )
-                if not thumb_ready:
-                    self._assets.ensure(mid, "thumb", Priority.WARM)
-                    queued += 1
-                if not reel_ready:
-                    self._assets.ensure(mid, "reel", Priority.WARM)
-                    queued += 1
-                if not display_ready:
-                    self._assets.ensure(mid, "display", Priority.WARM)
-                    queued += 1
-                if not proxy_ready:
-                    self._assets.ensure(mid, "proxy", Priority.WARM)
-                    queued += 1
-        return queued
-
     def stats(self) -> WarmerStats:
         conn = self._catalog.conn()
         important_count = int(

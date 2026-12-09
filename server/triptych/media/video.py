@@ -4,7 +4,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -180,43 +180,3 @@ def transcode_proxy_bytes(data: bytes, ext: str = "mkv") -> bytes:
         return _transcode_to_file(str(src_path), ())
     finally:
         src_path.unlink(missing_ok=True)
-
-
-def transcode_stream(opener: Opener) -> Iterator[bytes]:
-    source = opener()
-    cmd = [
-        ffmpeg_bin(),
-        "-v",
-        "error",
-        "-nostdin",
-        "-i",
-        fd_input(source),
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "23",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "128k",
-        "-movflags",
-        "frag_keyframe+empty_moov+default_base_moof",
-        "-f",
-        "mp4",
-        "pipe:1",
-    ]
-    with closing_all([source]):
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(source.fd,))
-        stdout = proc.stdout
-        if stdout is None:
-            raise VideoError("ffmpeg has no output pipe")
-        try:
-            while chunk := stdout.read(1 << 16):
-                yield chunk
-        finally:
-            proc.kill()
-            proc.wait()

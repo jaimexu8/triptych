@@ -9,7 +9,6 @@ from triptych.library.archive_scope import archived_media
 from triptych.library.search_compiler import tagged_condition
 
 SyncMode = Literal["remote", "selected", "everything"]
-SYNC_MODES: tuple[SyncMode, ...] = ("remote", "selected", "everything")
 
 
 @dataclass(frozen=True)

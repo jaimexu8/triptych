@@ -73,9 +73,6 @@ class Assets:
         self._drive = drive
         self._drive_reader = drive_reader
 
-    def set_file_blobs(self, file_blobs: BlobStore | None) -> None:
-        self._file_blobs = file_blobs
-
     def _source(self, media_id: int) -> tuple[SourceRoot, str, Row] | None:
         row = (
             self._catalog.conn()

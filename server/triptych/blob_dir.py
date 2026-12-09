@@ -141,9 +141,7 @@ def choose(config: Config, conn: Connection, raw: str | None, sources: list[str]
     if chosen == config.blob_dir_host:
         return chosen
     lines = [
-        line
-        for line in _conf_lines(config)
-        if not line.startswith("blob_dir=") and not line.startswith(f"{MOVE_KEY}=")
+        line for line in _conf_lines(config) if not line.startswith("blob_dir=") and not line.startswith(f"{MOVE_KEY}=")
     ]
     if chosen is not None:
         lines.append(f"blob_dir={chosen}")

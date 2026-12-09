@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 
 from watchdog.events import DirMovedEvent, FileCreatedEvent, FileMovedEvent, FileOpenedEvent
@@ -117,6 +118,31 @@ def test_watch_events_update_catalog(state: AppState, library: Path) -> None:
     assert france is not None
     tower_folder = conn.execute("SELECT folder_id FROM media WHERE rel_path = 'France/tower.png'").fetchone()[0]
     assert tower_folder == france[0]
+
+
+def test_pending_files_are_processed_while_watch_events_keep_arriving(state: AppState, library: Path) -> None:
+    open_library(state, library)
+    services = state.services()
+    lf_id = next(iter(services.roots))
+    services.indexer.scan(services.catalog.conn(), lf_id)
+    processed = threading.Event()
+    indexer: Indexer
+
+    def keep_events_coming() -> None:
+        if not processed.is_set():
+            indexer.post(PathEvent(lf_id, "modified", "square.png", False))
+
+    def mark_processed(_media_id: int, _media_type: str) -> None:
+        processed.set()
+
+    indexer = Indexer(services.catalog, dict(services.roots), keep_events_coming, mark_processed)
+    indexer.post(PathEvent(lf_id, "modified", "square.png", False))
+    indexer.start()
+    try:
+        assert processed.wait(timeout=10)
+    finally:
+        processed.set()
+        indexer.stop()
 
 
 def test_watcher_translates_and_filters_events(tmp_path: Path) -> None:

@@ -23,6 +23,13 @@ interface FormatOption {
 }
 
 function buildFormatOptions(info: ExportFormatsInfo | null): FormatOption[] {
+  const all = candidateFormats(info);
+  const available = new Set(info?.available.flatMap((id) => (id === "image" ? ["png", "jpeg"] : [id])));
+  const offered = info ? all.filter((o) => available.has(o.id)) : all;
+  return offered.length > 0 ? offered : all;
+}
+
+function candidateFormats(info: ExportFormatsInfo | null): FormatOption[] {
   if (info?.has_video) {
     return [
       { id: "mp4", label: "MP4 Video (H.264 + AAC)", description: "Suggested for projects with video" },
@@ -341,7 +348,7 @@ export function ExportDialog({ project, activeSlideIndex, onClose, onToast }: Pr
                     setCrossfade(e.target.checked);
                   }}
                 />
-                Enable crossfade between slides
+                Enable crossfade between {project.kind === "video" ? "scenes" : "slides"}
               </label>
             )}
 

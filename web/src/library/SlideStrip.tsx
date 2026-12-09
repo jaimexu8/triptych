@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type DragEvent } from "react";
 import { SLIDE_DRAG_TYPE } from "./drag";
+import { formatTimecode, parseTimecode } from "./timecode";
 import type { ProjectSlide } from "./types";
 
 interface Props {
@@ -34,7 +35,7 @@ export function SlideStrip({
     currentSlide && durationDraft?.slideId === currentSlide.id
       ? durationDraft.value
       : currentSlide?.duration_override !== null && currentSlide?.duration_override !== undefined
-        ? String(currentSlide.duration_override)
+        ? formatTimecode(currentSlide.duration_override)
         : "";
 
   const commitDuration = (slide: ProjectSlide, raw: string) => {
@@ -45,8 +46,8 @@ export function SlideStrip({
       }
       return;
     }
-    const num = Number(trimmed);
-    if (Number.isFinite(num) && num >= 1 && num <= 120 && num !== slide.duration_override) {
+    const num = parseTimecode(trimmed);
+    if (num !== null && num >= 1 && num <= 3600 && num !== slide.duration_override) {
       void onUpdateDuration(num);
     }
   };
@@ -98,7 +99,7 @@ export function SlideStrip({
               type="button"
               className={isOver ? "slide-thumb-btn drop-over" : "slide-thumb-btn"}
               aria-current={isActive ? "true" : undefined}
-              aria-label={`Slide ${String(idx + 1)}, ${String(filledCount)} of ${String(s.panels.length)} panels filled, ${s.effective_duration.toFixed(0)}s`}
+              aria-label={`Slide ${String(idx + 1)}, ${String(filledCount)} of ${String(s.panels.length)} panels filled, ${formatTimecode(s.effective_duration)}`}
               data-slide-id={s.id}
               draggable
               onClick={() => {
@@ -122,7 +123,7 @@ export function SlideStrip({
               }}
             >
               <span className="slide-thumb-box">#{idx + 1}</span>
-              <span className="slide-thumb-dur">{s.effective_duration.toFixed(0)}s</span>
+              <span className="slide-thumb-dur">{formatTimecode(s.effective_duration)}</span>
             </button>
           );
         })}
@@ -165,14 +166,13 @@ export function SlideStrip({
             →
           </button>
 
-          <label htmlFor={durationInputId}>Duration (s):</label>
+          <label htmlFor={durationInputId}>Duration (m:ss):</label>
           <input
             id={durationInputId}
             className="slide-duration-input"
-            type="number"
-            min={1}
-            max={120}
-            step={0.5}
+            type="text"
+            inputMode="decimal"
+            title="Minutes:seconds, for example 0:05 or 1:30. Leave empty for automatic."
             placeholder="Auto"
             value={durationValue}
             onChange={(e) => {

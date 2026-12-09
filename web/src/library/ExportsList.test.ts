@@ -27,6 +27,7 @@ describe("exportStatusText", () => {
 
   it("shows progress and failures", () => {
     expect(exportStatusText(entry({ status: "running", progress: 0.42 }))).toBe("Exporting, 42%");
+    expect(exportStatusText(entry({ status: "running", stage: "uploading", progress: 0.9 }))).toBe("Uploading to Drive, 90%");
     expect(exportStatusText(entry({ status: "failed", error: "disk full" }))).toBe("Failed: disk full");
   });
 });

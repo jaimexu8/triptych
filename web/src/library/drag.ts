@@ -6,3 +6,4 @@ export function parseDraggedMediaId(dt: DataTransfer): number | null {
   const match = /^m:(\d+)$/.exec(raw.trim());
   return match ? Number(match[1]) : null;
 }
+export const CLIP_DRAG_TYPE = "application/x-triptych-clip";

@@ -2419,6 +2419,10 @@ table.hotkeys td {
   gap: 14px;
 }
 
+.panel-inspector > * {
+  flex-shrink: 0;
+}
+
 .inspector-head {
   display: flex;
   align-items: center;
@@ -2983,4 +2987,474 @@ table.hotkeys td {
 .export-error {
   font-size: 12px;
   color: var(--danger);
+}
+
+/* Video projects */
+.editor-history {
+  display: flex;
+  gap: 4px;
+}
+
+.editor-history button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.editor-track-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--scrim);
+  color: var(--text-2);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.editor-hotbar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.trim-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.trim-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.trim-title {
+  font-weight: 600;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trim-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+}
+
+.trim-field input {
+  width: 78px;
+  padding: 3px 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.trim-length {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.trim-head button {
+  margin-left: auto;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+.trim-pending {
+  margin: 0;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.trim-track {
+  position: relative;
+  height: 56px;
+  margin: 0 12px;
+  touch-action: none;
+  user-select: none;
+}
+
+.trim-film {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.trim-film img,
+.trim-film-blank {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.trim-film-blank {
+  background: var(--raised);
+  border-right: 1px solid var(--bg);
+}
+
+.trim-dim {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgb(0 0 0 / 62%);
+  pointer-events: none;
+}
+
+.trim-window {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  border-top: 3px solid var(--warning);
+  border-bottom: 3px solid var(--warning);
+  pointer-events: none;
+}
+
+.trim-handle {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 14px;
+  background: var(--warning);
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.trim-handle::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 18px;
+  transform: translate(-50%, -50%);
+  background: var(--on-hl);
+  border-radius: 1px;
+}
+
+.trim-handle-in {
+  transform: translateX(-100%);
+  border-radius: 5px 0 0 5px;
+}
+
+.trim-handle-out {
+  border-radius: 0 5px 5px 0;
+}
+
+.timeline {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.timeline-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 16px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.timeline-toolbar button {
+  padding: 3px 9px;
+  font-size: 12px;
+}
+
+.timeline-time {
+  min-width: 120px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.timeline-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+}
+
+.timeline-label {
+  color: var(--text-2);
+  margin: 0 2px;
+}
+
+.timeline-length {
+  width: 110px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+
+.timeline-add-scene {
+  margin-left: auto;
+}
+
+.timeline-scroll {
+  overflow-x: auto;
+  overflow-y: auto;
+  max-height: 240px;
+  padding: 0 0 8px;
+}
+
+.timeline-content {
+  position: relative;
+  min-height: 100%;
+  padding-left: 0;
+}
+
+.timeline-ruler {
+  position: relative;
+  height: 22px;
+  border-bottom: 1px solid var(--border);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.timeline-tick {
+  position: absolute;
+  bottom: 0;
+  height: 100%;
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+  font-size: 10px;
+  line-height: 22px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.timeline-scenes {
+  position: relative;
+  display: flex;
+}
+
+.timeline-scene {
+  position: absolute;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0;
+  border-right: 1px dashed var(--border);
+}
+
+.timeline-scene-head {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.timeline-scene.current .timeline-scene-head {
+  color: var(--hl);
+}
+
+.timeline-track {
+  position: relative;
+  height: 40px;
+  background: var(--bg);
+  border-radius: 4px;
+}
+
+.timeline-track.drop-over {
+  outline: 2px dashed var(--hl);
+  outline-offset: -2px;
+}
+
+.timeline-track-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.timeline-clip {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 11px;
+  text-align: left;
+  cursor: grab;
+}
+
+.timeline-clip.image {
+  background: color-mix(in srgb, var(--raised) 70%, var(--success) 30%);
+}
+
+.timeline-clip.deleted {
+  background: color-mix(in srgb, var(--raised) 70%, var(--danger) 30%);
+}
+
+.timeline-clip.selected {
+  border: 2px solid var(--warning);
+}
+
+.timeline-clip img {
+  height: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  flex: none;
+  pointer-events: none;
+}
+
+.timeline-clip-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-clip-dur {
+  flex: none;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline-insert {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 3px;
+  margin-left: -2px;
+  background: var(--hl);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.timeline-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--hl);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.timeline-playhead::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -5px;
+  border: 6px solid transparent;
+  border-top: 8px solid var(--hl);
+}
+
+.kind-choice {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 0;
+  border: 0;
+}
+
+.kind-choice legend {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.kind-option {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.kind-option.selected {
+  border-color: var(--hl);
+  background: var(--hl-fill);
+}
+
+.kind-option input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.kind-option:has(input:focus-visible) {
+  outline: 2px solid var(--hl);
+  outline-offset: 2px;
+}
+
+.kind-label {
+  font-weight: 600;
+}
+
+.kind-description {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.library-drawer-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.exports-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.exports-head h2 {
+  margin: 0;
+}
+
+.exports-note {
+  margin: -4px 0 10px;
+  font-size: 12px;
+}
+
+.player-seek {
+  width: 100%;
+  accent-color: var(--hl);
 }

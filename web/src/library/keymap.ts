@@ -134,3 +134,7 @@ export function displayBinding(binding: string, mac: boolean): string {
     })
     .join(mac ? "" : "+");
 }
+
+export function isTyping(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+}

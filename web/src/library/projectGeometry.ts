@@ -34,6 +34,7 @@ export const CANVAS_PRESETS: readonly CanvasPreset[] = [
 ];
 
 export const LAYOUT_PRESET_OPTIONS: readonly LayoutPresetOption[] = [
+  { id: "full", label: "Full" },
   { id: "row-2", label: "2-up" },
   { id: "row-3", label: "3-up" },
   { id: "row-4", label: "4-up" },
@@ -43,6 +44,7 @@ export const LAYOUT_PRESET_OPTIONS: readonly LayoutPresetOption[] = [
 ];
 
 export const PRESET_LAYOUTS: Readonly<Record<string, readonly ProjectPanelGeometry[]>> = {
+  full: [{ x: 0, y: 0, w: 1, h: 1 }],
   "row-2": [
     { x: 0, y: 0, w: 0.5, h: 1 },
     { x: 0.5, y: 0, w: 0.5, h: 1 },

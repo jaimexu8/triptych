@@ -1,6 +1,7 @@
 import { useId, useState, type SyntheticEvent } from "react";
 import { Modal } from "./Modal";
 import { CANVAS_PRESETS } from "./projectGeometry";
+import { formatTimecode, parseTimecode } from "./timecode";
 import type { Project } from "./types";
 
 interface Props {
@@ -33,7 +34,8 @@ export function ProjectSettingsModal({ project, onSave, onClose }: Props) {
   const [gap, setGap] = useState(project.gap);
   const [margin, setMargin] = useState(project.margin);
   const [defaultFit, setDefaultFit] = useState<"cover" | "contain">(project.default_fit);
-  const [defaultDur, setDefaultDur] = useState(project.default_image_duration);
+  const [defaultDurText, setDefaultDurText] = useState(formatTimecode(project.default_image_duration));
+  const defaultDur = parseTimecode(defaultDurText);
   const [crossfade, setCrossfade] = useState(project.crossfade);
   const [busy, setBusy] = useState(false);
 
@@ -61,9 +63,7 @@ export function ProjectSettingsModal({ project, onSave, onClose }: Props) {
         gap: Number.isFinite(gap) ? Math.max(0, Math.min(64, Math.round(gap))) : project.gap,
         margin: Number.isFinite(margin) ? Math.max(0, Math.min(128, Math.round(margin))) : project.margin,
         default_fit: defaultFit,
-        default_image_duration: Number.isFinite(defaultDur)
-          ? Math.max(1, Math.min(30, defaultDur))
-          : project.default_image_duration,
+        default_image_duration: defaultDur !== null ? Math.max(0.5, Math.min(3600, defaultDur)) : project.default_image_duration,
         crossfade: Number.isFinite(crossfade) ? Math.max(0, Math.min(1, crossfade)) : project.crossfade,
       });
       if (ok) onClose();
@@ -84,7 +84,7 @@ export function ProjectSettingsModal({ project, onSave, onClose }: Props) {
           <button type="button" disabled={busy} onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="primary" disabled={busy || !name.trim()}>
+          <button type="submit" className="primary" disabled={busy || !name.trim() || defaultDur === null}>
             Save Settings
           </button>
         </>
@@ -210,21 +210,23 @@ export function ProjectSettingsModal({ project, onSave, onClose }: Props) {
 
       <div className="field-grid">
         <div className="field">
-          <label htmlFor={`${idPrefix}-dur`}>Image Duration (s)</label>
+          <label htmlFor={`${idPrefix}-dur`}>Image Duration (m:ss)</label>
           <input
             id={`${idPrefix}-dur`}
-            type="number"
-            min={1}
-            max={30}
-            step={0.5}
-            value={defaultDur}
+            type="text"
+            inputMode="decimal"
+            placeholder="0:05"
+            aria-invalid={defaultDur === null}
+            value={defaultDurText}
             onChange={(e) => {
-              setDefaultDur(Number(e.target.value));
+              setDefaultDurText(e.target.value);
             }}
           />
         </div>
         <div className="field">
-          <label htmlFor={`${idPrefix}-xfade`}>Crossfade (0–1 s)</label>
+          <label htmlFor={`${idPrefix}-xfade`}>
+            Crossfade between {project.kind === "video" ? "scenes" : "slides"} (0–1 s)
+          </label>
           <input
             id={`${idPrefix}-xfade`}
             type="number"

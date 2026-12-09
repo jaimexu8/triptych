@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { getJson, send } from "../api";
+import { ApiError, getJson, send } from "../api";
 import { SettingsPage } from "../settings/SettingsPage";
 import { Hotbar, HotbarTab, isLibraryView, ViewerBar, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
 import { DRAG_TYPE } from "./drag";
@@ -20,7 +20,7 @@ import { FocusView } from "./FocusView";
 import { Loading } from "./Loading";
 import { formatBytes } from "./format";
 import { Grid, type GridLayout, type RubberBand } from "./Grid";
-import { bindingOf, resolveKeymap, type ActionId } from "./keymap";
+import { bindingOf, isTyping, resolveKeymap, type ActionId } from "./keymap";
 import { THUMB_DEFAULT, zoomThumb } from "./thumbZoom";
 import { ListView } from "./ListView";
 import { isHistoryEntry, NavHistoryStack, sameNav, type NavSnapshot } from "./navHistory";
@@ -85,10 +85,6 @@ interface Confirm {
 }
 
 let remembered: Remembered | null = null;
-
-function isTyping(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-}
 
 function plural(n: number, noun: string): string {
   return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
@@ -1059,7 +1055,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           target = { id: first.id, name: first.name };
           setOpenProject(target);
         } else {
-          const created = await send<{ id: number; name: string }>("POST", "/api/projects", { name: "Untitled Project" });
+          const created = await send<{ id: number; name: string }>("POST", "/api/projects", { name: "Untitled Video" });
           target = { id: created.id, name: created.name };
           setOpenProject(target);
         }
@@ -1071,8 +1067,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     try {
       await send("POST", `/api/projects/${String(target.id)}/add-media`, { media_ids: t.media_ids });
       addToast(`Added ${plural(t.media_ids.length, "item")} to ${target.name}`);
-    } catch {
-      addToast("Failed to add media to project");
+    } catch (err) {
+      addToast(err instanceof ApiError && err.status === 422 ? err.message : "Failed to add media to project");
     }
   }, [resolveTargets, openProject, navigate, addToast]);
 

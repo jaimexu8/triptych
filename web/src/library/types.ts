@@ -346,6 +346,23 @@ export interface ProjectPanelMedia {
   has_thumb: boolean;
 }
 
+export type ProjectKind = "video" | "slides";
+
+export interface ProjectClip {
+  id: number;
+  panel_id: number;
+  position: number;
+  media_id: number | null;
+  media: ProjectPanelMedia | null;
+  source_deleted: boolean;
+  in_point: number;
+  out_point: number | null;
+  image_duration: number | null;
+  muted: boolean;
+  start: number;
+  duration: number;
+}
+
 export interface ProjectPanel {
   id: number;
   panel_index: number;
@@ -364,6 +381,8 @@ export interface ProjectPanel {
   rule: string | null;
   pick_order: "random" | "name" | "date" | "duration";
   manual_pick: boolean;
+  clips: ProjectClip[];
+  track_duration: number;
 }
 
 export interface AutoPlacePanelMatch {
@@ -396,6 +415,7 @@ export interface ProjectSlide {
   custom_layout: ProjectPanelGeometry[] | null;
   duration_override: number | null;
   effective_duration: number;
+  start: number;
   panels: ProjectPanel[];
   tray: ProjectSlideTrayItem[];
 }
@@ -403,6 +423,7 @@ export interface ProjectSlide {
 export interface Project {
   id: number;
   name: string;
+  kind: ProjectKind;
   width: number;
   height: number;
   bg_color: string;
@@ -414,12 +435,15 @@ export interface Project {
   created_at: number;
   updated_at: number;
   drive_file_id: string | null;
+  total_duration: number;
+  history: { can_undo: boolean; can_redo: boolean };
   slides: ProjectSlide[];
 }
 
 export interface ProjectSummary {
   id: number;
   name: string;
+  kind: ProjectKind;
   width: number;
   height: number;
   bg_color: string;

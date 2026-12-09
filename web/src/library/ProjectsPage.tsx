@@ -6,7 +6,7 @@ import { formatDate } from "./format";
 import { Modal } from "./Modal";
 import { CANVAS_PRESETS } from "./projectGeometry";
 import type { Nav } from "./Chrome";
-import type { ProjectSummary } from "./types";
+import type { ProjectKind, ProjectSummary } from "./types";
 import { LoadingInline } from "./Loading";
 
 interface Props {
@@ -19,7 +19,8 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [newModalOpen, setNewModalOpen] = useState(false);
-  const [newName, setNewName] = useState("Untitled Project");
+  const [newName, setNewName] = useState("Untitled Video");
+  const [newKind, setNewKind] = useState<ProjectKind>("video");
   const [presetId, setPresetId] = useState("16:9");
   const [customWidth, setCustomWidth] = useState(1920);
   const [customHeight, setCustomHeight] = useState(1080);
@@ -63,7 +64,8 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
   }, []);
 
   const openNewModal = () => {
-    setNewName("Untitled Project");
+    setNewName("Untitled Video");
+    setNewKind("video");
     setPresetId("16:9");
     setCustomWidth(1920);
     setCustomHeight(1080);
@@ -80,6 +82,7 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
       const height = preset ? preset.height : Math.max(320, Math.min(7680, Math.round(customHeight) || 1080));
       const created = await send<ProjectSummary>("POST", "/api/projects", {
         name: newName.trim(),
+        kind: newKind,
         width,
         height,
       });
@@ -141,7 +144,7 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
         <div className="projects-header">
           <div>
             <h1>Projects</h1>
-            <p>Multi-panel slideshows and triptych presentations.</p>
+            <p>Cut videos and images from your library into one video, or lay out image slides.</p>
           </div>
           <button type="button" className="primary" onClick={openNewModal}>
             + New Project
@@ -155,7 +158,7 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
         ) : projects.length === 0 ? (
           <div className="projects-empty">
             <h2>No projects yet</h2>
-            <p>Create your first triptych or slideshow project to get started.</p>
+            <p>Create a video to combine and trim clips, or a slide deck of images.</p>
             <button type="button" className="primary" onClick={openNewModal}>
               Create Project
             </button>
@@ -181,7 +184,9 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
                       <span className="project-card-empty">Empty project</span>
                     )}
                     <span className="project-slide-badge">
-                      {p.slides_count} slide{p.slides_count === 1 ? "" : "s"}
+                      {p.kind === "video"
+                        ? `Video${p.slides_count > 1 ? ` · ${String(p.slides_count)} scenes` : ""}`
+                        : `${String(p.slides_count)} slide${p.slides_count === 1 ? "" : "s"}`}
                     </span>
                   </button>
 
@@ -241,7 +246,7 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
           </div>
         )}
 
-        <ExportsList onNavigate={onNavigate} />
+        <ExportsList onNavigate={onNavigate} onToast={onToast} />
       </div>
 
       {newModalOpen && (
@@ -270,6 +275,33 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
             </>
           }
         >
+          <fieldset className="kind-choice">
+            <legend>What are you making?</legend>
+            {(
+              [
+                ["video", "Video", "Combine and trim videos and images into one video."],
+                ["slides", "Slides", "Image layouts for PDFs, prints, or slideshows. Images only."],
+              ] as const
+            ).map(([kind, label, description]) => (
+              <label key={kind} className={newKind === kind ? "kind-option selected" : "kind-option"}>
+                <input
+                  type="radio"
+                  name="project-kind"
+                  value={kind}
+                  checked={newKind === kind}
+                  onChange={() => {
+                    setNewKind(kind);
+                    if (newName === "Untitled Video" || newName === "Untitled Slides") {
+                      setNewName(kind === "video" ? "Untitled Video" : "Untitled Slides");
+                    }
+                  }}
+                />
+                <span className="kind-label">{label}</span>
+                <span className="kind-description">{description}</span>
+              </label>
+            ))}
+          </fieldset>
+
           <div className="field">
             <label htmlFor={nameInputId}>Project Name</label>
             <input

@@ -14,16 +14,17 @@ test("Projects workflow: create, drag-drop, fill slide, inspect, custom layout, 
   await page.getByRole("button", { name: "+ New Project" }).click();
   const dialog = page.getByRole("dialog", { name: "New Project" });
   await expect(dialog).toBeVisible();
+  await dialog.getByText("Slides", { exact: true }).click();
   await dialog.getByLabel("Project Name").fill("My Vacation Slideshow");
   await dialog.getByLabel("Canvas Size").selectOption("4:3");
   await dialog.getByRole("button", { name: "Create", exact: true }).click();
 
   await expect(page.getByText("My Vacation Slideshow", { exact: true })).toBeVisible();
-  await expect(page.getByText("1440 × 1080")).toBeVisible();
+  await expect(page.getByText("Slides · 1440 × 1080")).toBeVisible();
 
   const drawer = page.getByRole("complementary", { name: "Library media" });
   await expect(drawer).toBeVisible();
-  await drawer.getByRole("button", { name: "Images", exact: true }).click();
+  await expect(drawer.getByText("Slides use images only.")).toBeVisible();
 
   const tiles = drawer.locator(".library-drawer-tile");
   await expect(tiles.first()).toBeVisible();
@@ -125,7 +126,7 @@ test("Vertical 9:16 project keeps 9:16 aspect ratio inside editor and player vie
   await dialog.getByRole("button", { name: "Create", exact: true }).click();
 
   await expect(page.getByText("Vertical Story", { exact: true })).toBeVisible();
-  await expect(page.getByText("1080 × 1920")).toBeVisible();
+  await expect(page.getByText("Video · 1080 × 1920")).toBeVisible();
 
   const viewport = page.viewportSize();
   expect(viewport).not.toBeNull();
@@ -170,6 +171,7 @@ test("Auto-placement dialog configures panel rules, runs placement, swaps, and r
   const sidebar = page.getByRole("navigation", { name: "Library" });
   await sidebar.getByRole("button", { name: "Projects" }).click();
   await page.getByRole("button", { name: "+ New Project" }).click();
+  await page.getByRole("dialog", { name: "New Project" }).getByText("Slides", { exact: true }).click();
   await page.getByLabel("Project Name").fill("Auto Place Demo");
   await page.getByRole("button", { name: "Create", exact: true }).click();
 
@@ -200,13 +202,13 @@ test("Export dialog opens on seeded slide, runs background export, and displays 
   const sidebar = page.getByRole("navigation", { name: "Library" });
   await sidebar.getByRole("button", { name: "Projects" }).click();
   await page.getByRole("button", { name: "+ New Project" }).click();
+  await page.getByRole("dialog", { name: "New Project" }).getByText("Slides", { exact: true }).click();
   await page.getByLabel("Project Name").fill("Export Test Deck");
   await page.getByRole("button", { name: "Create", exact: true }).click();
 
   await expect(page.getByText("Export Test Deck", { exact: true })).toBeVisible();
 
   const drawer = page.getByRole("complementary", { name: "Library media" });
-  await drawer.getByRole("button", { name: "Images", exact: true }).click();
   const tiles = drawer.locator(".library-drawer-tile");
   await expect(tiles.first()).toBeVisible();
   await tiles.nth(0).click();
@@ -247,11 +249,11 @@ test("double-clicking media in the project editor opens a preview", async ({ pag
   await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Projects" }).click();
   await page.getByRole("button", { name: "+ New Project" }).click();
   const create = page.getByRole("dialog", { name: "New Project" });
+  await create.getByText("Slides", { exact: true }).click();
   await create.getByLabel("Project Name").fill("Preview Check");
   await create.getByRole("button", { name: "Create", exact: true }).click();
 
   const drawer = page.getByRole("complementary", { name: "Library media" });
-  await drawer.getByRole("button", { name: "Images", exact: true }).click();
   const tile = drawer.locator(".library-drawer-tile").first();
   const name = (await tile.locator(".library-drawer-name").textContent())?.trim() ?? "";
 
@@ -268,4 +270,54 @@ test("double-clicking media in the project editor opens a preview", async ({ pag
   await expect(preview.locator(`img[alt="${name}"]`)).toBeVisible();
   await preview.getByRole("button", { name: /close/i }).click();
   await expect(preview).toHaveCount(0);
+});
+
+test("video project: build a timeline, set durations in m:ss, undo and redo, play", async ({ page }) => {
+  await page.goto(ENTER);
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Projects" }).click();
+  await page.getByRole("button", { name: "+ New Project" }).click();
+  const create = page.getByRole("dialog", { name: "New Project" });
+  await expect(create.getByRole("radio", { name: /^Video/ })).toBeChecked();
+  await create.getByLabel("Project Name").fill("Holiday Cut");
+  await create.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.getByText("Video · 1920 × 1080")).toBeVisible();
+
+  const undo = page.getByRole("button", { name: "Undo", exact: true });
+  const redo = page.getByRole("button", { name: "Redo", exact: true });
+  await expect(undo).toBeDisabled();
+
+  const drawer = page.getByRole("complementary", { name: "Library media" });
+  const tiles = drawer.locator(".library-drawer-tile");
+  await expect(tiles.first()).toBeVisible();
+  await tiles.nth(0).click();
+  await tiles.nth(1).click();
+  await drawer.getByRole("button", { name: "Add to timeline (2)" }).click();
+
+  const timeline = page.getByRole("region", { name: "Timeline" });
+  const clips = timeline.locator(".timeline-clip");
+  await expect(clips).toHaveCount(2);
+  await expect(timeline.locator(".timeline-time")).toHaveText(/\/ 0:10$/);
+
+  const inspector = page.getByRole("complementary", { name: "Clip inspector" });
+  const showFor = inspector.getByLabel("Show for");
+  await showFor.fill("0:12.5");
+  await showFor.press("Enter");
+  await expect(timeline.locator(".timeline-time")).toHaveText(/\/ 0:17\.5$/);
+
+  await undo.click();
+  await expect(timeline.locator(".timeline-time")).toHaveText(/\/ 0:10$/);
+  await redo.click();
+  await expect(timeline.locator(".timeline-time")).toHaveText(/\/ 0:17\.5$/);
+
+  await clips.first().click();
+  await page.keyboard.press("Delete");
+  await expect(clips).toHaveCount(1);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(clips).toHaveCount(2);
+
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  const player = page.getByRole("dialog", { name: "Playing Holiday Cut" });
+  await expect(player.locator("img.player-panel-media")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(player).toHaveCount(0);
 });

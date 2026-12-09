@@ -6,6 +6,10 @@ interface Props {
   currentSlide: ProjectSlide | undefined;
   libraryOpen: boolean;
   hasEmptyPanels: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   onBack: () => void;
   onToggleLibrary: () => void;
   onSelectPreset: (presetId: string) => void;
@@ -18,11 +22,18 @@ interface Props {
   onPlay: () => void;
 }
 
+const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+const MOD = MAC ? "⌘" : "Ctrl+";
+
 export function EditorHeader({
   project,
   currentSlide,
   libraryOpen,
   hasEmptyPanels,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   onBack,
   onToggleLibrary,
   onSelectPreset,
@@ -34,6 +45,7 @@ export function EditorHeader({
   onOpenExport,
   onPlay,
 }: Props) {
+  const isVideo = project.kind === "video";
   return (
     <header className="editor-header">
       <div className="editor-header-left">
@@ -45,15 +57,23 @@ export function EditorHeader({
         </span>
         <span className="editor-title">{project.name}</span>
         <span className="editor-dims">
-          {project.width} × {project.height}
+          {isVideo ? "Video" : "Slides"} · {project.width} × {project.height}
         </span>
         <button type="button" aria-pressed={libraryOpen} onClick={onToggleLibrary}>
           Library
         </button>
+        <div className="editor-history" role="group" aria-label="History">
+          <button type="button" aria-label="Undo" title={`Undo (${MOD}Z)`} disabled={!canUndo} onClick={onUndo}>
+            ↶ Undo
+          </button>
+          <button type="button" aria-label="Redo" title={`Redo (${MOD}Shift+Z)`} disabled={!canRedo} onClick={onRedo}>
+            ↷ Redo
+          </button>
+        </div>
       </div>
 
       <div className="editor-header-right">
-        <div className="editor-preset-group" role="group" aria-label="Slide layout">
+        <div className="editor-preset-group" role="group" aria-label={isVideo ? "Scene layout" : "Slide layout"}>
           {LAYOUT_PRESET_OPTIONS.map((pr) => (
             <button
               key={pr.id}
@@ -75,25 +95,29 @@ export function EditorHeader({
           </button>
         </div>
 
-        <button
-          type="button"
-          className="btn-autoplace"
-          title="Auto-place media using panel rules"
-          onClick={onOpenAutoPlace}
-        >
-          Auto-place
-        </button>
+        {!isVideo && (
+          <button
+            type="button"
+            className="btn-autoplace"
+            title="Auto-place images using panel rules"
+            onClick={onOpenAutoPlace}
+          >
+            Auto-place
+          </button>
+        )}
 
-        <button
-          type="button"
-          className="btn-reshuffle"
-          title="Reshuffle unlocked panels with new random matches"
-          onClick={onReshuffle}
-        >
-          Reshuffle
-        </button>
+        {!isVideo && (
+          <button
+            type="button"
+            className="btn-reshuffle"
+            title="Reshuffle unlocked panels with new random matches"
+            onClick={onReshuffle}
+          >
+            Reshuffle
+          </button>
+        )}
 
-        {hasEmptyPanels && (
+        {!isVideo && hasEmptyPanels && (
           <button
             type="button"
             className="btn-autofill-empty btn-warning"
@@ -111,7 +135,7 @@ export function EditorHeader({
         <button
           type="button"
           className="btn-export"
-          title="Export project as image, PDF, or video"
+          title={isVideo ? "Export the video" : "Export project as image, PDF, or video"}
           onClick={onOpenExport}
         >
           Export

@@ -1,18 +1,26 @@
-import { useEffect, useRef, useState } from "react";
-import { getJson, send } from "../api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, getJson, send } from "../api";
 import { AutoPlaceModal } from "./AutoPlaceModal";
+import { ClipInspector } from "./ClipInspector";
 import { CustomLayoutEditor } from "./CustomLayoutEditor";
 import { EditorHeader } from "./EditorHeader";
 import { ExportDialog } from "./ExportDialog";
+import { bindingOf, isTyping } from "./keymap";
 import { LibraryDrawer } from "./LibraryDrawer";
 import { PanelInspector } from "./PanelInspector";
 import { PanelRuleModal } from "./PanelRuleModal";
 import { ProjectPlayer } from "./ProjectPlayer";
 import { ProjectSettingsModal } from "./ProjectSettingsModal";
+import { SceneCanvas, type ScrubPreview } from "./SceneCanvas";
 import { SlideCanvas } from "./SlideCanvas";
 import { SlideStrip } from "./SlideStrip";
+import { Timeline } from "./Timeline";
+import { findClip, sceneAt } from "./timeline";
+import { TimelinePlayer } from "./TimelinePlayer";
+import { TrimBar } from "./TrimBar";
+import { useVideoDuration } from "./useVideoDuration";
 import type { Nav } from "./Chrome";
-import type { Project, ProjectPanel, ProjectPanelGeometry, ProjectSlide } from "./types";
+import type { Project, ProjectClip, ProjectPanel, ProjectPanelGeometry, ProjectSlide } from "./types";
 import { LoadingInline } from "./Loading";
 import { MediaPreviewModal } from "./MediaPreviewModal";
 
@@ -22,11 +30,27 @@ interface Props {
   onToast: (message: string, undoBatchId?: string) => void;
 }
 
+interface HistoryResult {
+  result: { description: string | null };
+  project: Project;
+}
+
+function refusal(err: unknown, fallback: string): string {
+  return err instanceof ApiError && (err.status === 409 || err.status === 422) ? err.message : fallback;
+}
+
+function plural(n: number, noun: string): string {
+  return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
+}
+
 export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
   const [project, setProject] = useState<Project | null>(null);
   const [loadFailedId, setLoadFailedId] = useState<number | null>(null);
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [selectedPanelId, setSelectedPanelId] = useState<number | null>(null);
+  const [selectedClipId, setSelectedClipId] = useState<number | null>(null);
+  const [playhead, setPlayhead] = useState(0);
+  const [scrub, setScrub] = useState<ScrubPreview | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(true);
   const [playing, setPlaying] = useState(false);
   const [previewMediaId, setPreviewMediaId] = useState<number | null>(null);
@@ -36,6 +60,7 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
   const [autoPlaceOpen, setAutoPlaceOpen] = useState(false);
   const [keepManualPicks, setKeepManualPicks] = useState(true);
   const [editingRulePanel, setEditingRulePanel] = useState<ProjectPanel | null>(null);
+  const busyHistory = useRef(false);
 
   const onToastRef = useRef(onToast);
   useEffect(() => {
@@ -51,6 +76,8 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
           setLoadFailedId(null);
           setActiveSlideIndex(0);
           setSelectedPanelId(null);
+          setSelectedClipId(null);
+          setPlayhead(0);
         }
       })
       .catch(() => {
@@ -65,20 +92,34 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
   }, [projectId]);
 
   const loadedProject = project?.id === projectId ? project : null;
-
-  if (!loadedProject) {
-    return (
-      <div className="projects-loading">
-        {loadFailedId === projectId ? "Could not load project." : <LoadingInline label="Loading project…" />}
-      </div>
-    );
-  }
-
   const base = `/api/projects/${String(projectId)}`;
-  const safeSlideIndex = Math.min(activeSlideIndex, Math.max(0, loadedProject.slides.length - 1));
-  const currentSlide: ProjectSlide | undefined = loadedProject.slides[safeSlideIndex] ?? loadedProject.slides[0];
-  const selectedPanel = currentSlide?.panels.find((p) => p.id === selectedPanelId) ?? null;
-  const hasEmptyPanels = loadedProject.slides.some((s) => s.panels.some((pa) => !pa.media || pa.source_deleted));
+
+  const stepHistory = useCallback(
+    async (direction: "undo" | "redo") => {
+      if (busyHistory.current) return;
+      busyHistory.current = true;
+      try {
+        const res = await send<HistoryResult>("POST", `${base}/${direction}`);
+        setProject(res.project);
+        setScrub(null);
+        if (res.result.description === null) onToastRef.current(direction === "undo" ? "Nothing to undo" : "Nothing to redo");
+      } catch {
+        onToastRef.current(direction === "undo" ? "Undo failed" : "Redo failed");
+      } finally {
+        busyHistory.current = false;
+      }
+    },
+    [base],
+  );
+
+  const modalOpen =
+    playing || settingsOpen || customLayoutOpen || exportOpen || autoPlaceOpen || editingRulePanel !== null || previewMediaId !== null;
+
+  const isVideo = loadedProject?.kind === "video";
+  const scene = loadedProject && isVideo ? sceneAt(loadedProject, playhead) : null;
+  const selected = loadedProject && selectedClipId !== null ? findClip(loadedProject, selectedClipId) : null;
+  const selectedVideo = selected?.clip.media?.type === "video" ? selected.clip.media : null;
+  const sourceDuration = useVideoDuration(selectedVideo?.id ?? null, selectedVideo?.duration ?? null);
 
   const mutate = async (
     method: "POST" | "PUT" | "PATCH" | "DELETE",
@@ -92,49 +133,87 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
       setProject(updated);
       onSuccess?.(updated);
       return true;
-    } catch {
-      onToast(errorMsg);
+    } catch (err) {
+      onToast(refusal(err, errorMsg));
       return false;
     }
   };
 
-  const addSlide = () =>
-    mutate(
-      "POST",
-      `${base}/slides`,
-      { layout_preset: currentSlide?.layout_preset ?? "row-3", custom_layout: currentSlide?.custom_layout ?? undefined },
-      "Failed to add slide",
-      (updated) => {
-        setActiveSlideIndex(updated.slides.length - 1);
-        setSelectedPanelId(null);
-        onToast("Added slide");
-      },
+  const deleteClip = (clipId: number) =>
+    mutate("DELETE", `${base}/clips/${String(clipId)}`, undefined, "Failed to remove clip", () => {
+      if (selectedClipId === clipId) setSelectedClipId(null);
+    });
+
+  const splitSelected = () => {
+    if (!selected || !loadedProject) return;
+    const offset = playhead - (selected.slide.start + selected.clip.start);
+    if (offset <= 0.05 || offset >= selected.clip.duration - 0.05) {
+      onToast("Move the playhead inside the selected clip to split it");
+      return;
+    }
+    void mutate("POST", `${base}/clips/${String(selected.clip.id)}/split`, { at: offset }, "Failed to split clip");
+  };
+
+  const keyHandler = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  const handleKey = (e: KeyboardEvent) => {
+    if (!loadedProject || modalOpen || isTyping(e.target)) return;
+    const binding = bindingOf(e);
+    if (binding === "Mod+Z") {
+      e.preventDefault();
+      void stepHistory("undo");
+      return;
+    }
+    if (binding === "Mod+Shift+Z" || binding === "Mod+Y") {
+      e.preventDefault();
+      void stepHistory("redo");
+      return;
+    }
+    if (!isVideo) return;
+    if ((binding === "Delete" || binding === "Backspace") && selectedClipId !== null) {
+      e.preventDefault();
+      void deleteClip(selectedClipId);
+    } else if (binding === "S") {
+      e.preventDefault();
+      splitSelected();
+    } else if (binding === "ArrowLeft" || binding === "ArrowRight" || binding === "Shift+ArrowLeft" || binding === "Shift+ArrowRight") {
+      e.preventDefault();
+      const stepSeconds = e.shiftKey ? 1 : 0.1;
+      const next = playhead + (e.key === "ArrowLeft" ? -stepSeconds : stepSeconds);
+      setPlayhead(Math.max(0, Math.min(loadedProject.total_duration, next)));
+    } else if (binding === "Space") {
+      e.preventDefault();
+      setPlaying(true);
+    }
+  };
+
+  useEffect(() => {
+    keyHandler.current = handleKey;
+  });
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      keyHandler.current(e);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
+  if (!loadedProject) {
+    return (
+      <div className="projects-loading">
+        {loadFailedId === projectId ? "Could not load project." : <LoadingInline label="Loading project…" />}
+      </div>
     );
+  }
 
-  const duplicateSlide = (slideId: number) =>
-    mutate("POST", `${base}/slides/${String(slideId)}/duplicate`, {}, "Failed to duplicate slide", () => {
-      setActiveSlideIndex(safeSlideIndex + 1);
-      setSelectedPanelId(null);
-      onToast("Duplicated slide");
-    });
-
-  const deleteSlide = async (slideId: number): Promise<boolean> => {
-    if (loadedProject.slides.length <= 1) {
-      onToast("Projects must have at least one slide");
-      return false;
-    }
-    return mutate("DELETE", `${base}/slides/${String(slideId)}`, undefined, "Failed to delete slide", () => {
-      setActiveSlideIndex(Math.max(0, safeSlideIndex - 1));
-      setSelectedPanelId(null);
-      onToast("Deleted slide");
-    });
-  };
-
-  const reorderSlides = (slideIds: number[], nextActiveSlideId: number) =>
-    mutate("POST", `${base}/slides/reorder`, { slide_ids: slideIds }, "Failed to reorder slides", (updated) => {
-      const nextIdx = updated.slides.findIndex((s) => s.id === nextActiveSlideId);
-      if (nextIdx >= 0) setActiveSlideIndex(nextIdx);
-    });
+  const safeSlideIndex = isVideo
+    ? (scene?.index ?? 0)
+    : Math.min(activeSlideIndex, Math.max(0, loadedProject.slides.length - 1));
+  const currentSlide: ProjectSlide | undefined = loadedProject.slides[safeSlideIndex] ?? loadedProject.slides[0];
+  const selectedPanel = currentSlide?.panels.find((p) => p.id === selectedPanelId) ?? null;
+  const hasEmptyPanels = loadedProject.slides.some((s) => s.panels.some((pa) => !pa.media || pa.source_deleted));
 
   const changeLayout = async (preset: string, customLayout?: ProjectPanelGeometry[]): Promise<boolean> => {
     if (!currentSlide) return false;
@@ -149,34 +228,20 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
     );
   };
 
-  const updateSlideDuration = async (duration: number | null): Promise<boolean> => {
-    if (!currentSlide) return false;
-    return mutate(
-      "PATCH",
-      `${base}/slides/${String(currentSlide.id)}`,
-      { duration_override: duration },
-      "Failed to update duration",
-    );
-  };
-
-  const fillSlide = async (mediaIds: number[]): Promise<boolean> => {
-    if (!currentSlide || mediaIds.length === 0) return false;
-    return mutate(
-      "POST",
-      `${base}/slides/${String(currentSlide.id)}/fill`,
-      { media_ids: mediaIds },
-      "Failed to fill slide",
-      () => {
-        onToast(`Placed ${String(mediaIds.length)} item${mediaIds.length === 1 ? "" : "s"} in slide`);
-      },
-    );
-  };
-
   const updatePanel = (panelId: number, updates: Record<string, unknown>) =>
     mutate("PATCH", `${base}/panels/${String(panelId)}`, updates, "Failed to update panel");
 
-  const removeFromTray = (trayId: number) =>
-    mutate("DELETE", `${base}/tray/${String(trayId)}`, undefined, "Failed to remove item from tray");
+  const updateSlideDuration = (slideId: number, duration: number | null) =>
+    mutate("PATCH", `${base}/slides/${String(slideId)}`, { duration_override: duration }, "Failed to update duration");
+
+  const reorderSlides = (slideIds: number[], nextActiveSlideId: number) =>
+    mutate("POST", `${base}/slides/reorder`, { slide_ids: slideIds }, "Failed to reorder", (updated) => {
+      const nextIdx = updated.slides.findIndex((s) => s.id === nextActiveSlideId);
+      if (nextIdx >= 0) {
+        setActiveSlideIndex(nextIdx);
+        setPlayhead(updated.slides[nextIdx]?.start ?? 0);
+      }
+    });
 
   const runWrapped = async (
     path: string,
@@ -188,8 +253,8 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
       const res = await send<{ project: Project; filled_count?: number; swapped_media_id?: number | null }>("POST", path, body);
       setProject(res.project);
       onToast(successMsg(res));
-    } catch {
-      onToast(errorMsg);
+    } catch (err) {
+      onToast(refusal(err, errorMsg));
     }
   };
 
@@ -217,47 +282,188 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
       (res) => `Auto-filled ${String(res.filled_count ?? 0)} empty panels`,
     );
 
-  return (
-    <div className="project-editor">
-      <EditorHeader
-        project={loadedProject}
-        currentSlide={currentSlide}
-        libraryOpen={libraryOpen}
-        hasEmptyPanels={hasEmptyPanels}
-        onBack={() => {
-          onNavigate({ view: "projects", folderId: null, flat: false });
-        }}
-        onToggleLibrary={() => {
-          setLibraryOpen((open) => !open);
-        }}
-        onSelectPreset={(presetId) => {
-          void changeLayout(presetId);
-        }}
-        onOpenCustomLayout={() => {
-          setCustomLayoutOpen(true);
-        }}
-        onOpenAutoPlace={() => {
-          setAutoPlaceOpen(true);
-        }}
-        onReshuffle={() => {
-          void reshuffle();
-        }}
-        onAutoFillEmpty={() => {
-          void autoFillEmpty();
-        }}
-        onOpenSettings={() => {
-          setSettingsOpen(true);
-        }}
-        onOpenExport={() => {
-          setExportOpen(true);
-        }}
-        onPlay={() => {
-          setPlaying(true);
-        }}
-      />
+  const header = (
+    <EditorHeader
+      project={loadedProject}
+      currentSlide={currentSlide}
+      libraryOpen={libraryOpen}
+      hasEmptyPanels={hasEmptyPanels}
+      canUndo={loadedProject.history.can_undo}
+      canRedo={loadedProject.history.can_redo}
+      onUndo={() => void stepHistory("undo")}
+      onRedo={() => void stepHistory("redo")}
+      onBack={() => {
+        onNavigate({ view: "projects", folderId: null, flat: false });
+      }}
+      onToggleLibrary={() => {
+        setLibraryOpen((open) => !open);
+      }}
+      onSelectPreset={(presetId) => {
+        void changeLayout(presetId);
+      }}
+      onOpenCustomLayout={() => {
+        setCustomLayoutOpen(true);
+      }}
+      onOpenAutoPlace={() => {
+        setAutoPlaceOpen(true);
+      }}
+      onReshuffle={() => void reshuffle()}
+      onAutoFillEmpty={() => void autoFillEmpty()}
+      onOpenSettings={() => {
+        setSettingsOpen(true);
+      }}
+      onOpenExport={() => {
+        setExportOpen(true);
+      }}
+      onPlay={() => {
+        setPlaying(true);
+      }}
+    />
+  );
 
+  const addClips = (panelId: number, mediaIds: number[], position: number | null) =>
+    mutate("POST", `${base}/clips`, { panel_id: panelId, media_ids: mediaIds, position }, "Failed to add to the timeline", (updated) => {
+      const track = updated.slides.flatMap((s) => s.panels).find((p) => p.id === panelId);
+      const added = track?.clips.filter((c) => mediaIds.includes(c.media_id ?? -1)).at(-1);
+      if (added) setSelectedClipId(added.id);
+      setSelectedPanelId(panelId);
+    });
+
+  const selectClip = (clip: ProjectClip, panelId: number, at: number) => {
+    setSelectedClipId(clip.id);
+    setSelectedPanelId(panelId);
+    setPlayhead(at);
+  };
+
+  const inspectorPanel = selected?.panel ?? selectedPanel;
+
+  const body = isVideo ? (
+    <>
       <div className="editor-workspace">
-        {libraryOpen && <LibraryDrawer onFillSlide={fillSlide} onPreviewMedia={setPreviewMediaId} />}
+        {libraryOpen && (
+          <LibraryDrawer
+            mode="video"
+            onAdd={async (mediaIds) => {
+              const target = selectedPanel ?? currentSlide?.panels[0];
+              if (!target) return false;
+              const ok = await addClips(target.id, mediaIds, null);
+              if (ok) onToast(`Added ${plural(mediaIds.length, "item")} to track ${String(target.panel_index + 1)}`);
+              return ok;
+            }}
+            onPreviewMedia={setPreviewMediaId}
+          />
+        )}
+        {currentSlide && scene && (
+          <SceneCanvas
+            project={loadedProject}
+            slide={currentSlide}
+            local={scene.local}
+            selectedPanelId={selectedPanelId}
+            scrub={scrub}
+            onSelectPanel={(panelId, clipId) => {
+              setSelectedPanelId(panelId);
+              setSelectedClipId(clipId);
+            }}
+            onDropMedia={(panelId, mediaId) => void addClips(panelId, [mediaId], null)}
+          />
+        )}
+        {inspectorPanel && (
+          <ClipInspector
+            panel={inspectorPanel}
+            clip={selected?.clip ?? null}
+            sourceDuration={sourceDuration}
+            defaultFit={loadedProject.default_fit}
+            onUpdatePanel={updatePanel}
+            onUpdateClip={(clipId, updates) => mutate("PATCH", `${base}/clips/${String(clipId)}`, updates, "Failed to update clip")}
+            onSplit={splitSelected}
+            onDeleteClip={(clipId) => void deleteClip(clipId)}
+            onClose={() => {
+              setSelectedClipId(null);
+              setSelectedPanelId(null);
+            }}
+          />
+        )}
+      </div>
+      <div className="editor-hotbar">
+        {selected && selectedVideo && sourceDuration !== null && (
+          <TrimBar
+            clip={selected.clip}
+            sourceDuration={sourceDuration}
+            onScrub={(time) => {
+              const media = selected.clip.media;
+              setScrub(time === null || !media ? null : { clipId: selected.clip.id, panelId: selected.panel.id, mediaId: media.id, time });
+            }}
+            onCommit={(trim) => mutate("PATCH", `${base}/clips/${String(selected.clip.id)}`, trim, "Failed to trim clip")}
+          />
+        )}
+        {selectedVideo && sourceDuration === null && <p className="trim-pending">Reading the video length…</p>}
+        <Timeline
+          project={loadedProject}
+          playhead={Math.min(playhead, loadedProject.total_duration)}
+          sceneIndex={safeSlideIndex}
+          selectedClipId={selectedClipId}
+          onSeek={(t) => {
+            setPlayhead(t);
+          }}
+          onSelectClip={selectClip}
+          onMoveClip={(clipId, panelId, position) =>
+            mutate("POST", `${base}/clips/${String(clipId)}/move`, { panel_id: panelId, position }, "Failed to move clip")
+          }
+          onAddMedia={addClips}
+          onAddScene={() =>
+            mutate(
+              "POST",
+              `${base}/slides`,
+              { layout_preset: "full", position: safeSlideIndex + 1 },
+              "Failed to add scene",
+              (updated) => {
+                const added = updated.slides[safeSlideIndex + 1];
+                if (added) setPlayhead(added.start);
+                setSelectedClipId(null);
+                setSelectedPanelId(added?.panels[0]?.id ?? null);
+              },
+            )
+          }
+          onDuplicateScene={(slideId) =>
+            mutate("POST", `${base}/slides/${String(slideId)}/duplicate`, {}, "Failed to duplicate scene", (updated) => {
+              setPlayhead(updated.slides[safeSlideIndex + 1]?.start ?? playhead);
+            })
+          }
+          onDeleteScene={(slideId) =>
+            mutate("DELETE", `${base}/slides/${String(slideId)}`, undefined, "Failed to delete scene", (updated) => {
+              setSelectedClipId(null);
+              setSelectedPanelId(null);
+              setPlayhead(updated.slides[Math.max(0, safeSlideIndex - 1)]?.start ?? 0);
+            })
+          }
+          onMoveScene={(slideId, toIndex) => {
+            const ids = loadedProject.slides.map((s) => s.id).filter((id) => id !== slideId);
+            ids.splice(toIndex, 0, slideId);
+            return reorderSlides(ids, slideId);
+          }}
+          onSceneLength={updateSlideDuration}
+          onSplit={splitSelected}
+          onDeleteClip={() => {
+            if (selectedClipId !== null) void deleteClip(selectedClipId);
+          }}
+        />
+      </div>
+    </>
+  ) : (
+    <>
+      <div className="editor-workspace">
+        {libraryOpen && (
+          <LibraryDrawer
+            mode="slides"
+            onAdd={async (mediaIds) => {
+              if (!currentSlide || mediaIds.length === 0) return false;
+              return mutate("POST", `${base}/slides/${String(currentSlide.id)}/fill`, { media_ids: mediaIds }, "Failed to fill slide", () => {
+                onToast(`Placed ${plural(mediaIds.length, "item")} in slide`);
+              });
+            }}
+            onPreviewMedia={setPreviewMediaId}
+          />
+        )}
 
         {currentSlide && (
           <SlideCanvas
@@ -269,7 +475,7 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
             onSwapPanel={swapPanel}
             onAutoFillPanel={autoFillPanel}
             onEditPanelRule={setEditingRulePanel}
-            onRemoveFromTray={removeFromTray}
+            onRemoveFromTray={(trayId) => mutate("DELETE", `${base}/tray/${String(trayId)}`, undefined, "Failed to remove item from tray")}
             onPreviewMedia={setPreviewMediaId}
           />
         )}
@@ -296,12 +502,47 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
           setActiveSlideIndex(idx);
           setSelectedPanelId(null);
         }}
-        onAddSlide={addSlide}
-        onDuplicateSlide={duplicateSlide}
-        onDeleteSlide={deleteSlide}
+        onAddSlide={() =>
+          mutate(
+            "POST",
+            `${base}/slides`,
+            { layout_preset: currentSlide?.layout_preset ?? "row-3", custom_layout: currentSlide?.custom_layout ?? undefined },
+            "Failed to add slide",
+            (updated) => {
+              setActiveSlideIndex(updated.slides.length - 1);
+              setSelectedPanelId(null);
+              onToast("Added slide");
+            },
+          )
+        }
+        onDuplicateSlide={(slideId) =>
+          mutate("POST", `${base}/slides/${String(slideId)}/duplicate`, {}, "Failed to duplicate slide", () => {
+            setActiveSlideIndex(safeSlideIndex + 1);
+            setSelectedPanelId(null);
+            onToast("Duplicated slide");
+          })
+        }
+        onDeleteSlide={async (slideId) => {
+          if (loadedProject.slides.length <= 1) {
+            onToast("Projects must have at least one slide");
+            return false;
+          }
+          return mutate("DELETE", `${base}/slides/${String(slideId)}`, undefined, "Failed to delete slide", () => {
+            setActiveSlideIndex(Math.max(0, safeSlideIndex - 1));
+            setSelectedPanelId(null);
+            onToast("Deleted slide");
+          });
+        }}
         onReorderSlides={reorderSlides}
-        onUpdateDuration={updateSlideDuration}
+        onUpdateDuration={(duration) => (currentSlide ? updateSlideDuration(currentSlide.id, duration) : Promise.resolve(false))}
       />
+    </>
+  );
+
+  return (
+    <div className={isVideo ? "project-editor video" : "project-editor"}>
+      {header}
+      {body}
 
       {autoPlaceOpen && currentSlide && (
         <AutoPlaceModal
@@ -384,15 +625,24 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
           }}
         />
       )}
-      {playing && (
-        <ProjectPlayer
-          project={loadedProject}
-          initialSlideIndex={safeSlideIndex}
-          onClose={() => {
-            setPlaying(false);
-          }}
-        />
-      )}
+      {playing &&
+        (isVideo ? (
+          <TimelinePlayer
+            project={loadedProject}
+            startAt={Math.min(playhead, loadedProject.total_duration)}
+            onClose={() => {
+              setPlaying(false);
+            }}
+          />
+        ) : (
+          <ProjectPlayer
+            project={loadedProject}
+            initialSlideIndex={safeSlideIndex}
+            onClose={() => {
+              setPlaying(false);
+            }}
+          />
+        ))}
     </div>
   );
 }

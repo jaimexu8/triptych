@@ -6,15 +6,17 @@ import type { BrowsePage, MediaItem } from "./types";
 import { LoadingInline } from "./Loading";
 
 interface Props {
-  onFillSlide: (mediaIds: number[]) => Promise<boolean>;
+  mode: "video" | "slides";
+  onAdd: (mediaIds: number[]) => Promise<boolean>;
   onPreviewMedia: (mediaId: number) => void;
 }
 
 type TypeFilter = "all" | "image" | "video";
 
-export function LibraryDrawer({ onFillSlide, onPreviewMedia }: Props) {
+export function LibraryDrawer({ mode, onAdd, onPreviewMedia }: Props) {
   const [search, setSearch] = useState("");
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
+  const [chosenFilter, setTypeFilter] = useState<TypeFilter>("all");
+  const typeFilter: TypeFilter = mode === "slides" ? "image" : chosenFilter;
   const [items, setItems] = useState<MediaItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -68,7 +70,7 @@ export function LibraryDrawer({ onFillSlide, onPreviewMedia }: Props) {
     if (selectedIds.length === 0 || filling) return;
     setFilling(true);
     try {
-      const ok = await onFillSlide(selectedIds);
+      const ok = await onAdd(selectedIds);
       if (ok) setSelectedIds([]);
     } finally {
       setFilling(false);
@@ -90,6 +92,9 @@ export function LibraryDrawer({ onFillSlide, onPreviewMedia }: Props) {
             setSearch(e.target.value);
           }}
         />
+        {mode === "slides" ? (
+          <p className="library-drawer-note">Slides use images only.</p>
+        ) : (
         <div className="library-drawer-filters" role="group" aria-label="Media type filter">
           {(["all", "image", "video"] as const).map((t) => (
             <button
@@ -104,6 +109,7 @@ export function LibraryDrawer({ onFillSlide, onPreviewMedia }: Props) {
             </button>
           ))}
         </div>
+        )}
       </div>
 
       <div className="library-drawer-grid">
@@ -181,7 +187,13 @@ export function LibraryDrawer({ onFillSlide, onPreviewMedia }: Props) {
             void handleFill();
           }}
         >
-          {selectedIds.length > 0 ? `Fill slide (${String(selectedIds.length)})` : "Fill slide"}
+          {mode === "video"
+            ? selectedIds.length > 0
+              ? `Add to timeline (${String(selectedIds.length)})`
+              : "Add to timeline"
+            : selectedIds.length > 0
+              ? `Fill slide (${String(selectedIds.length)})`
+              : "Fill slide"}
         </button>
       </div>
     </aside>

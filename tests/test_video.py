@@ -174,6 +174,8 @@ def test_poster_and_reel_from_real_video(tmp_path: Path) -> None:
     assert info.duration_ms is not None and 23_000 <= info.duration_ms <= 25_000
     poster = video.poster(opener, info.duration_ms)
     assert poster[:3] == b"\xff\xd8\xff"
+    from_bytes = video.poster_from_bytes(path.read_bytes(), info.duration_ms, "mp4")
+    assert from_bytes[:3] == b"\xff\xd8\xff"
     clips = video.reel_plan(info.duration_ms)
     reel = video.reel(opener, clips)
     assert reel[4:8] == b"ftyp"

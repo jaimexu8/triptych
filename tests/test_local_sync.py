@@ -213,6 +213,30 @@ def test_a_drive_image_with_a_local_blob_gets_its_thumbnail_locally(srv: Service
     assert "download" not in drive.calls
 
 
+@pytest.mark.slow
+def test_a_drive_video_with_a_local_blob_gets_its_thumbnail_locally(
+    srv: Services, drive: CountingDrive, tmp_path: Path
+) -> None:
+    from triptych.devtools import fixtures
+
+    path = tmp_path / "clip.mp4"
+    fixtures.write_video(path, 1, ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"], 0)
+    drive.add_file("clip.mp4", path.read_bytes(), ROOT_ID)
+    assert srv.drive_sync is not None
+    srv.drive_sync.run_once()
+    set_scope(srv, SyncScope(mode="everything"))
+    download_all(srv)
+    drive.calls.clear()
+    mid = media_id(srv, "clip.mp4")
+    row = srv.catalog.conn().execute("SELECT blob_id FROM media WHERE id = ?", (mid,)).fetchone()
+    assert row is not None and row["blob_id"] is not None
+    assert srv.assets.ensure(mid, "thumb", Priority.INTERACTIVE).done() is False
+    srv.work.drain()
+    assert srv.assets.has(mid, "thumb")
+    assert "thumbnail" not in drive.calls
+    assert "download" not in drive.calls
+
+
 def test_falling_out_of_scope_keeps_the_blob_as_cache_and_drive_untouched(srv: Services, drive: CountingDrive) -> None:
     set_scope(srv, SyncScope(mode="everything"))
     download_all(srv)

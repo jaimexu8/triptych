@@ -155,6 +155,8 @@ class Assets:
                 return True
             if kind in ("thumb", "display") and self._drive_image(media_id, kind):
                 return True
+            if kind == "thumb" and self._drive_video_thumb(media_id):
+                return True
             if kind == "proxy" and self._drive_video_proxy(media_id):
                 return True
             raise NotGeneratedError("media is not available locally")
@@ -251,17 +253,38 @@ class Assets:
         self._store(media_id, kind, rendered, {}, (int(row["mtime"]), int(row["size_bytes"])))
         return True
 
-    def _drive_video_proxy(self, media_id: int) -> bool:
+    def _drive_video_row(self, media_id: int) -> Row | None:
         row = (
             self._catalog.conn()
             .execute(
-                "SELECT drive_file_id, blob_id, type, ext, mtime, size_bytes "
+                "SELECT drive_file_id, blob_id, type, ext, mtime, size_bytes, duration_ms "
                 "FROM media WHERE id = ? AND source = 'drive'",
                 (media_id,),
             )
             .fetchone()
         )
         if row is None or row["type"] != "video":
+            return None
+        return row
+
+    def _drive_video_thumb(self, media_id: int) -> bool:
+        row = self._drive_video_row(media_id)
+        if row is None:
+            return False
+        raw = self._drive_bytes(row)
+        if raw is None:
+            return False
+        try:
+            rendered = video.poster_from_bytes(raw, row["duration_ms"], str(row["ext"] or "mp4"))
+        except video.VideoError as exc:
+            self._mark_unreadable(media_id, exc)
+            raise NotGeneratedError(str(exc)) from exc
+        self._store(media_id, "thumb", rendered, {}, (int(row["mtime"]), int(row["size_bytes"])))
+        return True
+
+    def _drive_video_proxy(self, media_id: int) -> bool:
+        row = self._drive_video_row(media_id)
+        if row is None:
             return False
         raw = self._drive_bytes(row)
         if raw is None:

@@ -75,16 +75,31 @@ def _run(cmd: list[str], fds: tuple[int, ...]) -> bytes:
     return done.stdout
 
 
-def poster(opener: Opener, duration_ms: int | None) -> bytes:
+def _poster_cmd(input_arg: str, duration_ms: int | None, fds: tuple[int, ...]) -> bytes:
     seek = min(1.0, (duration_ms or 0) / 10000)
     scale = f"scale={POSTER_EDGE}:{POSTER_EDGE}:force_original_aspect_ratio=decrease"
     base = [ffmpeg_bin(), "-v", "error", "-nostdin"]
     tail = ["-frames:v", "1", "-vf", scale, "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "pipe:1"]
+    try:
+        return _run([*base, "-ss", f"{seek:.3f}", "-i", input_arg, *tail], fds)
+    except VideoError:
+        return _run([*base, "-i", input_arg, *tail], fds)
+
+
+def poster(opener: Opener, duration_ms: int | None) -> bytes:
     with closing_all([opener()]) as (source,):
-        try:
-            return _run([*base, "-ss", f"{seek:.3f}", "-i", fd_input(source), *tail], (source.fd,))
-        except VideoError:
-            return _run([*base, "-i", fd_input(source), *tail], (source.fd,))
+        return _poster_cmd(fd_input(source), duration_ms, (source.fd,))
+
+
+def poster_from_bytes(data: bytes, duration_ms: int | None, ext: str = "mp4") -> bytes:
+    suffix = f".{ext.lstrip('.')}" if ext else ".bin"
+    with tempfile.NamedTemporaryFile(prefix="triptych-src-", suffix=suffix, delete=False) as src:
+        src.write(data)
+        src_path = Path(src.name)
+    try:
+        return _poster_cmd(str(src_path), duration_ms, ())
+    finally:
+        src_path.unlink(missing_ok=True)
 
 
 def reel(opener: Opener, clips: list[ReelClip]) -> bytes:

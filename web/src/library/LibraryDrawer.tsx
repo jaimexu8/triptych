@@ -1,9 +1,9 @@
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { getJson } from "../api";
 import { DRAG_TYPE } from "./drag";
-import { requestThumbs } from "./media";
+import { requestThumbs, thumbUrl, wantsThumb } from "./media";
 import { TagQueryInput } from "./TagQueryInput";
-import type { BrowsePage, MediaItem } from "./types";
+import type { BrowsePage, MediaItem, Status } from "./types";
 import { LoadingInline } from "./Loading";
 
 interface Props {
@@ -13,6 +13,18 @@ interface Props {
 }
 
 type TypeFilter = "all" | "image" | "video";
+
+const STATUS_POLL_MS = 2000;
+
+function DrawerThumb({ item, failed, onFail }: { item: MediaItem; failed: boolean; onFail: () => void }) {
+  if (item.has_thumb && !failed) {
+    return <img src={thumbUrl(item)} alt="" loading="lazy" onError={onFail} />;
+  }
+  if (wantsThumb(item)) {
+    return <span className="library-drawer-placeholder skeleton" aria-label="Loading preview" />;
+  }
+  return <span className="library-drawer-placeholder">{item.ext || item.type}</span>;
+}
 
 export function LibraryDrawer({ mode, onAdd, onPreviewMedia }: Props) {
   const [search, setSearch] = useState("");
@@ -24,16 +36,20 @@ export function LibraryDrawer({ mode, onAdd, onPreviewMedia }: Props) {
   const [failedThumbs, setFailedThumbs] = useState<Set<number>>(new Set());
   const [filling, setFilling] = useState(false);
   const searchId = useId();
+  const generation = useRef(-1);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const queryKey = useRef({ search, typeFilter });
+  queryKey.current = { search, typeFilter };
 
-  useEffect(() => {
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      const parts: string[] = [];
-      if (typeFilter === "image") parts.push("type:image");
-      else if (typeFilter === "video") parts.push("type:video");
-      if (search.trim()) parts.push(search.trim());
-
-      void getJson<BrowsePage>("/api/browse", {
+  const loadMedia = useCallback(async (cancelled: () => boolean, opts?: { quiet?: boolean }) => {
+    const { search: q, typeFilter: filter } = queryKey.current;
+    const parts: string[] = [];
+    if (filter === "image") parts.push("type:image");
+    else if (filter === "video") parts.push("type:video");
+    if (q.trim()) parts.push(q.trim());
+    try {
+      const page = await getJson<BrowsePage>("/api/browse", {
         view: "all",
         flat: true,
         sort: "name",
@@ -42,26 +58,54 @@ export function LibraryDrawer({ mode, onAdd, onPreviewMedia }: Props) {
         offset: 0,
         limit: 200,
         search: parts.length > 0 ? parts.join(" ") : null,
-      })
-        .then((page) => {
-          if (cancelled) return;
-          const media = page.items.filter(
-            (i): i is MediaItem => i.kind === "media" && (i.type === "image" || i.type === "video") && i.status !== "missing",
-          );
-          requestThumbs(media);
-          setItems(media);
-          setLoading(false);
-        })
-        .catch(() => {
-          if (!cancelled) setLoading(false);
-        });
-    }, 150);
+      });
+      if (cancelled()) return;
+      const media = page.items.filter(
+        (i): i is MediaItem => i.kind === "media" && (i.type === "image" || i.type === "video") && i.status !== "missing",
+      );
+      requestThumbs(media);
+      setItems(media);
+      if (!opts?.quiet) setLoading(false);
+    } catch {
+      if (!cancelled() && !opts?.quiet) setLoading(false);
+    }
+  }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setFailedThumbs(new Set());
+    const timer = window.setTimeout(() => {
+      void loadMedia(() => cancelled);
+    }, 150);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [search, typeFilter]);
+  }, [search, typeFilter, loadMedia]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const next = await getJson<Status>("/api/status");
+        if (cancelled) return;
+        const changed = generation.current !== -1 && next.generation !== generation.current;
+        generation.current = next.generation;
+        if (!changed) return;
+        if (!itemsRef.current.some((item) => wantsThumb(item))) return;
+        await loadMedia(() => cancelled, { quiet: true });
+      } catch {
+        return;
+      }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), STATUS_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [loadMedia]);
 
   const toggleSelect = (id: number) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -93,20 +137,20 @@ export function LibraryDrawer({ mode, onAdd, onPreviewMedia }: Props) {
         {mode === "slides" ? (
           <p className="library-drawer-note">Slides use images only.</p>
         ) : (
-        <div className="library-drawer-filters" role="group" aria-label="Media type filter">
-          {(["all", "image", "video"] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              aria-pressed={typeFilter === t}
-              onClick={() => {
-                setTypeFilter(t);
-              }}
-            >
-              {t === "all" ? "All" : t === "image" ? "Images" : "Videos"}
-            </button>
-          ))}
-        </div>
+          <div className="library-drawer-filters" role="group" aria-label="Media type filter">
+            {(["all", "image", "video"] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                aria-pressed={typeFilter === t}
+                onClick={() => {
+                  setTypeFilter(t);
+                }}
+              >
+                {t === "all" ? "All" : t === "image" ? "Images" : "Videos"}
+              </button>
+            ))}
+          </div>
         )}
       </div>
 
@@ -143,18 +187,13 @@ export function LibraryDrawer({ mode, onAdd, onPreviewMedia }: Props) {
                 }}
               >
                 <span className="library-drawer-thumb">
-                  {item.has_thumb && !failedThumbs.has(item.id) ? (
-                    <img
-                      src={`/api/media/${String(item.id)}/thumb`}
-                      alt=""
-                      loading="lazy"
-                      onError={() => {
-                        setFailedThumbs((prev) => new Set(prev).add(item.id));
-                      }}
-                    />
-                  ) : (
-                    <span className="library-drawer-placeholder">{item.ext || item.type}</span>
-                  )}
+                  <DrawerThumb
+                    item={item}
+                    failed={failedThumbs.has(item.id)}
+                    onFail={() => {
+                      setFailedThumbs((prev) => new Set(prev).add(item.id));
+                    }}
+                  />
                 </span>
                 {item.type === "video" && <span className="library-drawer-type">Video</span>}
                 <span className="library-drawer-name" title={item.name}>

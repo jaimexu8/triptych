@@ -32,6 +32,17 @@ def test_an_interactive_job_runs_while_every_general_worker_is_busy() -> None:
         queue.stop()
 
 
+def test_interactive_jobs_run_newest_first_and_a_repeat_request_moves_to_the_front() -> None:
+    queue = WorkQueue(0)
+    ran: list[str] = []
+    for name in ("passed-1", "passed-2", "on-screen"):
+        queue.submit(name, Priority.INTERACTIVE, lambda name=name: ran.append(name))
+    queue.submit("warm", Priority.WARM, lambda: ran.append("warm"))
+    queue.submit("passed-1", Priority.INTERACTIVE, lambda: ran.append("duplicate"))
+    queue.drain()
+    assert ran == ["passed-1", "on-screen", "passed-2", "warm"]
+
+
 def test_the_queue_grows_and_shrinks_its_general_workers() -> None:
     queue = WorkQueue(1)
     try:

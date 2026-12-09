@@ -78,18 +78,23 @@ class WorkQueue:
                 return cancelled
             existing = self._by_key.get(key)
             if existing is not None:
-                if priority < existing.priority and not existing.future.running():
-                    replacement = _Entry(int(priority), next(self._seq), key, existing.fn, existing.future)
+                promote = priority < existing.priority or priority == existing.priority == Priority.INTERACTIVE
+                if promote and not existing.future.running():
+                    replacement = _Entry(int(priority), self._order(priority), key, existing.fn, existing.future)
                     existing.key = None
                     self._by_key[key] = replacement
                     heapq.heappush(self._heap, replacement)
                     self._cond.notify_all()
                 return existing.future
-            entry = _Entry(int(priority), next(self._seq), key, fn, Future())
+            entry = _Entry(int(priority), self._order(priority), key, fn, Future())
             self._by_key[key] = entry
             heapq.heappush(self._heap, entry)
             self._cond.notify_all()
             return entry.future
+
+    def _order(self, priority: Priority) -> int:
+        seq = next(self._seq)
+        return -seq if priority == Priority.INTERACTIVE else seq
 
     def pending(self) -> int:
         with self._cond:

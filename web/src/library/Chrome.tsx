@@ -12,7 +12,6 @@ import {
   type Source,
   type Status,
   type Tag,
-  type TagGroup,
 } from "./types";
 
 export type Place =
@@ -331,7 +330,6 @@ interface TopBarProps extends DropTarget {
   search: string;
   searchRef: RefObject<HTMLInputElement | null>;
   tags: Tag[];
-  tagGroups: TagGroup[];
   onNavigate: (nav: Nav) => void;
   onViewMode: (mode: "grid" | "list") => void;
   onSort: (field: SortField, desc: boolean) => void;
@@ -422,7 +420,6 @@ export function TopBar(props: TopBarProps) {
           search={props.search}
           onSearch={props.onSearch}
           tags={props.tags}
-          tagGroups={props.tagGroups}
           onSavedViewCreated={props.onSavedViewCreated}
         />
       )}
@@ -832,12 +829,14 @@ interface ViewerBarProps {
   showInfo: boolean;
   showFilmstrip: boolean;
   showNeighbors: boolean;
+  skipFit: boolean;
   loop: boolean;
   muted: boolean;
   onClose: () => void;
   onInfo: () => void;
   onFilmstrip: () => void;
   onNeighbors: () => void;
+  onSkipFit: () => void;
   onLoop: () => void;
   onMute: () => void;
 }
@@ -867,6 +866,15 @@ export function ViewerBar(props: ViewerBarProps) {
       >
         Prev / Next
       </button>
+      {props.showNeighbors && (
+        <button
+          aria-pressed={props.skipFit}
+          onClick={props.onSkipFit}
+          title="Skip to a neighbor that fits when the adjacent one is too wide"
+        >
+          Skip to fit
+        </button>
+      )}
       <button aria-pressed={props.showFilmstrip} onClick={props.onFilmstrip} title="Show thumbnails of the other files (S)">
         Thumbnails
       </button>

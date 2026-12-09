@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampTrim, clipFrameAt, insertionIndex, sceneAt } from "./timeline";
+import { clampTrim, clipFrameAt, insertionIndex, sceneAt } from "./timelineModel";
 import type { ProjectClip, ProjectSlide } from "./types";
 
 function clip(id: number, start: number, duration: number, inPoint = 0): ProjectClip {

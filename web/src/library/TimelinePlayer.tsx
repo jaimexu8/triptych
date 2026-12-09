@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { markActive } from "../activity";
 import { computePanelCssRect } from "./projectGeometry";
-import { clipFrameAt, sceneAt } from "./timeline";
+import { clipFrameAt, sceneAt } from "./timelineModel";
 import { formatTimecode } from "./timecode";
 import type { Project } from "./types";
 

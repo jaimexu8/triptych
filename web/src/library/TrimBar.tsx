@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { clampTrim } from "./timeline";
+import { clampTrim } from "./timelineModel";
 import { formatTimecode, parseTimecode } from "./timecode";
 import type { ProjectClip } from "./types";
 

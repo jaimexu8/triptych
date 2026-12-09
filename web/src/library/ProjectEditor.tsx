@@ -17,7 +17,7 @@ import { SceneCanvas, type ScrubPreview } from "./SceneCanvas";
 import { SlideCanvas } from "./SlideCanvas";
 import { SlideStrip } from "./SlideStrip";
 import { Timeline } from "./Timeline";
-import { findClip, sceneAt } from "./timeline";
+import { findClip, sceneAt } from "./timelineModel";
 import { TimelinePlayer } from "./TimelinePlayer";
 import { TrimBar } from "./TrimBar";
 import { useVideoDuration } from "./useVideoDuration";

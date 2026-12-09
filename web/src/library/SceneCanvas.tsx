@@ -2,7 +2,7 @@ import { useState, type CSSProperties, type DragEvent } from "react";
 import { DRAG_TYPE, parseDraggedMediaId } from "./drag";
 import { FrameVideo } from "./FrameVideo";
 import { computePanelCssRect } from "./projectGeometry";
-import { clipFrameAt } from "./timeline";
+import { clipFrameAt } from "./timelineModel";
 import type { Project, ProjectSlide } from "./types";
 
 export interface ScrubPreview {

@@ -103,6 +103,18 @@ class _Stop:
 Command = ScanFolder | PathEvent | _Stop
 
 
+def _reindexes_same_file(a: Command, b: Command) -> bool:
+    return (
+        isinstance(a, PathEvent)
+        and isinstance(b, PathEvent)
+        and not a.is_dir
+        and not b.is_dir
+        and a.kind in ("created", "modified")
+        and b.kind in ("created", "modified")
+        and (a.local_folder_id, a.rel_path) == (b.local_folder_id, b.rel_path)
+    )
+
+
 class Indexer:
     def __init__(
         self,
@@ -153,21 +165,44 @@ class Indexer:
             try:
                 command = self._commands.get(block=not self._has_pending)
             except queue.Empty:
-                try:
-                    if not self._process_chunk(conn):
-                        self._purge_missing(conn)
-                        self._has_pending = False
-                except RuntimeError:
+                if not self._advance(conn):
                     return
-                except DatabaseError as exc:
-                    log.warning("indexing step failed: %s", type(exc).__name__)
                 continue
-            if isinstance(command, _Stop):
+            for queued in self._burst(command):
+                if isinstance(queued, _Stop):
+                    return
+                try:
+                    self._handle(conn, queued)
+                except Exception as exc:
+                    log.warning("index command failed: %s", type(exc).__name__)
+            if not self._advance(conn):
                 return
+
+    def _burst(self, first: Command) -> list[Command]:
+        burst = [first]
+        while len(burst) < BATCH:
             try:
-                self._handle(conn, command)
-            except Exception as exc:
-                log.warning("index command failed: %s", type(exc).__name__)
+                burst.append(self._commands.get_nowait())
+            except queue.Empty:
+                break
+        coalesced: list[Command] = []
+        for command in burst:
+            if coalesced and _reindexes_same_file(coalesced[-1], command):
+                coalesced[-1] = command
+            else:
+                coalesced.append(command)
+        return coalesced
+
+    def _advance(self, conn: Connection) -> bool:
+        try:
+            if not self._process_chunk(conn):
+                self._purge_missing(conn)
+                self._has_pending = False
+        except RuntimeError:
+            return False
+        except DatabaseError as exc:
+            log.warning("indexing step failed: %s", type(exc).__name__)
+        return True
 
     def _handle(self, conn: Connection, command: ScanFolder | PathEvent) -> None:
         if isinstance(command, ScanFolder):
@@ -310,7 +345,7 @@ class Indexer:
             return False
         done: list[tuple[int, int]] = []
         for row in rows:
-            if not self._commands.empty():
+            if done and not self._commands.empty():
                 break
             done.append((int(row["local_folder_id"]), self._process_one(conn, row)))
         if done:

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import re
 import threading
 import time
@@ -31,9 +30,17 @@ def natural_key(name: str) -> str:
     )
 
 
+_RANK_PRIME = 2_147_483_647
+
+
 def seeded_rank(row_id: int, seed: int) -> int:
-    digest = hashlib.blake2b(f"{seed}:{row_id}".encode(), digest_size=8).digest()
-    return int.from_bytes(digest, "big", signed=True)
+    x = (row_id * 48271 + seed * 69621) % _RANK_PRIME
+    return (x * x % _RANK_PRIME * 16807 + x) % _RANK_PRIME
+
+
+def seeded_rank_sql(id_column: str, seed: int) -> tuple[str, tuple[int, int, int]]:
+    x = f"(({id_column} * 48271 + ? * 69621) % {_RANK_PRIME})"
+    return f"(({x} * {x} % {_RANK_PRIME} * 16807 + {x}) % {_RANK_PRIME})", (seed, seed, seed)
 
 
 class WrongKeyError(Exception):
@@ -55,7 +62,6 @@ def connect(path: Path, key: SecretKey) -> Connection:
     conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
     conn.row_factory = Row
     conn.create_function("natural_key", 1, natural_key, deterministic=True)
-    conn.create_function("seeded_rank", 2, seeded_rank, deterministic=True)
     return conn
 
 

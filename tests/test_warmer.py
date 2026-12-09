@@ -87,8 +87,10 @@ def test_warmer_queues_proxy_for_pinned_non_browser_video(
     assert services.warmer is not None
     conn = services.catalog.conn()
     conn.execute(
-        "INSERT INTO media (source, rel_path, name, name_key, type, ext, size_bytes, mtime, status, sync_state, drive_file_id) "
-        "VALUES ('drive', 'clip.mkv', 'clip.mkv', 'clip.mkv', 'video', 'mkv', 1000, 1, 'ok', 'pinned', 'drive-mkv-1')"
+        "INSERT INTO media (source, rel_path, name, name_key, type, "
+        "ext, size_bytes, mtime, status, sync_state, drive_file_id) "
+        "VALUES ('drive', 'clip.mkv', 'clip.mkv', 'clip.mkv', 'video', "
+        "'mkv', 1000, 1, 'ok', 'pinned', 'drive-mkv-1')"
     )
     mkv_id = int(conn.execute("SELECT id FROM media WHERE name = 'clip.mkv'").fetchone()["id"])
     queued: list[tuple[int, str]] = []

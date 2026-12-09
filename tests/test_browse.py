@@ -148,6 +148,15 @@ def test_folder_view_search_filters_sibling_folders(conn: Connection) -> None:
     assert "Another" not in folder_names
 
 
+def test_search_includes_tagged_folder(conn: Connection) -> None:
+    with transaction(conn):
+        conn.execute("INSERT INTO folder_tag (folder_id, tag_id) VALUES (3, 1)")
+    q = BrowseQuery(view="all", search="tag:a")
+    items = browse.page(conn, q, 0, 100)
+    assert any(i["kind"] == "folder" and i["name"] == "Another" for i in items)
+    assert items[0]["kind"] == "folder" or any(i["kind"] == "media" for i in items)
+
+
 def test_important_view_includes_folders_and_zips(conn: Connection) -> None:
     with transaction(conn):
         conn.execute(

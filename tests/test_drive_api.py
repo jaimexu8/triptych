@@ -57,7 +57,7 @@ def test_drive_folders_browse_flat_and_thumbnails(api: tuple[TestClient, AppStat
     flat = client.get("/api/browse", params={"view": "folder", "folder_id": root, "flat": True}).json()
     assert flat["total"] == flat["media"] > len([i for i in top["items"] if i["kind"] == "media"])
     everything = client.get("/api/browse", params={"view": "all", "search": "beach_12"}).json()
-    assert [i["name"] for i in everything["items"]] == ["beach_12.jpg"]
+    assert [(i["kind"], i["name"]) for i in everything["items"]] == [("folder", "2023"), ("media", "beach_12.jpg")]
 
     client.post("/api/thumbs/request", json={"ids": [square["id"]]})
     state.services().work.drain()

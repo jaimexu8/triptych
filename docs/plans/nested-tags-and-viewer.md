@@ -5,8 +5,10 @@ Plan for unifying tag groups into nested tags, and for focus-viewer navigation a
 ## Goals
 
 1. Everything is a tag. A tag may nest under another tag with unlimited depth. Groups as a separate concept go away.
-2. Assigning a child tag shows its ancestors in the UI. Searching a parent includes descendants by default, with an exact-only escape hatch.
-3. Focus-view prev/next walks only displayable media, wraps at the ends, plays local neighbor videos, and shows neighbors more often via cropping and an optional skip-to-fit toggle.
+2. Tag **names are globally unique** (case-insensitive). The same name cannot appear under two different parents; nesting is structure only, not a namespace.
+3. Assigning a child tag shows its ancestors in the UI. Searching a parent includes descendants by default, with an exact-only escape hatch.
+4. Anywhere tags are typed into a query (home search, filters, **project editor** library drawer and panel rules), both the bare name and the full ancestor path resolve to the same tag.
+5. Focus-view prev/next walks only displayable media, wraps at the ends, plays local neighbor videos, and shows neighbors more often via cropping and an optional skip-to-fit toggle.
 
 ## Decisions (locked)
 
@@ -20,14 +22,17 @@ Plan for unifying tag groups into nested tags, and for focus-viewer navigation a
 | Display | Show the full ancestor chain for each assigned tag (e.g. `a › b`). Deduplicate when both a parent and a child are assigned: show one chain that covers both, or two badges if the assignments are on different branches. |
 | Search default | `tag:a` matches items tagged with `a` **or any descendant of `a`**, including via folder-tag inheritance (same inheritance rules as today). |
 | Exact search | `tag:=a` matches only items directly tagged with `a` (still including folder inheritance for that exact tag id). Negation applies to the same expansion rules: `-tag:a` excludes the inclusive set; `-tag:=a` excludes only exact. |
-| Paths | Path separator stays `/` (and `:` in queries, normalized to `/`). Names unique among siblings. Names still may not contain `/`. |
+| Name uniqueness | **Global**, case-insensitive. At most one tag named `Alice` in the whole vault. Nesting does not create separate namespaces. Create/rename/reparent and Drive import reject or rename collisions. |
+| Paths | Path separator stays `/` (and `:` in queries, normalized to `/`). Paths are display and optional query form only (`People/Family/Alice`); the leaf name alone is enough to resolve. Names still may not contain `/`. |
+| Name vs path in queries | `tag:Alice` and `tag:People/Family/Alice` resolve to the same tag when the path matches that tag’s ancestors. A path that does not match the stored ancestry fails to resolve (no silent fallback to a different tag). Partial suffixes that end at the unique leaf (`tag:Family/Alice`) also resolve if the suffix matches the trailing ancestor chain. |
 | Exclusive | Boolean on a tag. When set, an item may hold at most one **direct child** of that tag. Assigning another direct child replaces the previous one. Descendants deeper than one level are not auto-cleared unless they sit under the replaced child (cascade clear only the replaced child’s assignment if present; do not walk the whole exclusive subtree). This matches today’s exclusive groups. |
 | Color | Effective color: tag’s own color, else walk ancestors upward. |
 | Implies favorite | Tag flag, plus inheritance: a tag implies favorite if it or any ancestor has the flag (same effective behavior as today’s group flag). |
 | `group:` syntax | Keep as a deprecated alias for inclusive parent search for one release of the query language, then remove from docs. Parser accepts it; compiler resolves the name as a tag and expands descendants. |
-| Wildcard | Implement `tag:People/Family/*` as “direct children of that tag only” (PRD). |
-| Short names | Unambiguous suffix still resolves; ambiguous matches surface disambiguation in autocomplete (existing PRD intent). |
-| Pinned slots, merge, Drive uids | Unchanged conceptually; pinned tags remain leaves or any tag; merge rewires assignments and deletes the source node. |
+| Wildcard | Implement `tag:People/Family/*` and `tag:Family/*` as “direct children of that tag only” (resolve the parent by name or path, then take children). |
+| Short names | Always unambiguous because names are globally unique. Autocomplete may still show the full path for context, but never asks which of several same-named tags. |
+| Project editor search | Library drawer filter, panel tag rules, and auto-place rules use the same search language. `tag:beach` works; `tag:Trips/beach` works for the same tag. Autocomplete in those fields suggests matches on **name and on path** (type `bea` or `Trips/` and both surface `Trips/beach`). Inserting a suggestion may insert the bare name (`tag:beach`); path form remains valid if the user types or pastes it. |
+| Pinned slots, merge, Drive uids | Unchanged conceptually; pinned tags remain leaves or any tag; merge rewires assignments and deletes the source node. Merging is the supported way to collapse two concepts; create must not allow a duplicate name. |
 | Counts | List APIs expose `direct_count` (assignments on this tag) and `total_count` (assignments on this tag and all descendants). UI shows total by default, with direct available in Settings. |
 
 ### Focus viewer
@@ -61,12 +66,12 @@ CREATE TABLE tag (
     pinned_slot INTEGER UNIQUE CHECK (pinned_slot BETWEEN 1 AND 9),
     position INTEGER NOT NULL DEFAULT 0,
     uid TEXT,
-    published INTEGER NOT NULL DEFAULT 0,
-    UNIQUE (parent_id, name)
+    published INTEGER NOT NULL DEFAULT 0
 );
+CREATE UNIQUE INDEX tag_name_ci ON tag (lower(name));
 ```
 
-`media_tag` and `folder_tag` stay as they are (FK to `tag.id`).
+Sibling `UNIQUE (parent_id, name)` is replaced by the global case-insensitive unique index. `media_tag` and `folder_tag` stay as they are (FK to `tag.id`).
 
 ### Migration steps
 
@@ -74,8 +79,10 @@ CREATE TABLE tag (
 2. For each `tag_group` row, insert a `tag` row with the same `name`, `color`, `exclusive`, `implies_important`, `position`, and a stable `uid` (reuse group `uid` from `0006` so Drive definitions stay aligned).
 3. Map old `tag_group.id` → new tag id; set each converted node’s `parent_id` from the mapped parent group.
 4. Point existing leaf tags’ `parent_id` at the mapped former `group_id`; clear `group_id`.
-5. Drop `tag.group_id` and the `tag_group` table (and related indexes).
-6. Rebuild any cached paths in API responses only (paths remain computed, not stored).
+5. **Resolve name collisions** (same `lower(name)` across former groups, or between a converted group and a leaf): keep the row with more total assignments (media + folder), tie-break lower id; rename losers to `{ImmediateParentName} {name}`, then `{Grandparent} {Parent} {name}` if still colliding, until unique. Record renames in the migration log / action note so they are discoverable.
+6. Create `tag_name_ci` unique index on `lower(name)`.
+7. Drop `tag.group_id` and the `tag_group` table (and related indexes).
+8. Paths stay computed in API responses (not stored).
 
 Drive `triptych-tags.json`: bump format, export a single `tags` array with `parent_uid` instead of separate `groups` / `tags`. Importer accepts both formats during transition; exporter writes only the new format.
 
@@ -94,25 +101,33 @@ Folder sidecar `tags.db` already stores tag uids only; no structural change beyo
 - Exclusive enforcement in `assign_tags` / `assign_folder_tags`: if the new tag’s parent is exclusive, remove other direct children of that parent on the same items.
 - Importance: `implies_important` effective if self or any ancestor is set.
 - Search compiler:
-  - Inclusive expansion: resolve path/name → tag ids, then BFS all descendants.
+  - Resolve a tag ref by bare name (global) or by path / trailing path suffix; then apply expansion.
+  - Inclusive expansion: resolved tag → that id plus all descendants.
   - `tag:=` → no descendant expansion.
   - `tag:…/*` → direct children only.
   - `group:` → same as inclusive resolve-by-name for transition.
+- Create/rename/import: enforce global unique `lower(name)`; return a clear 409-style error if the client tries to collide.
 
 ### Web UI
 
-- **Settings › Tags**: one tree of tags; create child under selection; drag-and-drop reparent with cycle prevention; exclusive and implies-favorite on any node; merge unchanged.
-- **Tag picker (T)**: collapsible tree + search; creating a tag can pick a parent.
+- **Settings › Tags**: one tree of tags; create child under selection; drag-and-drop reparent with cycle prevention; exclusive and implies-favorite on any node; merge unchanged; create/rename validate global uniqueness before save.
+- **Tag picker (T)**: collapsible tree + search by name or path; creating a tag can pick a parent; reject duplicate names.
 - **Info panel / hotbar**: badges show ancestor chain; exclusive sibling sets still render as a chip row under the exclusive parent’s name.
-- **Filter panel**: add exact-match option; emit `tag:=` when selected. Sidebar click still emits inclusive `tag:"path"`.
+- **Filter panel**: add exact-match option; emit `tag:=` when selected. Sidebar click may emit inclusive `tag:"Name"` (bare name is enough); path form still accepted.
+- **Project editor** (`LibraryDrawer`, `PanelRuleModal`, `AutoPlaceModal`):
+  - Same query language as home search; bare `tag:Name` and path `tag:Parent/Name` both work.
+  - Shared tag-query autocomplete (name and path substring match) so authors are not forced to type the full group path. Choosing a suggestion inserts the bare-name form by default.
+  - Placeholder / help text mention both forms (e.g. `tag:beach` or `tag:Trips/beach`).
 - **Types**: collapse `Tag` / `TagGroup` into one `Tag` with `parent_id` and optional `children` on tree responses.
 
 ### Tests
 
-- Migration: group tree → tag tree preserves paths, assignments, uids, exclusive, pins.
-- Search: inclusive, exact, wildcard, negation, folder inheritance, deprecated `group:`.
+- Migration: group tree → tag tree preserves paths, assignments, uids, exclusive, pins; colliding names renamed deterministically; `tag_name_ci` holds.
+- Search: bare name, full path, trailing suffix, inclusive, exact, wildcard, negation, folder inheritance, deprecated `group:`.
+- Uniqueness: create/rename/import reject duplicates case-insensitively.
 - Exclusive: sibling replacement; assigning a parent itself does not clear children unless that parent is a direct child of another exclusive parent.
 - Drive import/export round-trip on new JSON shape and legacy shape.
+- Project editor: library drawer and panel rules resolve `tag:Name` without a path; path form still works; autocomplete matches name and path.
 - UI unit tests for path rendering and picker filtering.
 
 ### Out of scope for this change (follow-ups)
@@ -175,15 +190,18 @@ Local detection: reuse existing media status / cache signals already available t
 2. **Neighbor layout crop + skip-fit setting** — `neighborLayout` + ViewerBar + CSS `object-fit`; tests.
 3. **Neighbor video play-when-local** — `NeighborMedia` + preload warm path; tests.
 4. **Tag schema migration + server tag tree API** — SQL migration, `tags.py`, routes, search compiler, Drive definitions; tests.
-5. **Web tag UI** — types, Settings tree, picker, info panel, filter exact; remove group client routes.
-6. **PRD / README** — update tag-group language to nested tags; document `tag:=` and `/*`; document viewer behavior.
+5. **Web tag UI** — types, Settings tree, picker, info panel, filter exact, global-name validation; remove group client routes.
+6. **Project editor tag entry** — shared autocomplete for library drawer + panel/auto-place rules; bare name and path both documented and tested.
+7. **PRD / README** — update tag-group language to nested tags; document global unique names, `tag:=`, `/*`, bare vs path query forms; document viewer behavior.
 
-Ship 1–3 behind no flag (behavior changes are local and additive). Ship 4–5 together so the client never talks to removed group endpoints.
+Ship 1–3 behind no flag (behavior changes are local and additive). Ship 4–6 together so the client never talks to removed group endpoints.
 
 ## Done when
 
 - No `tag_group` in catalog; Settings edits a single nestable tag tree.
-- `tag:parent` returns child-tagged items; `tag:=parent` does not unless the parent was assigned directly.
+- Tag names are globally unique case-insensitively; create/rename cannot collide.
+- `tag:Name` and `tag:Parent/Name` resolve the same tag; `tag:parent` returns child-tagged items; `tag:=parent` does not unless the parent was assigned directly.
+- Project editor library filter and panel rules accept bare tag names and path forms, with autocomplete on both.
 - Focus arrows never land on directories; first↔last wrap works.
 - Neighbors appear in more layouts via crop; skip-fit toggle works; main media stays uncropped.
 - Local neighbor videos autoplay; remote neighbors show a still until focused or clicked through.

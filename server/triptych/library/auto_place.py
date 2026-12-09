@@ -59,7 +59,7 @@ def candidate_ids(conn: Connection, rule: str, library_filter: str, pick_order: 
     rows = conn.execute(
         f"""
         SELECT m.id FROM media m
-        WHERE m.type IN ('image', 'video') AND m.status = 'ok' AND NOT {archived_media()} AND ({where})
+        WHERE m.type = 'image' AND m.status = 'ok' AND NOT {archived_media()} AND ({where})
         ORDER BY {order}
         """,
         [*params, *order_args],
@@ -160,6 +160,7 @@ def preview_auto_place(
     shared_pools: bool = True,
     no_repeats: bool = True,
 ) -> dict[str, Any]:
+    projects.require_slides_project(conn, project_id)
     projects.require_slide(conn, project_id, slide_id)
     rows = conn.execute(_SLIDE_PANELS, (slide_id,)).fetchall()
     overrides = panel_rules or {}
@@ -220,7 +221,8 @@ def auto_place(
     run_seed = new_seed() if seed is None else seed
     warnings: list[str] = []
     added = 0
-    with projects.editing(conn, project_id, undoable=True):
+    with projects.editing(conn, project_id):
+        projects.require_slides_project(conn, project_id)
         base = projects.require_slide(conn, project_id, slide_id)
         if panel_rules:
             conn.executemany(
@@ -323,7 +325,8 @@ def reshuffle(
     keep_manual_picks: bool = True,
     library_filter: str | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
-    with projects.editing(conn, project_id, undoable=True):
+    with projects.editing(conn, project_id):
+        projects.require_slides_project(conn, project_id)
         if slide_id is not None:
             projects.require_slide(conn, project_id, slide_id)
         rows = _panels_of_project(conn, project_id, slide_id)
@@ -337,7 +340,8 @@ def reshuffle(
 def auto_fill_empty_panels(
     conn: Connection, project_id: int, library_filter: str | None = None
 ) -> tuple[dict[str, Any], int]:
-    with projects.editing(conn, project_id, undoable=True):
+    with projects.editing(conn, project_id):
+        projects.require_slides_project(conn, project_id)
         rows = _panels_of_project(conn, project_id)
         targets = {int(r["id"]) for r in rows if r["media_id"] is None or r["media_status"] == "missing"}
         picker = Picker(conn, new_seed(), normalize_rule(library_filter))
@@ -353,6 +357,7 @@ def auto_fill_panel(
     library_filter: str | None = None,
 ) -> dict[str, Any]:
     with projects.editing(conn, project_id):
+        projects.require_slides_project(conn, project_id)
         row = projects.require_panel(conn, project_id, panel_id)
         if rule is not None:
             conn.execute("UPDATE panel SET rule = ? WHERE id = ?", (normalize_rule(rule) or None, panel_id))
@@ -375,6 +380,7 @@ def swap_panel_media(
     conn: Connection, project_id: int, panel_id: int, library_filter: str | None = None
 ) -> tuple[dict[str, Any], int | None]:
     with projects.editing(conn, project_id):
+        projects.require_slides_project(conn, project_id)
         row = projects.require_panel(conn, project_id, panel_id)
         current: int | None = row["media_id"]
         on_slide = {

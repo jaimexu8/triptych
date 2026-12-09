@@ -27,6 +27,7 @@ MIME = {
     "mkv": "video/x-matroska",
     "avi": "video/x-msvideo",
     "zip": "application/zip",
+    "txt": "text/plain",
 }
 
 

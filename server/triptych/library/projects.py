@@ -11,7 +11,8 @@ from triptych.drive.projects_shared import queue_project, queue_project_delete
 from triptych.library import actions
 from triptych.library.indexer import now_ms
 
-LayoutPreset = Literal["row-2", "row-3", "row-4", "grid-2x2", "large-left-2-stacked", "col-3", "custom"]
+LayoutPreset = Literal["full", "row-2", "row-3", "row-4", "grid-2x2", "large-left-2-stacked", "col-3", "custom"]
+ProjectKind = Literal["video", "slides"]
 Fit = Literal["cover", "contain"]
 PickOrder = Literal["random", "name", "date", "duration"]
 
@@ -24,6 +25,7 @@ class Rect(TypedDict):
 
 
 PRESET_LAYOUTS: dict[str, list[Rect]] = {
+    "full": [{"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}],
     "row-2": [
         {"x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0},
         {"x": 0.5, "y": 0.0, "w": 0.5, "h": 1.0},
@@ -80,9 +82,15 @@ _PANEL_NULLABLE = frozenset({"media_id", "fit", "in_point", "out_point", "rule"}
 _PANEL_COPY_COLUMNS = ", ".join(("panel_index", *sorted(_PANEL_FIELDS - {"media_id"}), "media_id"))
 _FULL_FRAME: Rect = {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
 _PROJECT_COLUMNS = """
-    p.id, p.name, p.width, p.height, p.bg_color, p.gap, p.margin, p.default_fit, p.default_image_duration,
+    p.id, p.name, p.kind, p.width, p.height, p.bg_color, p.gap, p.margin, p.default_fit, p.default_image_duration,
     p.crossfade, p.created_at, p.updated_at, p.drive_file_id
 """
+_CLIP_FIELDS = frozenset({"in_point", "out_point", "duration", "muted"})
+_MIN_CLIP_SECONDS = 0.1
+
+
+class ProjectEditError(ValueError):
+    pass
 
 
 def normalize_rule(rule: str | None) -> str:
@@ -140,18 +148,43 @@ def _require_media(conn: Connection, media_ids: Sequence[int | None]) -> None:
 
 
 @contextmanager
-def editing(conn: Connection, project_id: int, *, undoable: bool = False) -> Generator[None]:
+def editing(conn: Connection, project_id: int) -> Generator[None]:
     with transaction(conn):
         _require_project(conn, project_id)
-        before = actions.project_snapshot(conn, project_id) if undoable else None
+        before = actions.project_snapshot(conn, project_id)
         yield
+        after = actions.project_snapshot(conn, project_id)
+        if before is not None and after is not None and _same_content(before, after):
+            return
         conn.execute(
             "UPDATE project SET updated_at = ?, published = 0 WHERE id = ?",
             (now_ms(), project_id),
         )
-        if before is not None:
-            actions.log_project_edit(conn, before, actions.project_snapshot(conn, project_id))
+        actions.log_project_edit(conn, before, actions.project_snapshot(conn, project_id))
         queue_project(conn, project_id)
+
+
+def _same_content(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
+    return all(before[k] == after[k] for k in ("project", "slides", "panels", "tray", "clips"))
+
+
+def project_kind(conn: Connection, project_id: int) -> ProjectKind:
+    row = conn.execute("SELECT kind FROM project WHERE id = ?", (project_id,)).fetchone()
+    if row is None:
+        raise FileNotFoundError(f"Project {project_id} not found")
+    return "video" if row["kind"] == "video" else "slides"
+
+
+def _require_images_for_slides(conn: Connection, project_id: int, media_ids: Sequence[int | None]) -> None:
+    wanted = sorted({m for m in media_ids if m is not None})
+    if not wanted or project_kind(conn, project_id) != "slides":
+        return
+    videos = conn.execute(
+        "SELECT 1 FROM media WHERE type = 'video' AND id IN (SELECT value FROM json_each(?)) LIMIT 1",
+        (json.dumps(wanted),),
+    ).fetchone()
+    if videos is not None:
+        raise ProjectEditError("Slides use images only. Create a video project to use videos.")
 
 
 def project_media(conn: Connection, project_id: int, *, exclude_panels: frozenset[int] = frozenset()) -> set[int]:
@@ -169,6 +202,7 @@ def _project_dict(r: Row) -> dict[str, Any]:
     return {
         "id": int(r["id"]),
         "name": str(r["name"]),
+        "kind": "video" if r["kind"] == "video" else "slides",
         "width": int(r["width"]),
         "height": int(r["height"]),
         "bg_color": str(r["bg_color"]),
@@ -188,13 +222,23 @@ def list_projects(conn: Connection) -> list[dict[str, Any]]:
         f"""
         SELECT {_PROJECT_COLUMNS},
                (SELECT count(*) FROM slide s WHERE s.project_id = p.id) AS slides_count,
-               (SELECT pa.media_id
-                FROM slide s
-                JOIN panel pa ON pa.slide_id = s.id
-                JOIN media m ON m.id = pa.media_id
-                WHERE s.project_id = p.id AND m.status != 'missing'
-                ORDER BY s.position, pa.panel_index
-                LIMIT 1) AS first_thumb_media_id
+               coalesce(
+                   (SELECT pa.media_id
+                    FROM slide s
+                    JOIN panel pa ON pa.slide_id = s.id
+                    JOIN media m ON m.id = pa.media_id
+                    WHERE s.project_id = p.id AND m.status != 'missing'
+                    ORDER BY s.position, pa.panel_index
+                    LIMIT 1),
+                   (SELECT c.media_id
+                    FROM slide s
+                    JOIN panel pa ON pa.slide_id = s.id
+                    JOIN clip c ON c.panel_id = pa.id
+                    JOIN media m ON m.id = c.media_id
+                    WHERE s.project_id = p.id AND m.status != 'missing'
+                    ORDER BY s.position, pa.panel_index, c.position
+                    LIMIT 1)
+               ) AS first_thumb_media_id
         FROM project p
         ORDER BY p.updated_at DESC, p.id DESC
         """
@@ -228,7 +272,7 @@ def _panel_dict(pa: Row, layout: list[Rect]) -> tuple[dict[str, Any], float | No
                 "duration": dur,
                 "width": pa["media_width"],
                 "height": pa["media_height"],
-                "has_thumb": pa["media_status"] == "ok",
+                "has_thumb": bool(pa["media_has_thumb"]),
             }
             if pa["media_type"] == "video" and dur is not None:
                 inp = float(pa["in_point"]) if pa["in_point"] is not None else 0.0
@@ -256,6 +300,64 @@ def _panel_dict(pa: Row, layout: list[Rect]) -> tuple[dict[str, Any], float | No
     return panel, video_duration
 
 
+def _media_info(r: Row, prefix: str = "media_") -> dict[str, Any] | None:
+    if r[f"{prefix}name"] is None or r[f"{prefix}status"] == "missing":
+        return None
+    dur_ms = r[f"{prefix}duration_ms"]
+    return {
+        "id": int(r["media_id"]),
+        "name": str(r[f"{prefix}name"]),
+        "type": str(r[f"{prefix}type"]),
+        "ext": str(r[f"{prefix}ext"]),
+        "duration": float(dur_ms) / 1000.0 if dur_ms is not None else None,
+        "width": r[f"{prefix}width"],
+        "height": r[f"{prefix}height"],
+        "has_thumb": bool(r[f"{prefix}has_thumb"]),
+    }
+
+
+def clip_length(
+    media: Mapping[str, Any] | None,
+    in_point: float,
+    out_point: float | None,
+    duration: float | None,
+    default_image_duration: float,
+) -> float:
+    if media is not None and media["type"] == "video":
+        source = media["duration"]
+        end = out_point if out_point is not None else source
+        if end is None:
+            return default_image_duration
+        if source is not None:
+            end = min(end, source)
+        return max(_MIN_CLIP_SECONDS, end - in_point)
+    if media is None and out_point is not None:
+        return max(_MIN_CLIP_SECONDS, out_point - in_point)
+    return duration if duration is not None else default_image_duration
+
+
+def _clip_dict(c: Row, start: float, default_image_duration: float) -> dict[str, Any]:
+    media = _media_info(c)
+    in_point = float(c["in_point"])
+    out_point = float(c["out_point"]) if c["out_point"] is not None else None
+    stored = float(c["duration"]) if c["duration"] is not None else None
+    length = clip_length(media, in_point, out_point, stored, default_image_duration)
+    return {
+        "id": int(c["id"]),
+        "panel_id": int(c["panel_id"]),
+        "position": int(c["position"]),
+        "media_id": int(c["media_id"]) if c["media_id"] is not None else None,
+        "media": media,
+        "source_deleted": media is None,
+        "in_point": in_point,
+        "out_point": out_point,
+        "image_duration": stored,
+        "muted": bool(c["muted"]),
+        "start": start,
+        "duration": length,
+    }
+
+
 def get_project(conn: Connection, project_id: int) -> dict[str, Any]:
     p = conn.execute(f"SELECT {_PROJECT_COLUMNS} FROM project p WHERE p.id = ?", (project_id,)).fetchone()
     if p is None:
@@ -277,7 +379,8 @@ def get_project(conn: Connection, project_id: int) -> dict[str, Any]:
                pa.loop, pa.unmuted, pa.locked, pa.rule, pa.pick_order, pa.manual_pick,
                m.name AS media_name, m.type AS media_type, m.ext AS media_ext,
                m.duration_ms AS media_duration_ms, m.width AS media_width,
-               m.height AS media_height, m.status AS media_status
+               m.height AS media_height, m.status AS media_status,
+               EXISTS (SELECT 1 FROM asset t WHERE t.media_id = m.id AND t.kind = 'thumb') AS media_has_thumb
         FROM panel pa
         JOIN slide s ON s.id = pa.slide_id
         LEFT JOIN media m ON m.id = pa.media_id
@@ -288,10 +391,30 @@ def get_project(conn: Connection, project_id: int) -> dict[str, Any]:
     ):
         panels_by_slide[int(pa["slide_id"])].append(pa)
 
+    clips_by_panel: dict[int, list[Row]] = defaultdict(list)
+    for c in conn.execute(
+        """
+        SELECT c.id, c.panel_id, c.position, c.media_id, c.in_point, c.out_point, c.duration, c.muted,
+               m.name AS media_name, m.type AS media_type, m.ext AS media_ext,
+               m.duration_ms AS media_duration_ms, m.width AS media_width,
+               m.height AS media_height, m.status AS media_status,
+               EXISTS (SELECT 1 FROM asset t WHERE t.media_id = m.id AND t.kind = 'thumb') AS media_has_thumb
+        FROM clip c
+        JOIN panel pa ON pa.id = c.panel_id
+        JOIN slide s ON s.id = pa.slide_id
+        LEFT JOIN media m ON m.id = c.media_id
+        WHERE s.project_id = ?
+        ORDER BY c.panel_id, c.position, c.id
+        """,
+        (project_id,),
+    ):
+        clips_by_panel[int(c["panel_id"])].append(c)
+
     tray_by_slide: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for tr in conn.execute(
         """
-        SELECT st.id, st.slide_id, st.media_id, st.position, m.name, m.type, m.ext, m.status
+        SELECT st.id, st.slide_id, st.media_id, st.position, m.name, m.type, m.ext, m.status,
+               EXISTS (SELECT 1 FROM asset t WHERE t.media_id = m.id AND t.kind = 'thumb') AS media_has_thumb
         FROM slide_tray st
         JOIN slide s ON s.id = st.slide_id
         JOIN media m ON m.id = st.media_id
@@ -307,32 +430,46 @@ def get_project(conn: Connection, project_id: int) -> dict[str, Any]:
                 "name": str(tr["name"]),
                 "type": str(tr["type"]),
                 "ext": str(tr["ext"]),
-                "has_thumb": tr["status"] == "ok",
+                "has_thumb": bool(tr["media_has_thumb"]),
                 "position": int(tr["position"]),
             }
         )
 
     project = _project_dict(p)
+    is_video = project["kind"] == "video"
+    default_image = float(project["default_image_duration"])
     slides: list[dict[str, Any]] = []
+    timeline_start = 0.0
     for s in slide_rows:
         sid = int(s["id"])
         preset = str(s["layout_preset"])
         custom_json: str | None = s["custom_layout_json"]
         layout = get_layout_panels(preset, custom_json)
         panels: list[dict[str, Any]] = []
-        video_durations: list[float] = []
+        content_lengths: list[float] = []
         for pa in panels_by_slide[sid]:
             panel, video_duration = _panel_dict(pa, layout)
+            offset = 0.0
+            clips: list[dict[str, Any]] = []
+            for c in clips_by_panel[int(pa["id"])]:
+                clip = _clip_dict(c, offset, default_image)
+                offset += clip["duration"]
+                clips.append(clip)
+            panel["clips"] = clips
+            panel["track_duration"] = offset
             panels.append(panel)
-            if video_duration is not None:
-                video_durations.append(video_duration)
+            if is_video:
+                if clips:
+                    content_lengths.append(offset)
+            elif video_duration is not None:
+                content_lengths.append(video_duration)
         dur_override = float(s["duration_override"]) if s["duration_override"] is not None else None
         if dur_override is not None:
             effective = dur_override
-        elif video_durations:
-            effective = max(video_durations)
+        elif content_lengths:
+            effective = max(content_lengths)
         else:
-            effective = project["default_image_duration"]
+            effective = default_image
         slides.append(
             {
                 "id": sid,
@@ -341,11 +478,18 @@ def get_project(conn: Connection, project_id: int) -> dict[str, Any]:
                 "custom_layout": layout if custom_json else None,
                 "duration_override": dur_override,
                 "effective_duration": effective,
+                "start": timeline_start,
                 "panels": panels,
                 "tray": tray_by_slide[sid],
             }
         )
-    return {**project, "slides": slides}
+        timeline_start += effective
+    return {
+        **project,
+        "total_duration": timeline_start,
+        "history": actions.project_history(conn, project_id),
+        "slides": slides,
+    }
 
 
 def _slide_ids(conn: Connection, project_id: int) -> list[int]:
@@ -414,6 +558,17 @@ def _copy_slide_contents(conn: Connection, src_slide_id: int, dst_slide_id: int)
     )
     conn.execute(
         """
+        INSERT INTO clip (panel_id, position, media_id, in_point, out_point, duration, muted)
+        SELECT dst.id, c.position, c.media_id, c.in_point, c.out_point, c.duration, c.muted
+        FROM clip c
+        JOIN panel src ON src.id = c.panel_id AND src.slide_id = ?
+        JOIN panel dst ON dst.slide_id = ? AND dst.panel_index = src.panel_index
+        ORDER BY c.panel_id, c.position
+        """,
+        (src_slide_id, dst_slide_id),
+    )
+    conn.execute(
+        """
         INSERT INTO slide_tray (slide_id, media_id, position)
         SELECT ?, media_id, position FROM slide_tray WHERE slide_id = ? ORDER BY position
         """,
@@ -450,22 +605,36 @@ def create_project(
     default_fit: Fit = "cover",
     default_image_duration: float = 5.0,
     crossfade: float = 0.0,
+    kind: ProjectKind = "video",
 ) -> dict[str, Any]:
     now = now_ms()
     with transaction(conn):
         cur = conn.execute(
             """
             INSERT INTO project (
-                name, width, height, bg_color, gap, margin,
+                name, kind, width, height, bg_color, gap, margin,
                 default_fit, default_image_duration, crossfade, created_at, updated_at, uid, published
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, lower(hex(randomblob(5))), 0)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, lower(hex(randomblob(5))), 0)
             """,
-            (name, width, height, bg_color, gap, margin, default_fit, default_image_duration, crossfade, now, now),
+            (
+                name,
+                kind,
+                width,
+                height,
+                bg_color,
+                gap,
+                margin,
+                default_fit,
+                default_image_duration,
+                crossfade,
+                now,
+                now,
+            ),
         )
         if cur.lastrowid is None:
             raise RuntimeError("failed to insert project")
         pid = int(cur.lastrowid)
-        insert_slide(conn, pid, "row-3")
+        insert_slide(conn, pid, "full" if kind == "video" else "row-3")
         queue_project(conn, pid)
     return get_project(conn, pid)
 
@@ -490,11 +659,11 @@ def duplicate_project(conn: Connection, project_id: int, new_name: str | None = 
         cur = conn.execute(
             """
             INSERT INTO project (
-                name, width, height, bg_color, gap, margin,
+                name, kind, width, height, bg_color, gap, margin,
                 default_fit, default_image_duration, crossfade, created_at, updated_at, uid, published
             )
-            SELECT ?, width, height, bg_color, gap, margin, default_fit, default_image_duration, crossfade, ?, ?,
-                   lower(hex(randomblob(5))), 0
+            SELECT ?, kind, width, height, bg_color, gap, margin, default_fit, default_image_duration, crossfade,
+                   ?, ?, lower(hex(randomblob(5))), 0
             FROM project WHERE id = ?
             """,
             (new_name or f"{src['name']} (copy)", now, now, project_id),
@@ -526,7 +695,7 @@ def add_slide(
     custom_layout: Sequence[Rect] | None = None,
     position: int | None = None,
 ) -> dict[str, Any]:
-    with editing(conn, project_id, undoable=True):
+    with editing(conn, project_id):
         insert_slide(
             conn,
             project_id,
@@ -538,7 +707,7 @@ def add_slide(
 
 
 def duplicate_slide(conn: Connection, project_id: int, slide_id: int) -> dict[str, Any]:
-    with editing(conn, project_id, undoable=True):
+    with editing(conn, project_id):
         src = require_slide(conn, project_id, slide_id)
         new_sid = _copy_slide(conn, src, project_id)
         _move_slide(conn, project_id, new_sid, int(src["position"]) + 1)
@@ -546,7 +715,7 @@ def duplicate_slide(conn: Connection, project_id: int, slide_id: int) -> dict[st
 
 
 def delete_slide(conn: Connection, project_id: int, slide_id: int) -> dict[str, Any]:
-    with editing(conn, project_id, undoable=True):
+    with editing(conn, project_id):
         require_slide(conn, project_id, slide_id)
         conn.execute("DELETE FROM slide WHERE id = ?", (slide_id,))
         _write_order(conn, project_id, _slide_ids(conn, project_id))
@@ -554,7 +723,7 @@ def delete_slide(conn: Connection, project_id: int, slide_id: int) -> dict[str, 
 
 
 def reorder_slides(conn: Connection, project_id: int, slide_ids: Sequence[int]) -> dict[str, Any]:
-    with editing(conn, project_id, undoable=True):
+    with editing(conn, project_id):
         if sorted(slide_ids) != sorted(_slide_ids(conn, project_id)):
             raise ValueError("slide_ids must list every slide of the project exactly once")
         _write_order(conn, project_id, slide_ids)
@@ -570,7 +739,7 @@ def change_slide_layout(
 ) -> dict[str, Any]:
     custom_json = json.dumps(list(custom_layout)) if custom_layout else None
     target = len(get_layout_panels(layout_preset, custom_json))
-    with editing(conn, project_id, undoable=True):
+    with editing(conn, project_id):
         require_slide(conn, project_id, slide_id)
         conn.execute(
             "UPDATE slide SET layout_preset = ?, custom_layout_json = ? WHERE id = ?",
@@ -590,6 +759,7 @@ def change_slide_layout(
                 )
             ]
             _append_tray(conn, slide_id, overflow)
+            _merge_overflow_clips(conn, slide_id, target)
             conn.execute("DELETE FROM panel WHERE slide_id = ? AND panel_index >= ?", (slide_id, target))
         elif current < target:
             conn.executemany(
@@ -616,6 +786,7 @@ def update_panel(conn: Connection, project_id: int, panel_id: int, updates: Mapp
         require_panel(conn, project_id, panel_id)
         if (media_id := changes.get("media_id")) is not None:
             _require_media(conn, [cast(int, media_id)])
+            _require_images_for_slides(conn, project_id, [cast(int, media_id)])
         if changes:
             conn.execute(
                 f"UPDATE panel SET {', '.join(f'{k} = ?' for k in changes)} WHERE id = ?",
@@ -628,6 +799,7 @@ def place_media_in_panel(conn: Connection, project_id: int, panel_id: int, media
     with editing(conn, project_id):
         require_panel(conn, project_id, panel_id)
         _require_media(conn, [media_id])
+        _require_images_for_slides(conn, project_id, [media_id])
         conn.execute(
             "UPDATE panel SET media_id = ?, manual_pick = ? WHERE id = ?",
             (media_id, media_id is not None, panel_id),
@@ -639,15 +811,26 @@ def fill_slide(conn: Connection, project_id: int, slide_id: int, media_ids: Sequ
     with editing(conn, project_id):
         require_slide(conn, project_id, slide_id)
         _require_media(conn, media_ids)
-        panel_ids = [
-            int(r["id"])
-            for r in conn.execute("SELECT id FROM panel WHERE slide_id = ? ORDER BY panel_index", (slide_id,))
-        ]
-        conn.executemany(
-            "UPDATE panel SET media_id = ?, manual_pick = 1 WHERE id = ?", list(zip(media_ids, panel_ids, strict=False))
-        )
-        _append_tray(conn, slide_id, media_ids[len(panel_ids) :])
+        if project_kind(conn, project_id) == "video":
+            first = conn.execute(
+                "SELECT id FROM panel WHERE slide_id = ? ORDER BY panel_index LIMIT 1", (slide_id,)
+            ).fetchone()
+            if first is not None:
+                _insert_clips(conn, int(first["id"]), media_ids, None)
+        else:
+            _fill_slide_panels(conn, project_id, slide_id, media_ids)
     return get_project(conn, project_id)
+
+
+def _fill_slide_panels(conn: Connection, project_id: int, slide_id: int, media_ids: Sequence[int]) -> None:
+    _require_images_for_slides(conn, project_id, media_ids)
+    panel_ids = [
+        int(r["id"]) for r in conn.execute("SELECT id FROM panel WHERE slide_id = ? ORDER BY panel_index", (slide_id,))
+    ]
+    conn.executemany(
+        "UPDATE panel SET media_id = ?, manual_pick = 1 WHERE id = ?", list(zip(media_ids, panel_ids, strict=False))
+    )
+    _append_tray(conn, slide_id, media_ids[len(panel_ids) :])
 
 
 def remove_from_tray(conn: Connection, project_id: int, tray_id: int) -> dict[str, Any]:
@@ -664,39 +847,59 @@ def remove_from_tray(conn: Connection, project_id: int, tray_id: int) -> dict[st
 def add_to_open_project(conn: Connection, project_id: int, media_ids: Sequence[int]) -> dict[str, Any]:
     with editing(conn, project_id):
         _require_media(conn, media_ids)
-        empty = [
-            int(r["id"])
-            for r in conn.execute(
-                """
-                SELECT pa.id FROM panel pa JOIN slide s ON s.id = pa.slide_id
-                WHERE s.project_id = ? AND pa.media_id IS NULL
-                ORDER BY s.position, pa.panel_index
-                """,
-                (project_id,),
-            )
-        ]
-        updates = list(zip(media_ids, empty, strict=False))
-        remaining = list(media_ids[len(updates) :])
-        if remaining:
-            last = conn.execute(
-                """
-                SELECT layout_preset, custom_layout_json FROM slide
-                WHERE project_id = ? ORDER BY position DESC LIMIT 1
-                """,
-                (project_id,),
-            ).fetchone()
-            preset = str(last["layout_preset"]) if last else "row-3"
-            custom_json: str | None = last["custom_layout_json"] if last else None
-            per_slide = len(get_layout_panels(preset, custom_json))
-            while remaining:
-                sid = insert_slide(conn, project_id, preset, custom_json)
-                batch, remaining = remaining[:per_slide], remaining[per_slide:]
-                new_panels = conn.execute(
-                    "SELECT id FROM panel WHERE slide_id = ? ORDER BY panel_index", (sid,)
-                ).fetchall()
-                updates.extend(zip(batch, (int(r["id"]) for r in new_panels), strict=False))
-        conn.executemany("UPDATE panel SET media_id = ?, manual_pick = 1 WHERE id = ?", updates)
+        if project_kind(conn, project_id) == "video":
+            _append_to_last_track(conn, project_id, media_ids)
+        else:
+            _require_images_for_slides(conn, project_id, media_ids)
+            _fill_empty_panels(conn, project_id, media_ids)
     return get_project(conn, project_id)
+
+
+def _append_to_last_track(conn: Connection, project_id: int, media_ids: Sequence[int]) -> None:
+    track = conn.execute(
+        """
+        SELECT pa.id FROM panel pa JOIN slide s ON s.id = pa.slide_id
+        WHERE s.project_id = ? ORDER BY s.position DESC, pa.panel_index LIMIT 1
+        """,
+        (project_id,),
+    ).fetchone()
+    if track is None:
+        sid = insert_slide(conn, project_id, "full")
+        track = conn.execute("SELECT id FROM panel WHERE slide_id = ?", (sid,)).fetchone()
+    _insert_clips(conn, int(track["id"]), media_ids, None)
+
+
+def _fill_empty_panels(conn: Connection, project_id: int, media_ids: Sequence[int]) -> None:
+    empty = [
+        int(r["id"])
+        for r in conn.execute(
+            """
+            SELECT pa.id FROM panel pa JOIN slide s ON s.id = pa.slide_id
+            WHERE s.project_id = ? AND pa.media_id IS NULL
+            ORDER BY s.position, pa.panel_index
+            """,
+            (project_id,),
+        )
+    ]
+    updates = list(zip(media_ids, empty, strict=False))
+    remaining = list(media_ids[len(updates) :])
+    if remaining:
+        last = conn.execute(
+            """
+            SELECT layout_preset, custom_layout_json FROM slide
+            WHERE project_id = ? ORDER BY position DESC LIMIT 1
+            """,
+            (project_id,),
+        ).fetchone()
+        preset = str(last["layout_preset"]) if last else "row-3"
+        custom_json: str | None = last["custom_layout_json"] if last else None
+        per_slide = len(get_layout_panels(preset, custom_json))
+        while remaining:
+            sid = insert_slide(conn, project_id, preset, custom_json)
+            batch, remaining = remaining[:per_slide], remaining[per_slide:]
+            new_panels = conn.execute("SELECT id FROM panel WHERE slide_id = ? ORDER BY panel_index", (sid,)).fetchall()
+            updates.extend(zip(batch, (int(r["id"]) for r in new_panels), strict=False))
+    conn.executemany("UPDATE panel SET media_id = ?, manual_pick = 1 WHERE id = ?", updates)
 
 
 def list_custom_layouts(conn: Connection) -> list[dict[str, Any]]:
@@ -724,3 +927,175 @@ def save_custom_layout(conn: Connection, name: str, panels: Sequence[Rect]) -> d
     if cur.lastrowid is None:
         raise RuntimeError("failed to save custom layout")
     return {"id": int(cur.lastrowid), "name": name, "panels": list(panels), "created_at": now}
+
+
+def _merge_overflow_clips(conn: Connection, slide_id: int, keep: int) -> None:
+    if keep <= 0:
+        return
+    dest = conn.execute("SELECT id FROM panel WHERE slide_id = ? AND panel_index = ?", (slide_id, keep - 1)).fetchone()
+    if dest is None:
+        return
+    moved = [
+        int(r["id"])
+        for r in conn.execute(
+            """
+            SELECT c.id FROM clip c JOIN panel pa ON pa.id = c.panel_id
+            WHERE pa.slide_id = ? AND pa.panel_index >= ?
+            ORDER BY pa.panel_index, c.position
+            """,
+            (slide_id, keep),
+        )
+    ]
+    if moved:
+        ids = [*_clip_ids(conn, int(dest["id"])), *moved]
+        conn.executemany("UPDATE clip SET panel_id = ? WHERE id = ?", [(int(dest["id"]), cid) for cid in moved])
+        _write_clip_order(conn, ids)
+
+
+def _clip_ids(conn: Connection, panel_id: int) -> list[int]:
+    return [
+        int(r["id"]) for r in conn.execute("SELECT id FROM clip WHERE panel_id = ? ORDER BY position, id", (panel_id,))
+    ]
+
+
+def _write_clip_order(conn: Connection, clip_ids: Sequence[int]) -> None:
+    conn.executemany("UPDATE clip SET position = ? WHERE id = ?", [(pos, cid) for pos, cid in enumerate(clip_ids)])
+
+
+def require_slides_project(conn: Connection, project_id: int) -> None:
+    if project_kind(conn, project_id) != "slides":
+        raise ProjectEditError("Auto-place fills slides with images; it isn't available in video projects")
+
+
+def _require_video_project(conn: Connection, project_id: int) -> None:
+    if project_kind(conn, project_id) != "video":
+        raise ProjectEditError("Timeline clips are only available in video projects")
+
+
+def require_clip(conn: Connection, project_id: int, clip_id: int) -> Row:
+    row: Row | None = conn.execute(
+        """
+        SELECT c.*, m.type AS media_type, m.duration_ms AS media_duration_ms
+        FROM clip c
+        JOIN panel pa ON pa.id = c.panel_id
+        JOIN slide s ON s.id = pa.slide_id
+        LEFT JOIN media m ON m.id = c.media_id
+        WHERE c.id = ? AND s.project_id = ?
+        """,
+        (clip_id, project_id),
+    ).fetchone()
+    if row is None:
+        raise FileNotFoundError(f"Clip {clip_id} not found in project {project_id}")
+    return row
+
+
+def _insert_clips(conn: Connection, panel_id: int, media_ids: Sequence[int], position: int | None) -> list[int]:
+    existing = _clip_ids(conn, panel_id)
+    new_ids: list[int] = []
+    for mid in media_ids:
+        cur = conn.execute(
+            "INSERT INTO clip (panel_id, position, media_id) VALUES (?, ?, ?)", (panel_id, len(existing), mid)
+        )
+        if cur.lastrowid is None:
+            raise RuntimeError("failed to insert clip")
+        new_ids.append(int(cur.lastrowid))
+    at = len(existing) if position is None else max(0, min(position, len(existing)))
+    _write_clip_order(conn, [*existing[:at], *new_ids, *existing[at:]])
+    return new_ids
+
+
+def add_clips(
+    conn: Connection, project_id: int, panel_id: int, media_ids: Sequence[int], position: int | None = None
+) -> dict[str, Any]:
+    with editing(conn, project_id):
+        _require_video_project(conn, project_id)
+        require_panel(conn, project_id, panel_id)
+        _require_media(conn, media_ids)
+        _insert_clips(conn, panel_id, media_ids, position)
+    return get_project(conn, project_id)
+
+
+def update_clip(conn: Connection, project_id: int, clip_id: int, updates: Mapping[str, object]) -> dict[str, Any]:
+    changes = {k: v for k, v in updates.items() if k in _CLIP_FIELDS}
+    with editing(conn, project_id):
+        row = require_clip(conn, project_id, clip_id)
+        in_point = float(cast(float, changes.get("in_point", row["in_point"])))
+        out_raw = changes.get("out_point", row["out_point"])
+        out_point = float(cast(float, out_raw)) if out_raw is not None else None
+        if row["media_type"] == "video" and row["media_duration_ms"] is not None:
+            source = float(row["media_duration_ms"]) / 1000.0
+            in_point = min(in_point, max(0.0, source - _MIN_CLIP_SECONDS))
+            if out_point is not None:
+                out_point = min(out_point, source)
+                if out_point >= source - 1e-3:
+                    out_point = None
+        if out_point is not None and out_point - in_point < _MIN_CLIP_SECONDS - 1e-9:
+            raise ProjectEditError("A clip must end after it starts")
+        if "in_point" in changes:
+            changes["in_point"] = in_point
+        if "out_point" in changes or out_point != row["out_point"]:
+            changes["out_point"] = out_point
+        if "muted" in changes:
+            changes["muted"] = int(bool(changes["muted"]))
+        if changes:
+            conn.execute(
+                f"UPDATE clip SET {', '.join(f'{k} = ?' for k in changes)} WHERE id = ?",
+                (*changes.values(), clip_id),
+            )
+    return get_project(conn, project_id)
+
+
+def move_clip(conn: Connection, project_id: int, clip_id: int, panel_id: int, position: int) -> dict[str, Any]:
+    with editing(conn, project_id):
+        row = require_clip(conn, project_id, clip_id)
+        require_panel(conn, project_id, panel_id)
+        source_panel = int(row["panel_id"])
+        if source_panel != panel_id:
+            conn.execute("UPDATE clip SET panel_id = ? WHERE id = ?", (panel_id, clip_id))
+            _write_clip_order(conn, _clip_ids(conn, source_panel))
+        ids = [i for i in _clip_ids(conn, panel_id) if i != clip_id]
+        ids.insert(max(0, min(position, len(ids))), clip_id)
+        _write_clip_order(conn, ids)
+    return get_project(conn, project_id)
+
+
+def split_clip(conn: Connection, project_id: int, clip_id: int, at: float) -> dict[str, Any]:
+    with editing(conn, project_id):
+        row = require_clip(conn, project_id, clip_id)
+        project = get_project(conn, project_id)
+        length = next(
+            c["duration"] for s in project["slides"] for pa in s["panels"] for c in pa["clips"] if c["id"] == clip_id
+        )
+        if at < _MIN_CLIP_SECONDS or at > length - _MIN_CLIP_SECONDS:
+            raise ProjectEditError("Move the playhead inside the clip to split it")
+        panel_id = int(row["panel_id"])
+        ids = _clip_ids(conn, panel_id)
+        in_point = float(row["in_point"])
+        if row["media_type"] == "video" or (row["media_id"] is None and row["out_point"] is not None):
+            cut = in_point + at
+            first_update = ("UPDATE clip SET out_point = ? WHERE id = ?", (cut, clip_id))
+            second = (cut, row["out_point"], row["duration"])
+        else:
+            first_update = ("UPDATE clip SET duration = ? WHERE id = ?", (at, clip_id))
+            second = (in_point, row["out_point"], length - at)
+        conn.execute(*first_update)
+        cur = conn.execute(
+            """
+            INSERT INTO clip (panel_id, position, media_id, in_point, out_point, duration, muted)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (panel_id, len(ids), row["media_id"], *second, row["muted"]),
+        )
+        if cur.lastrowid is None:
+            raise RuntimeError("failed to split clip")
+        at_index = ids.index(clip_id) + 1
+        _write_clip_order(conn, [*ids[:at_index], int(cur.lastrowid), *ids[at_index:]])
+    return get_project(conn, project_id)
+
+
+def delete_clip(conn: Connection, project_id: int, clip_id: int) -> dict[str, Any]:
+    with editing(conn, project_id):
+        row = require_clip(conn, project_id, clip_id)
+        conn.execute("DELETE FROM clip WHERE id = ?", (clip_id,))
+        _write_clip_order(conn, _clip_ids(conn, int(row["panel_id"])))
+    return get_project(conn, project_id)

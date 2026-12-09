@@ -13,17 +13,18 @@ from typing import Any, Literal
 
 from triptych.blobs import BlobCorruptError, BlobStore
 from triptych.catalog.db import Catalog, Connection, Row, transaction
-from triptych.drive.client import RETRYABLE, DriveClient, DriveError
+from triptych.drive.client import RETRYABLE, DriveClient, DriveError, DriveNotFoundError
 from triptych.drive.model import DriveFile
 from triptych.lanes import Lanes
 
 log = logging.getLogger(__name__)
 
-Op = Literal["rename", "move", "trash", "untrash", "new_folder", "copy", "props", "appdata", "upload"]
+Op = Literal["rename", "move", "trash", "untrash", "new_folder", "copy", "props", "appdata", "upload", "log"]
 PENDING_PREFIX = "pending:"
 MAX_BACKOFF_S = 64
 UPLOAD_WORKERS = 8
 UPLOAD_MARKER_KEY = "triptych_upload"
+FOLDER_MARKER_KEY = "triptych_folder"
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,7 @@ class Outbox:
         self._on_change = on_change
         self._resync = resync
         self._lock = threading.Lock()
+        self._folders: dict[str, str] = {}
 
     def close(self) -> None:
         self._uploads.shutdown(wait=True, cancel_futures=True)
@@ -242,6 +244,13 @@ class Outbox:
                 return self._client.copy(r("source"), r("parent"), str(payload["name"]))
             case "props":
                 return self._client.set_properties(r("target"), dict(payload["properties"]))
+            case "log":
+                folder_name, data = str(payload["folder"]), str(payload["content"]).encode()
+                try:
+                    return self._client.upload(str(payload["name"]), data, self._marked_folder(folder_name))
+                except DriveNotFoundError:
+                    self._folders.pop(folder_name, None)
+                    return self._client.upload(str(payload["name"]), data, self._marked_folder(folder_name))
             case "appdata":
                 name = str(payload["name"])
                 if payload.get("delete"):
@@ -252,6 +261,18 @@ class Outbox:
                 return None
             case _:
                 raise DriveError(f"unknown queued change {op}")
+
+    def _marked_folder(self, name: str) -> str:
+        cached = self._folders.get(name)
+        if cached is not None:
+            return cached
+        root = self._client.root_id()
+        found = self._client.find_by_property(root, FOLDER_MARKER_KEY, name)
+        if found is None:
+            found = self._client.create_folder(name, root)
+            self._client.set_properties(found.id, {FOLDER_MARKER_KEY: name})
+        self._folders[name] = found.id
+        return found.id
 
     def _adopt(self, conn: Connection, temporary: str, real: str) -> None:
         conn.execute("INSERT OR REPLACE INTO drive_alias (pending_id, drive_id) VALUES (?, ?)", (temporary, real))

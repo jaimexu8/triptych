@@ -25,6 +25,7 @@ from triptych.api import (
 from triptych.api.deps import StateDep
 from triptych.api.http import NO_STORE
 from triptych.config import Config
+from triptych.library.projects import ProjectEditError
 from triptych.session import AlreadySetUpError, AppState, ThrottledError
 from triptych.vault import WrongPassphraseError
 
@@ -94,6 +95,10 @@ def create_app(config: Config, state: AppState | None = None) -> FastAPI:
         if not path.startswith("/api/"):
             response.headers["Content-Security-Policy"] = CSP
         return response
+
+    @app.exception_handler(ProjectEditError)
+    async def project_edit_refused(_: Request, exc: ProjectEditError) -> Response:
+        return JSONResponse({"detail": str(exc)}, status_code=422, headers=NO_STORE)
 
     @app.exception_handler(FileNotFoundError)
     async def not_found(_: Request, exc: FileNotFoundError) -> Response:

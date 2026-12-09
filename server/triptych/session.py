@@ -46,6 +46,7 @@ from triptych.drive.sync import DrivePoller, DriveSync, reset_drive_catalog
 from triptych.jobs import Priority, WorkQueue
 from triptych.lanes import Lanes, Performance
 from triptych.library import actions as actions_mod
+from triptych.library import exporter
 from triptych.library.assets import Assets, ReelSettings
 from triptych.library.batch_jobs import BatchJobManager
 from triptych.library.downloads import DownloadTickets
@@ -122,11 +123,13 @@ class Services:
     lanes: Lanes = field(default_factory=Lanes)
     drive_downloader: SyncDownloader | None = None
     downloads: DownloadTickets = field(default_factory=DownloadTickets)
+    stopping: threading.Event = field(default_factory=threading.Event)
 
     def reel_settings(self) -> ReelSettings:
         return ReelSettings(int(self.settings["reel_clip_ms"]), int(self.settings["reel_max_clips"]))
 
     def close(self) -> None:
+        self.stopping.set()
         if self.batch_jobs is not None:
             self.batch_jobs.cancel_all()
         if self.drive_poller is not None:
@@ -365,6 +368,7 @@ class AppState:
             if services.drive_downloader is not None:
                 services.drive_downloader.start()
             warmer.warm_all()
+            exporter.resume_export_jobs(services, config)
         for lf_id in roots:
             indexer.post(ScanFolder(lf_id))
         self._queue_missing_thumbs(services)

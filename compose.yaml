@@ -5,6 +5,7 @@ services:
       target: app
     image: triptych:${TRIPTYCH_IMAGE_TAG:-latest}
     user: "${TRIPTYCH_UID:-1000}:${TRIPTYCH_GID:-1000}"
+    hostname: ${TRIPTYCH_HOSTNAME:-triptych}
     environment:
       TRIPTYCH_TOKEN: ${TRIPTYCH_TOKEN:?the launcher sets a session token}
       TRIPTYCH_MOUNTS: ${TRIPTYCH_MOUNTS:?the launcher maps the mount roots}

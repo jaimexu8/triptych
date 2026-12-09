@@ -353,11 +353,15 @@ class Compiler:
                 return "m.folder_id IN (SELECT id FROM folder WHERE rel_path LIKE ?)"
             case "project":
                 escaped = value.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                self.params.append(escaped.replace("*", "%"))
+                pattern = escaped.replace("*", "%")
+                self.params.extend((pattern, pattern))
                 placed = (
                     "SELECT pa.media_id FROM panel pa JOIN slide s ON s.id = pa.slide_id "
                     "JOIN project p ON p.id = s.project_id "
-                    "WHERE p.name LIKE ? ESCAPE '\\' AND pa.media_id IS NOT NULL"
+                    "WHERE p.name LIKE ? ESCAPE '\\' AND pa.media_id IS NOT NULL "
+                    "UNION SELECT c.media_id FROM clip c JOIN panel pa ON pa.id = c.panel_id "
+                    "JOIN slide s ON s.id = pa.slide_id JOIN project p ON p.id = s.project_id "
+                    "WHERE p.name LIKE ? ESCAPE '\\' AND c.media_id IS NOT NULL"
                 )
                 return f"m.id {'NOT IN' if norm_op == '!=' else 'IN'} ({placed})"
             case _:

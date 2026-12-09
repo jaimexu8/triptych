@@ -127,6 +127,18 @@ def export_project(conn: Connection, project_id: int) -> bytes:
                     "rule": pa["rule"],
                     "pick_order": pa["pick_order"],
                     "manual_pick": bool(pa["manual_pick"]),
+                    "clips": [
+                        {
+                            "media": _media_ref(conn, int(c["media_id"]) if c["media_id"] is not None else None),
+                            "in_point": float(c["in_point"]),
+                            "out_point": float(c["out_point"]) if c["out_point"] is not None else None,
+                            "duration": float(c["duration"]) if c["duration"] is not None else None,
+                            "muted": bool(c["muted"]),
+                        }
+                        for c in conn.execute(
+                            "SELECT * FROM clip WHERE panel_id = ? ORDER BY position, id", (pa["id"],)
+                        ).fetchall()
+                    ],
                 }
             )
         tray: list[dict[str, Any]] = []
@@ -152,6 +164,7 @@ def export_project(conn: Connection, project_id: int) -> bytes:
         "format": FORMAT,
         "uid": uid,
         "name": str(p["name"]),
+        "kind": str(p["kind"]),
         "width": int(p["width"]),
         "height": int(p["height"]),
         "bg_color": str(p["bg_color"]),
@@ -192,13 +205,14 @@ def _insert_project_from_doc(conn: Connection, doc: dict[str, Any], *, name: str
     cur = conn.execute(
         """
         INSERT INTO project (
-            uid, name, width, height, bg_color, gap, margin, default_fit, default_image_duration,
+            uid, name, kind, width, height, bg_color, gap, margin, default_fit, default_image_duration,
             crossfade, created_at, updated_at, published, drive_file_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
         """,
         (
             doc["uid"],
             name or str(doc["name"]),
+            _doc_kind(doc),
             int(doc["width"]),
             int(doc["height"]),
             str(doc["bg_color"]),
@@ -241,7 +255,7 @@ def _replace_slides(conn: Connection, project_id: int, slides: list[dict[str, An
         sid = int(cur.lastrowid)
         for pa in s.get("panels", []):
             mid = resolve_media_ref(conn, pa.get("media"))
-            conn.execute(
+            panel_cur = conn.execute(
                 """
                 INSERT INTO panel (
                     slide_id, panel_index, media_id, fit, focal_x, focal_y, in_point, out_point,
@@ -265,6 +279,26 @@ def _replace_slides(conn: Connection, project_id: int, slides: list[dict[str, An
                     int(bool(pa.get("manual_pick", False))),
                 ),
             )
+            if panel_cur.lastrowid is None:
+                raise RuntimeError("failed to insert synced panel")
+            conn.executemany(
+                """
+                INSERT INTO clip (panel_id, position, media_id, in_point, out_point, duration, muted)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        int(panel_cur.lastrowid),
+                        pos,
+                        resolve_media_ref(conn, c.get("media")),
+                        max(0.0, float(c.get("in_point") or 0.0)),
+                        float(c["out_point"]) if c.get("out_point") is not None else None,
+                        float(c["duration"]) if c.get("duration") is not None else None,
+                        int(bool(c.get("muted", False))),
+                    )
+                    for pos, c in enumerate(pa.get("clips", []))
+                ],
+            )
         for tr in s.get("tray", []):
             mid = resolve_media_ref(conn, tr.get("media"))
             if mid is None:
@@ -273,6 +307,10 @@ def _replace_slides(conn: Connection, project_id: int, slides: list[dict[str, An
                 "INSERT INTO slide_tray (slide_id, media_id, position) VALUES (?, ?, ?)",
                 (sid, mid, int(tr.get("position", 0))),
             )
+
+
+def _doc_kind(doc: dict[str, Any]) -> str:
+    return "video" if doc.get("kind") == "video" else "slides"
 
 
 def import_project(conn: Connection, data: bytes) -> None:
@@ -314,13 +352,14 @@ def import_project(conn: Connection, data: bytes) -> None:
     conn.execute(
         """
         UPDATE project SET
-            name = ?, width = ?, height = ?, bg_color = ?, gap = ?, margin = ?,
+            name = ?, kind = ?, width = ?, height = ?, bg_color = ?, gap = ?, margin = ?,
             default_fit = ?, default_image_duration = ?, crossfade = ?,
             created_at = ?, updated_at = ?, published = 1, drive_file_id = ?
         WHERE id = ?
         """,
         (
             str(doc["name"]),
+            _doc_kind(doc),
             int(doc["width"]),
             int(doc["height"]),
             str(doc["bg_color"]),

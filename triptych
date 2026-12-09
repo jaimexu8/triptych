@@ -329,6 +329,7 @@ compose() {
     TRIPTYCH_BLOB_SUGGEST="${TRIPTYCH_BLOB_SUGGEST:-}" TRIPTYCH_BLOB_BACKING="${TRIPTYCH_BLOB_BACKING:-}" \
     TRIPTYCH_BLOB_BACKING_LABEL="${TRIPTYCH_BLOB_BACKING_LABEL:-}" \
     TRIPTYCH_TOKEN="${TOKEN:-unset}" TRIPTYCH_UID="$(id -u)" TRIPTYCH_GID="$(id -g)" \
+    TRIPTYCH_HOSTNAME="$(hostname 2>/dev/null || echo triptych)" \
     docker compose --project-directory "$ROOT" -p "$PROJECT" "${COMPOSE_FILES[@]}" "$@"
 }
 

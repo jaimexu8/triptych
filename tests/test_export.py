@@ -16,7 +16,7 @@ from PIL import Image
 
 from conftest import PASSPHRASE, FakeClock
 from triptych.api.app import create_app
-from triptych.catalog.db import natural_key
+from triptych.catalog.db import Connection, natural_key
 from triptych.config import Config
 from triptych.drive.fake import ROOT_ID, FakeDrive
 from triptych.library import exporter, projects
@@ -226,7 +226,7 @@ def sample_project_with_media(services: Services, library: Path) -> dict[str, ob
         size_bytes=img2_path.stat().st_size,
     )
 
-    proj = projects.create_project(conn, "Export Project", width=1920, height=1080)
+    proj = projects.create_project(conn, "Export Project", width=1920, height=1080, kind="slides")
     pid = int(proj["id"])
     sid1 = int(proj["slides"][0]["id"])
     projects.fill_slide(conn, pid, sid1, [m1, m2])
@@ -236,6 +236,10 @@ def sample_project_with_media(services: Services, library: Path) -> dict[str, ob
     projects.fill_slide(conn, pid, sid2, [m2, m1])
 
     return projects.get_project(conn, pid)
+
+
+def _seed_legacy_video(conn: Connection, panel_id: int, media_id: int) -> None:
+    conn.execute("UPDATE panel SET media_id = ?, manual_pick = 1 WHERE id = ?", (media_id, panel_id))
 
 
 def test_suggest_export_formats(services: Services) -> None:
@@ -319,6 +323,7 @@ def test_fit_contain_letterbox_uses_project_bg_color_and_focal_point(
         gap=0,
         margin=0,
         default_fit="contain",
+        kind="slides",
     )
     pid = int(proj["id"])
     sid = int(proj["slides"][0]["id"])
@@ -450,7 +455,7 @@ def test_open_media_stream_uses_range_reads_for_drive_and_blobs(
         cloud_mid = int(conn.execute("SELECT id FROM media WHERE drive_file_id = ?", (cloud_file.id,)).fetchone()["id"])
         blob_mid = int(conn.execute("SELECT id FROM media WHERE drive_file_id = ?", (blob_file.id,)).fetchone()["id"])
 
-        proj = projects.create_project(conn, "Drive Stream Test", width=128, height=64, gap=0, margin=0)
+        proj = projects.create_project(conn, "Drive Stream Test", width=128, height=64, gap=0, margin=0, kind="slides")
         pid = int(proj["id"])
         sid = int(proj["slides"][0]["id"])
         projects.change_slide_layout(conn, pid, sid, "row-2")
@@ -481,7 +486,7 @@ def test_export_defaults_to_drive_triptych_exports_folder(config: Config, clock:
 
         conn = svc.catalog.conn()
         mid = int(conn.execute("SELECT id FROM media WHERE drive_file_id = ?", (drive_img.id,)).fetchone()["id"])
-        proj = projects.create_project(conn, "My Holiday", width=320, height=180)
+        proj = projects.create_project(conn, "My Holiday", width=320, height=180, kind="slides")
         pid = int(proj["id"])
         projects.fill_slide(conn, pid, int(proj["slides"][0]["id"]), [mid])
 
@@ -631,7 +636,11 @@ def test_export_api_endpoints(
 
     res = client.delete(f"/api/projects/exports/{job_id}")
     assert res.status_code == 200
-    assert res.json()["status"] == "cancelled"
+    assert res.json()["status"] == "completed"
+
+    assert job_id in [e["id"] for e in client.get("/api/projects/exports").json()]
+    assert client.post(f"/api/projects/exports/{job_id}/dismiss").status_code == 200
+    assert job_id not in [e["id"] for e in client.get("/api/projects/exports").json()]
 
 
 def test_cancel_during_run_stays_cancelled(
@@ -702,6 +711,7 @@ def test_video_export_real_clip_playback_in_out_and_bg_letterbox(
         gap=0,
         margin=0,
         default_fit="contain",
+        kind="slides",
     )
     pid = int(proj["id"])
     sid = int(proj["slides"][0]["id"])
@@ -709,12 +719,8 @@ def test_video_export_real_clip_playback_in_out_and_bg_letterbox(
     proj = projects.get_project(conn, pid)
     panel_id = int(proj["slides"][0]["panels"][0]["id"])
     # Trim to [1.0, 3.0] -> green then blue, 2.0s total
-    projects.update_panel(
-        conn,
-        pid,
-        panel_id,
-        {"media_id": mid, "in_point": 1.0, "out_point": 3.0, "fit": "contain", "focal_y": 0.0},
-    )
+    _seed_legacy_video(conn, panel_id, mid)
+    projects.update_panel(conn, pid, panel_id, {"in_point": 1.0, "out_point": 3.0, "fit": "contain", "focal_y": 0.0})
 
     out_mp4 = tmp_path / "clip_export.mp4"
     exporter.export_video_slideshow(
@@ -779,7 +785,7 @@ def test_video_export_audio_arbitration_handoff_loop_and_unmute(
     )
 
     conn = services.catalog.conn()
-    proj = projects.create_project(conn, "Audio Arbitration", width=160, height=90, gap=0, margin=0)
+    proj = projects.create_project(conn, "Audio Arbitration", width=160, height=90, gap=0, margin=0, kind="slides")
     pid = int(proj["id"])
     sid = int(proj["slides"][0]["id"])
     projects.change_slide_layout(conn, pid, sid, "row-2")
@@ -788,8 +794,10 @@ def test_video_export_audio_arbitration_handoff_loop_and_unmute(
     p1 = int(proj["slides"][0]["panels"][1]["id"])
 
     # Case 1: Left freezes at 1.5s (loop=False), neither explicitly unmuted -> 440Hz in [0.2..1.2], 1200Hz in [2.0..3.0]
-    projects.update_panel(conn, pid, p0, {"media_id": m_left, "loop": False, "unmuted": False})
-    projects.update_panel(conn, pid, p1, {"media_id": m_right, "loop": False, "unmuted": False})
+    _seed_legacy_video(conn, p0, m_left)
+    _seed_legacy_video(conn, p1, m_right)
+    projects.update_panel(conn, pid, p0, {"loop": False, "unmuted": False})
+    projects.update_panel(conn, pid, p1, {"loop": False, "unmuted": False})
     out_handoff = tmp_path / "handoff.mp4"
     exporter.export_video_slideshow(services, projects.get_project(conn, pid), out_handoff, resolution="canvas", fps=10)
 
@@ -861,6 +869,7 @@ def test_video_export_crossfade_between_slides(
         margin=0,
         default_image_duration=2.0,
         crossfade=0.8,
+        kind="slides",
     )
     pid = int(proj["id"])
     sid1 = int(proj["slides"][0]["id"])
@@ -927,11 +936,11 @@ def test_video_export_streams_drive_and_encrypted_blob_video(
         monkeypatch.setattr(svc.blobs, "get", forbid_full_get)
 
         mid = int(conn.execute("SELECT id FROM media WHERE drive_file_id = ?", (drive_vid.id,)).fetchone()["id"])
-        proj = projects.create_project(conn, "Blob Video", width=160, height=90, gap=0, margin=0)
+        proj = projects.create_project(conn, "Blob Video", width=160, height=90, gap=0, margin=0, kind="slides")
         pid = int(proj["id"])
         sid = int(proj["slides"][0]["id"])
         projects.change_slide_layout(conn, pid, sid, "custom", [{"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}])
-        projects.fill_slide(conn, pid, sid, [mid])
+        _seed_legacy_video(conn, int(projects.get_project(conn, pid)["slides"][0]["panels"][0]["id"]), mid)
 
         out_mp4 = tmp_path / "blob_out.mp4"
         exporter.export_video_slideshow(svc, projects.get_project(conn, pid), out_mp4, resolution="canvas", fps=10)
@@ -994,3 +1003,139 @@ def test_export_list_points_local_exports_at_their_library_folder(
     assert inside_entry["folder_id"] == folder["id"]
     assert inside_entry["media_id"] is not None
     assert inside_entry["file_name"].endswith(".png")
+
+
+def _fake_image_export(
+    behavior: Callable[[Callable[[float], None]], None],
+) -> Callable[..., Path]:
+    def run(_services: Services, _project: dict[str, Any], out_path: Path, **kwargs: Any) -> Path:
+        behavior(kwargs["progress_cb"])
+        out_path.write_bytes(b"png")
+        return out_path
+
+    return run
+
+
+def test_export_interrupted_by_shutdown_waits_and_resumes(
+    services: Services, sample_project_with_media: dict[str, object], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn = services.catalog.conn()
+    pid = int(sample_project_with_media["id"])  # type: ignore[call-overload]
+    job_id = int(exporter.create_export_job(conn, pid, "png", {"destination": "local"})["id"])
+
+    def shut_down_midway(progress: Callable[[float], None]) -> None:
+        services.stopping.set()
+        progress(0.5)
+
+    monkeypatch.setattr(exporter, "export_single_image", _fake_image_export(shut_down_midway))
+    exporter.run_export_job(services, job_id, tmp_path)
+    interrupted = exporter.get_export_job(conn, job_id)
+    assert (interrupted["status"], interrupted["error"], interrupted["stage"]) == ("pending", None, None)
+    assert conn.execute("SELECT count(*) FROM sync_queue WHERE op = 'log'").fetchone()[0] == 0
+
+    services.stopping.clear()
+    monkeypatch.setattr(exporter, "export_single_image", _fake_image_export(lambda progress: progress(0.5)))
+    assert exporter.resume_export_jobs(services, None) == [job_id]
+    services.work.drain()
+    assert exporter.get_export_job(conn, job_id)["status"] == "completed"
+
+
+def test_jobs_left_running_by_a_crash_restart_on_unlock(
+    services: Services, sample_project_with_media: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn = services.catalog.conn()
+    pid = int(sample_project_with_media["id"])  # type: ignore[call-overload]
+    crashed = int(exporter.create_export_job(conn, pid, "png", {"destination": "local"})["id"])
+    exporter.update_export_job(conn, crashed, status="running", stage="encoding", progress=0.6)
+    dismissed = int(exporter.create_export_job(conn, pid, "png", {"destination": "local"})["id"])
+    conn.execute("UPDATE export_job SET dismissed = 1 WHERE id = ?", (dismissed,))
+
+    monkeypatch.setattr(exporter, "export_single_image", _fake_image_export(lambda progress: progress(0.5)))
+    assert exporter.resume_export_jobs(services, None) == [crashed]
+    services.work.drain()
+    assert exporter.get_export_job(conn, crashed)["status"] == "completed"
+
+
+def test_failed_export_queues_a_readable_drive_log_and_can_be_dismissed(
+    state: AppState, services: Services, sample_project_with_media: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = TestClient(
+        create_app(state.config, state), base_url="http://127.0.0.1", cookies={"triptych_session": state.config.token}
+    )
+    conn = services.catalog.conn()
+    pid = int(sample_project_with_media["id"])  # type: ignore[call-overload]
+
+    def explode(_progress: Callable[[float], None]) -> None:
+        raise exporter.ExportError("ffmpeg failed (1): moov atom not found")
+
+    monkeypatch.setattr(exporter, "export_single_image", _fake_image_export(explode))
+    job_id = int(client.post(f"/api/projects/{pid}/export", json={"format": "png", "settings": {}}).json()["id"])
+    services.work.drain()
+    assert exporter.get_export_job(conn, job_id)["status"] == "failed"
+
+    (payload,) = [json.loads(r["payload"]) for r in conn.execute("SELECT payload FROM sync_queue WHERE op = 'log'")]
+    assert payload["folder"] == exporter.LOG_FOLDER
+    assert payload["name"].endswith(f"_job{job_id}.txt")
+    assert "moov atom not found" in payload["content"]
+    assert "Format: png" in payload["content"]
+
+    assert client.post(f"/api/projects/exports/{job_id}/dismiss").status_code == 200
+    assert client.get("/api/projects/exports").json() == []
+
+    pending = int(exporter.create_export_job(conn, pid, "png", {})["id"])
+    assert client.post(f"/api/projects/exports/{pending}/dismiss").status_code == 409
+
+
+def test_video_project_export_plays_trimmed_clips_and_images_back_to_back(
+    services: Services, library: Path, tmp_path: Path
+) -> None:
+    sub = library / "TrackExport"
+    sub.mkdir(parents=True, exist_ok=True)
+    _make_color_segments_video(sub / "a.mp4", [("0xdd2020", 1.0), ("0x20dd20", 1.0), ("0x2020dd", 1.0)], tone_hz=440)
+    _make_color_segments_video(sub / "b.mp4", [("0xdddd20", 2.0)])
+    Image.new("RGB", (160, 90), (240, 240, 240)).save(sub / "still.png")
+    a = _insert_local_media(
+        services,
+        "TrackExport/a.mp4",
+        media_type="video",
+        width=160,
+        height=90,
+        duration_ms=3000,
+        size_bytes=(sub / "a.mp4").stat().st_size,
+    )
+    b = _insert_local_media(
+        services,
+        "TrackExport/b.mp4",
+        media_type="video",
+        width=160,
+        height=90,
+        duration_ms=2000,
+        size_bytes=(sub / "b.mp4").stat().st_size,
+    )
+    still = _insert_local_media(
+        services,
+        "TrackExport/still.png",
+        media_type="image",
+        width=160,
+        height=90,
+        size_bytes=(sub / "still.png").stat().st_size,
+    )
+
+    conn = services.catalog.conn()
+    proj = projects.create_project(conn, "Cut", width=160, height=90, gap=0, margin=0)
+    track = int(proj["slides"][0]["panels"][0]["id"])
+    proj = projects.add_clips(conn, int(proj["id"]), track, [a, still, b])
+    first, image, _last = (int(c["id"]) for c in proj["slides"][0]["panels"][0]["clips"])
+    projects.update_clip(conn, int(proj["id"]), first, {"in_point": 1.0, "out_point": 2.0})
+    proj = projects.update_clip(conn, int(proj["id"]), image, {"duration": 1.0})
+    assert proj["total_duration"] == 4.0
+
+    out = tmp_path / "cut.mp4"
+    exporter.export_video_slideshow(services, proj, out, resolution="canvas", fps=10)
+    assert abs(_probe_duration(out) - 4.0) < 0.25
+    green, white, yellow = (_rgb_pixel(_extract_frame_rgb(out, t), (80, 45)) for t in (0.5, 1.5, 3.0))
+    assert green[1] > 160 and green[0] < 100, green
+    assert min(white) > 200, white
+    assert yellow[0] > 160 and yellow[1] > 160 and yellow[2] < 100, yellow
+    assert _audio_tone_power(out, 0.1, 0.8, 440.0) > 0.025
+    assert _audio_tone_power(out, 2.2, 0.6, 440.0) < 0.005

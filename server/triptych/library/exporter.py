@@ -11,28 +11,35 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
 import time
+import traceback
 import zipfile
 from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 from PIL import Image, ImageOps
 
-from triptych.catalog.db import Connection
-from triptych.config import Config, normalize_host_path
+from triptych.catalog.db import Connection, DatabaseError, transaction
+from triptych.config import normalize_host_path
 from triptych.contained import UnsafePathError, open_contained, open_contained_fd
 from triptych.drive.client import DriveError, DriveNotFoundError
 from triptych.drive.downloader import FetchCancelledError, fetch_blob
+from triptych.drive.outbox import enqueue
+from triptych.jobs import Priority
 from triptych.library import projects
 from triptych.media import imaging
-from triptych.session import Services
+
+if TYPE_CHECKING:
+    from triptych.config import Config
+    from triptych.session import Services
 
 log = logging.getLogger(__name__)
 
@@ -196,6 +203,8 @@ def suggest_export_formats(project: dict[str, Any]) -> dict[str, Any]:
     slides = project.get("slides", [])
     has_video = False
     total_slides = len(slides)
+    if project.get("kind") == "video":
+        return {"suggested": "mp4", "available": ["mp4", "webm"], "has_video": True, "total_slides": total_slides}
 
     for s in slides:
         for pa in s.get("panels", []):
@@ -547,7 +556,6 @@ def _open_ffmpeg_input(
 def _run_subprocess(
     cmd: list[str],
     *,
-    timeout: float = 180.0,
     pass_fds: tuple[int, ...] = (),
     check_cancelled: Callable[[], None] | None = None,
     capture_stdout: bool = False,
@@ -582,15 +590,10 @@ def _run_subprocess(
         t_err.start()
         threads.append(t_err)
 
-    deadline = time.monotonic() + timeout
     try:
         while proc.poll() is None:
             if check_cancelled is not None:
                 check_cancelled()
-            if time.monotonic() > deadline:
-                proc.kill()
-                proc.wait()
-                raise ExportError("ffmpeg timed out")
             time.sleep(0.05)
     except ExportCancelledError:
         with contextlib.suppress(OSError):
@@ -631,7 +634,7 @@ def _probe_video_source(
                 "json",
                 inp.spec,
             ]
-            raw = _run_subprocess(cmd, timeout=30.0, pass_fds=fds, capture_stdout=True)
+            raw = _run_subprocess(cmd, pass_fds=fds, capture_stdout=True)
     except (ExportError, FileNotFoundError, RuntimeError, OSError, UnsafePathError):
         return _VideoProbe(has_audio=False, duration=None)
 
@@ -673,7 +676,6 @@ def _extract_video_frame_from_source(
                 try:
                     out = _run_subprocess(
                         [*base, "-ss", f"{time_s:.3f}", "-i", inp.spec, *tail],
-                        timeout=30.0,
                         pass_fds=fds,
                         capture_stdout=True,
                     )
@@ -683,7 +685,6 @@ def _extract_video_frame_from_source(
                     pass
             out = _run_subprocess(
                 [*base, "-i", inp.spec, *tail],
-                timeout=30.0,
                 pass_fds=fds,
                 capture_stdout=True,
             )
@@ -1139,7 +1140,7 @@ def _extract_loop_subclip(
             str(fps),
             str(dest),
         ]
-        _run_subprocess(cmd, timeout=180.0, pass_fds=fds, check_cancelled=check_cancelled)
+        _run_subprocess(cmd, pass_fds=fds, check_cancelled=check_cancelled)
     return dest
 
 
@@ -1277,7 +1278,7 @@ def _render_video_slide_clip(
             "+faststart",
             str(clip_path),
         ]
-        _run_subprocess(cmd, timeout=180.0, check_cancelled=check_cancelled)
+        _run_subprocess(cmd, check_cancelled=check_cancelled)
         return clip_path, slide_duration
 
     audio_schedule = compute_slide_audio_schedule(
@@ -1451,9 +1452,232 @@ def _render_video_slide_clip(
             "+faststart",
             str(clip_path),
         ]
-        _run_subprocess(cmd, timeout=240.0, pass_fds=tuple(pass_fds), check_cancelled=check_cancelled)
+        _run_subprocess(cmd, pass_fds=tuple(pass_fds), check_cancelled=check_cancelled)
 
     return clip_path, slide_duration
+
+
+_AUDIO_OUT = ["-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k"]
+_AUDIO_FORMAT = "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo"
+_SILENCE = "anullsrc=channel_layout=stereo:sample_rate=44100"
+
+
+def _even(n: int) -> int:
+    return n + (n % 2)
+
+
+def _video_out(crf: str, fps: int) -> list[str]:
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", crf, "-pix_fmt", "yuv420p", "-r", str(fps)]
+
+
+def _still_panel_image(
+    services: Services,
+    clip: dict[str, Any],
+    rect: PanelRect,
+    *,
+    fit: str,
+    focal_x: float,
+    focal_y: float,
+    bg_rgb: tuple[int, int, int],
+) -> Image.Image:
+    canvas = Image.new("RGB", (_even(rect.width), _even(rect.height)), bg_rgb)
+    media = clip.get("media")
+    if media is None or clip.get("media_id") is None:
+        return canvas
+    imaging.register_openers()
+    try:
+        with open_media_stream(services, int(clip["media_id"])) as stream, Image.open(stream) as pil_img:
+            fitted = fit_image_to_panel(
+                ImageOps.exif_transpose(pil_img),
+                rect.width,
+                rect.height,
+                fit=fit,
+                focal_x=focal_x,
+                focal_y=focal_y,
+                bg_color=bg_rgb,
+            )
+            canvas.paste(fitted, (0, 0))
+    except (FileNotFoundError, RuntimeError, UnsafePathError, OSError, SyntaxError, ValueError):
+        log.info("could not read image %s for export", clip.get("media_id"))
+    return canvas
+
+
+def _render_clip_segment(
+    services: Services,
+    clip: dict[str, Any],
+    rect: PanelRect,
+    dest: Path,
+    *,
+    fit: str,
+    focal_x: float,
+    focal_y: float,
+    bg_rgb: tuple[int, int, int],
+    fps: int,
+    crf: str,
+    range_server: _MediaRangeServer,
+    check_cancelled: Callable[[], None] | None,
+) -> Path:
+    duration = max(0.1, float(clip["duration"]))
+    dur = f"{duration:.6f}"
+    media = clip.get("media")
+    src: _MediaSource | None = None
+    if media is not None and media.get("type") == "video" and clip.get("media_id") is not None:
+        with contextlib.suppress(FileNotFoundError):
+            src = _lookup_media_source(services, int(clip["media_id"]))
+
+    if src is None:
+        still = dest.with_suffix(".png")
+        _still_panel_image(services, clip, rect, fit=fit, focal_x=focal_x, focal_y=focal_y, bg_rgb=bg_rgb).save(
+            still, format="PNG"
+        )
+        cmd = [
+            ffmpeg_bin(),
+            *("-y", "-v", "error", "-nostdin"),
+            *("-loop", "1", "-framerate", str(fps), "-t", dur, "-i", str(still)),
+            *("-f", "lavfi", "-t", dur, "-i", _SILENCE),
+            *("-map", "0:v", "-map", "1:a"),
+            *_video_out(crf, fps),
+            *_AUDIO_OUT,
+            *("-t", dur, str(dest)),
+        ]
+        _run_subprocess(cmd, check_cancelled=check_cancelled)
+        return dest
+
+    bg_hex = _ffmpeg_hex_color(bg_rgb)
+    even_w, even_h = _even(rect.width), _even(rect.height)
+    pad_even = f",pad={even_w}:{even_h}:0:0:color={bg_hex}" if (even_w, even_h) != (rect.width, rect.height) else ""
+    v_filter = (
+        f"[0:v]{_panel_fit_filter(rect, fit, focal_x, focal_y, bg_hex)}{pad_even},fps={fps},setpts=PTS-STARTPTS,"
+        f"tpad=stop_mode=clone:stop_duration={dur},trim=duration={dur},setpts=PTS-STARTPTS,format=yuv420p[vout]"
+    )
+    audible = not clip.get("muted") and _probe_video_source(services, src, range_server).has_audio
+    with _open_ffmpeg_input(services, src, range_server) as inp:
+        fds = (inp.fd,) if inp.fd is not None else ()
+        cmd = [ffmpeg_bin(), "-y", "-v", "error", "-nostdin"]
+        in_point = float(clip.get("in_point") or 0.0)
+        if in_point > 0:
+            cmd += ["-ss", f"{in_point:.6f}"]
+        cmd += ["-t", dur, "-i", inp.spec]
+        if audible:
+            a_filter = f"[0:a]{_AUDIO_FORMAT},asetpts=PTS-STARTPTS,apad=whole_dur={dur},atrim=0:{dur}[aout]"
+        else:
+            cmd += ["-f", "lavfi", "-t", dur, "-i", _SILENCE]
+            a_filter = f"[1:a]{_AUDIO_FORMAT},atrim=0:{dur}[aout]"
+        cmd += [
+            *("-filter_complex", f"{v_filter};{a_filter}", "-map", "[vout]", "-map", "[aout]"),
+            *_video_out(crf, fps),
+            *_AUDIO_OUT,
+            *("-t", dur, str(dest)),
+        ]
+        _run_subprocess(cmd, pass_fds=fds, check_cancelled=check_cancelled)
+    return dest
+
+
+def _concat_copy(parts: Sequence[Path], dest: Path, check_cancelled: Callable[[], None] | None) -> Path:
+    if len(parts) == 1:
+        return parts[0]
+    listing = dest.with_suffix(".txt")
+    with listing.open("w", encoding="utf-8") as f:
+        for part in parts:
+            escaped = str(part.resolve()).replace("'", "'\\''")
+            f.write(f"file '{escaped}'\n")
+    cmd = [
+        ffmpeg_bin(),
+        *("-y", "-v", "error", "-nostdin", "-f", "concat", "-safe", "0", "-i", str(listing)),
+        *("-c", "copy", str(dest)),
+    ]
+    _run_subprocess(cmd, check_cancelled=check_cancelled)
+    return dest
+
+
+def _render_track_scene_clip(
+    services: Services,
+    project: dict[str, Any],
+    slide: dict[str, Any],
+    slide_idx: int,
+    *,
+    target_w: int,
+    target_h: int,
+    scale: float,
+    fps: int,
+    crf: str,
+    temp_dir: Path,
+    range_server: _MediaRangeServer,
+    check_cancelled: Callable[[], None] | None,
+) -> tuple[Path, float]:
+    gap = max(0, round(int(project["gap"]) * scale))
+    margin = max(0, round(int(project["margin"]) * scale))
+    bg_rgb = parse_hex_color(str(project.get("bg_color", "#000000")))
+    default_fit = str(project.get("default_fit", "cover"))
+    scene_dur = max(0.1, float(slide.get("effective_duration") or project.get("default_image_duration") or 5.0))
+    dur = f"{scene_dur:.6f}"
+
+    tracks: list[tuple[PanelRect, Path]] = []
+    for pa in slide.get("panels", []):
+        clips: list[dict[str, Any]] = pa.get("clips") or []
+        if not clips:
+            continue
+        rect = compute_panel_rect(target_w, target_h, gap, margin, pa.get("geometry", {}))
+        parts = [
+            _render_clip_segment(
+                services,
+                clip,
+                rect,
+                temp_dir / f"seg_{slide_idx:03d}_{int(pa['panel_index']):02d}_{k:03d}.mp4",
+                fit=str(pa.get("fit") or default_fit),
+                focal_x=float(pa.get("focal_x", 0.5)),
+                focal_y=float(pa.get("focal_y", 0.5)),
+                bg_rgb=bg_rgb,
+                fps=fps,
+                crf=crf,
+                range_server=range_server,
+                check_cancelled=check_cancelled,
+            )
+            for k, clip in enumerate(clips)
+        ]
+        track = _concat_copy(
+            parts, temp_dir / f"track_{slide_idx:03d}_{int(pa['panel_index']):02d}.mp4", check_cancelled
+        )
+        tracks.append((rect, track))
+
+    base_path = temp_dir / f"base_{slide_idx:03d}.png"
+    Image.new("RGB", (target_w, target_h), bg_rgb).save(base_path, format="PNG")
+    clip_path = temp_dir / f"clip_{slide_idx:03d}.mp4"
+    cmd = [ffmpeg_bin(), "-y", "-v", "error", "-nostdin"]
+    cmd += ["-loop", "1", "-framerate", str(fps), "-t", dur, "-i", str(base_path)]
+    for _rect, track in tracks:
+        cmd += ["-i", str(track)]
+    filters = [f"[0:v]scale={target_w}:{target_h},setsar=1,format=yuv420p[canvas0]"]
+    for k, (rect, _track) in enumerate(tracks):
+        filters.append(
+            f"[{k + 1}:v]crop={rect.width}:{rect.height}:0:0,setpts=PTS-STARTPTS,"
+            f"tpad=stop_mode=clone:stop_duration={dur},trim=duration={dur},setpts=PTS-STARTPTS,format=yuv420p[vp{k}]"
+        )
+        filters.append(f"[canvas{k}][vp{k}]overlay=x={rect.left}:y={rect.top}:eof_action=repeat[canvas{k + 1}]")
+    filters.append(f"[canvas{len(tracks)}]trim=duration={dur},setpts=PTS-STARTPTS,format=yuv420p[vout]")
+    if tracks:
+        labels: list[str] = []
+        for k in range(len(tracks)):
+            filters.append(f"[{k + 1}:a]{_AUDIO_FORMAT},asetpts=PTS-STARTPTS,apad=whole_dur={dur},atrim=0:{dur}[ap{k}]")
+            labels.append(f"[ap{k}]")
+        if len(labels) == 1:
+            filters.append(f"{labels[0]}acopy[aout]")
+        else:
+            filters.append(
+                f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:dropout_transition=0:normalize=0,"
+                "alimiter=limit=0.95[aout]"
+            )
+    else:
+        cmd += ["-f", "lavfi", "-t", dur, "-i", _SILENCE]
+        filters.append(f"[1:a]{_AUDIO_FORMAT},atrim=0:{dur}[aout]")
+    cmd += [
+        *("-filter_complex", ";".join(filters), "-map", "[vout]", "-map", "[aout]"),
+        *_video_out(crf, fps),
+        *_AUDIO_OUT,
+        *("-t", dur, "-movflags", "+faststart", str(clip_path)),
+    ]
+    _run_subprocess(cmd, check_cancelled=check_cancelled)
+    return clip_path, scene_dur
 
 
 def _encode_final_video_args(video_format: str, quality: str, fps: int, threads: int) -> list[str]:
@@ -1541,10 +1765,11 @@ def export_video_slideshow(
         slide_clips: list[tuple[Path, float]] = []
         total_slides = len(slides)
 
+        render_scene = _render_track_scene_clip if project.get("kind") == "video" else _render_video_slide_clip
         for i, slide in enumerate(slides):
             last_progress = (i / total_slides) * 0.8
             check_cancelled()
-            clip_path, dur = _render_video_slide_clip(
+            clip_path, dur = render_scene(
                 services,
                 project,
                 slide,
@@ -1580,7 +1805,7 @@ def export_video_slideshow(
                     *_encode_final_video_args(video_format, quality, fps, services.lanes.export_threads()),
                     str(out_path),
                 ]
-                _run_subprocess(cmd, timeout=240.0, check_cancelled=check_cancelled)
+                _run_subprocess(cmd, check_cancelled=check_cancelled)
         elif crossfade_sec > 0.0:
             cmd = [ffmpeg_bin(), "-y", "-v", "error", "-nostdin"]
             for clip_path, _ in slide_clips:
@@ -1618,7 +1843,7 @@ def export_video_slideshow(
                 *_encode_final_video_args(video_format, quality, fps, services.lanes.export_threads()),
                 str(out_path),
             ]
-            _run_subprocess(cmd, timeout=300.0, check_cancelled=check_cancelled)
+            _run_subprocess(cmd, check_cancelled=check_cancelled)
         else:
             concat_list_file = temp_dir / "concat_list.txt"
             with concat_list_file.open("w", encoding="utf-8") as f:
@@ -1661,7 +1886,7 @@ def export_video_slideshow(
                     *_encode_final_video_args(video_format, quality, fps, services.lanes.export_threads()),
                     str(out_path),
                 ]
-            _run_subprocess(concat_cmd, timeout=240.0, check_cancelled=check_cancelled)
+            _run_subprocess(concat_cmd, check_cancelled=check_cancelled)
 
         if progress_cb:
             progress_cb(1.0)
@@ -1810,9 +2035,10 @@ def list_export_jobs(services: Services, limit: int = 100) -> list[dict[str, Any
     conn = services.catalog.conn()
     rows = conn.execute(
         """
-        SELECT j.id, j.project_id, p.name AS project_name, j.format, j.status, j.progress, j.output_path, j.error,
-               j.created_at, j.updated_at
+        SELECT j.id, j.project_id, p.name AS project_name, j.format, j.status, j.stage, j.progress, j.output_path,
+               j.error, j.created_at, j.updated_at
         FROM export_job j JOIN project p ON p.id = j.project_id
+        WHERE j.dismissed = 0
         ORDER BY j.created_at DESC, j.id DESC
         LIMIT ?
         """,
@@ -1895,8 +2121,97 @@ def update_export_job(
 
 
 def cancel_export_job(conn: Connection, job_id: int) -> dict[str, Any]:
-    update_export_job(conn, job_id, status="cancelled")
+    job = get_export_job(conn, job_id)
+    if job["status"] in ("pending", "running"):
+        update_export_job(conn, job_id, status="cancelled")
     return get_export_job(conn, job_id)
+
+
+class ExportStillRunningError(ExportError):
+    pass
+
+
+def dismiss_export_job(conn: Connection, job_id: int) -> None:
+    job = get_export_job(conn, job_id)
+    if job["status"] in ("pending", "running"):
+        raise ExportStillRunningError("Cancel the export before dismissing it")
+    conn.execute("UPDATE export_job SET dismissed = 1 WHERE id = ?", (job_id,))
+
+
+def exports_dir(services: Services) -> Path:
+    return services.catalog.path.parent / "exports"
+
+
+def resume_export_jobs(services: Services, config: Config | None) -> list[int]:
+    conn = services.catalog.conn()
+    with transaction(conn):
+        conn.execute("UPDATE export_job SET status = 'pending', stage = NULL, progress = 0.0 WHERE status = 'running'")
+        ids = [
+            int(r["id"])
+            for r in conn.execute("SELECT id FROM export_job WHERE status = 'pending' AND dismissed = 0 ORDER BY id")
+        ]
+    for job_id in ids:
+        submit_export_job(services, job_id, config)
+    return ids
+
+
+def submit_export_job(services: Services, job_id: int, config: Config | None) -> None:
+    out_dir = exports_dir(services)
+    services.work.submit(
+        f"export-{job_id}",
+        Priority.USER_JOB,
+        lambda: run_export_job(services, job_id, out_dir, config=config),
+    )
+
+
+def _requeue_interrupted(services: Services, job_id: int) -> None:
+    with contextlib.suppress(DatabaseError, RuntimeError):
+        services.catalog.conn().execute(
+            "UPDATE export_job SET status = 'pending', stage = NULL, progress = 0.0 "
+            "WHERE id = ? AND status = 'running'",
+            (job_id,),
+        )
+
+
+LOG_FOLDER = "Triptych Logs"
+
+
+def failure_log_text(job: dict[str, Any], project: dict[str, Any] | None, error: BaseException, at: float) -> str:
+    when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(at))
+    lines = [
+        "Triptych export failure",
+        "",
+        f"Time: {when}",
+        f"Computer: {socket.gethostname()}",
+        f"Export job: {job['id']}",
+        f"Format: {job['format']}",
+        f"Stage: {job.get('stage') or 'starting'}",
+        f"Settings: {json.dumps(job.get('settings') or {}, sort_keys=True)}",
+    ]
+    if project is not None:
+        lines += [
+            f"Project: {project.get('name')} (id {project.get('id')}, {project.get('kind', 'slides')})",
+            f"Sections: {len(project.get('slides', []))}",
+            f"Length: {float(project.get('total_duration') or 0):.1f}s",
+        ]
+    lines += ["", f"Error: {type(error).__name__}: {error}", "", "Traceback:"]
+    lines += "".join(traceback.format_exception(error)).rstrip().splitlines()
+    return "\n".join(lines) + "\n"
+
+
+def queue_failure_log(
+    conn: Connection, job: dict[str, Any], project: dict[str, Any] | None, error: BaseException
+) -> None:
+    at = time.time()
+    stamp = time.strftime("%Y-%m-%d_%H-%M-%S", time.gmtime(at))
+    host = _safe_filename_stem(socket.gethostname(), "computer")
+    enqueue(
+        conn,
+        "log",
+        folder=LOG_FOLDER,
+        name=f"export-failure_{stamp}Z_{host}_job{job['id']}.txt",
+        content=failure_log_text(job, project, error, at),
+    )
 
 
 def _export_filename(project: dict[str, Any], fmt: str, settings: dict[str, Any]) -> tuple[str, str]:
@@ -1924,6 +2239,10 @@ def project_media_ids(project: dict[str, Any]) -> list[int]:
             mid = panel.get("media_id")
             if mid is not None and not panel.get("source_deleted"):
                 found[int(mid)] = None
+            clips: list[dict[str, Any]] = panel.get("clips") or []
+            for clip in clips:
+                if clip.get("media_id") is not None and not clip.get("source_deleted"):
+                    found[int(clip["media_id"])] = None
     return list(found)
 
 
@@ -1978,18 +2297,20 @@ def run_export_job(
 ) -> None:
     conn = services.catalog.conn()
     job = get_export_job(conn, job_id)
-    if job["status"] == "cancelled":
+    if job["status"] != "pending" or services.stopping.is_set():
         return
 
     update_export_job(conn, job_id, status="running", progress=0.05)
     pid = int(job["project_id"])
-    project = projects.get_project(conn, pid)
+    project: dict[str, Any] | None = None
     fmt = str(job["format"]).lower()
     settings = job.get("settings", {})
 
     floor = 0.05
 
     def is_cancelled() -> bool:
+        if services.stopping.is_set():
+            return True
         cur = services.catalog.conn().execute("SELECT status FROM export_job WHERE id = ?", (job_id,)).fetchone()
         return bool(cur and cur["status"] == "cancelled")
 
@@ -2001,6 +2322,7 @@ def run_export_job(
 
     out_file: Path | None = None
     try:
+        project = projects.get_project(conn, pid)
         update_export_job(conn, job_id, stage="preparing")
         fetched = prepare_media(
             services,
@@ -2092,14 +2414,17 @@ def run_export_job(
         if cur and cur["status"] == "cancelled":
             raise ExportCancelledError("Export cancelled by user")
         update_export_job(conn, job_id, status="completed", progress=1.0, output_path=final_output)
-    except ExportCancelledError:
-        if out_file is not None:
-            with contextlib.suppress(OSError):
-                out_file.unlink(missing_ok=True)
-        update_export_job(conn, job_id, status="cancelled")
     except Exception as exc:
         if out_file is not None:
             with contextlib.suppress(OSError):
                 out_file.unlink(missing_ok=True)
-        log.exception("Export job %d failed", job_id)
-        update_export_job(conn, job_id, status="failed", error=str(exc))
+        if services.stopping.is_set():
+            log.info("Export job %d paused until Triptych is next unlocked", job_id)
+            _requeue_interrupted(services, job_id)
+        elif isinstance(exc, ExportCancelledError):
+            update_export_job(conn, job_id, status="cancelled")
+        else:
+            log.exception("Export job %d failed", job_id)
+            with transaction(conn):
+                update_export_job(conn, job_id, status="failed", error=str(exc))
+                queue_failure_log(conn, get_export_job(conn, job_id), project, exc)

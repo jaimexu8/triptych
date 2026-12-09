@@ -6,11 +6,11 @@ import pytest
 
 from conftest import PASSPHRASE, FakeClock
 from triptych.config import Config
-from triptych.drive.fake import FakeDrive
+from triptych.drive.fake import ROOT_ID, FakeDrive
 from triptych.drive.projects_shared import PREFIX as PROJECT_PREFIX
 from triptych.drive.props import decode_important, decode_tags
 from triptych.drive.shared import DEFINITIONS
-from triptych.library import actions, projects, tags
+from triptych.library import actions, exporter, projects, tags
 from triptych.session import AppState, Services
 
 
@@ -323,3 +323,21 @@ def test_drive_project_delete_removes_appdata(srv: Services, drive: FakeDrive) -
     projects.delete_project(srv.catalog.conn(), created["id"])
     flush(srv)
     assert not any(name.startswith(PROJECT_PREFIX) for name in drive.appdata)
+
+
+def test_export_failure_logs_land_as_text_files_in_one_drive_folder(srv: Services, drive: FakeDrive) -> None:
+    conn = srv.catalog.conn()
+    project = projects.get_project(conn, projects.create_project(conn, "Movie")["id"])
+    for job_id in (7, 8):
+        job = {"id": job_id, "format": "mp4", "stage": "encoding", "settings": {"fps": 30}}
+        exporter.queue_failure_log(conn, job, project, exporter.ExportError(f"ffmpeg failed for job {job_id}"))
+    flush(srv)
+
+    (folder,) = [f for f in drive.list_all() if f.name == exporter.LOG_FOLDER]
+    assert folder.parent == ROOT_ID and folder.is_folder
+    logs = sorted((f for f in drive.list_all() if f.parent == folder.id), key=lambda f: f.name)
+    assert [f.name.endswith(f"_job{n}.txt") for f, n in zip(logs, (7, 8), strict=True)] == [True, True]
+    text = drive.download(logs[0].id, 0, logs[0].size - 1).decode("utf-8")
+    assert "Export job: 7" in text
+    assert "Project: Movie" in text
+    assert "ExportError: ffmpeg failed for job 7" in text

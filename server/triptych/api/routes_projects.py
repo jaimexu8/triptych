@@ -11,9 +11,8 @@ from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
 from triptych.api.http import NO_STORE
 from triptych.config import OutsideMountError
 from triptych.drive.client import DriveError, DriveNotFoundError
-from triptych.jobs import Priority
-from triptych.library import auto_place, exporter, projects
-from triptych.library.projects import Fit, LayoutPreset, PickOrder, Rect
+from triptych.library import actions, auto_place, exporter, projects
+from triptych.library.projects import Fit, LayoutPreset, PickOrder, ProjectKind, Rect
 
 router = APIRouter(prefix="/api/projects", dependencies=[RequireUnlocked])
 
@@ -67,6 +66,7 @@ class LayoutBody(BaseModel):
 
 class CreateProjectBody(BaseModel):
     name: Name
+    kind: ProjectKind = "video"
     width: CanvasSide = 1920
     height: CanvasSide = 1080
     bg_color: Color = "#000000"
@@ -181,6 +181,28 @@ class FillSlideBody(BaseModel):
 
 class AddMediaBody(BaseModel):
     media_ids: MediaIds
+
+
+class AddClipsBody(BaseModel):
+    panel_id: Id
+    media_ids: Annotated[list[Id], Field(min_length=1, max_length=1000)]
+    position: Annotated[int, Field(ge=0)] | None = None
+
+
+class UpdateClipBody(BaseModel):
+    in_point: Annotated[float, Field(ge=0)] | None = None
+    out_point: Annotated[float, Field(ge=0)] | None = None
+    duration: Annotated[float, Field(gt=0, le=3600)] | None = None
+    muted: bool | None = None
+
+
+class MoveClipBody(BaseModel):
+    panel_id: Id
+    position: Annotated[int, Field(ge=0)]
+
+
+class SplitClipBody(BaseModel):
+    at: Annotated[float, Field(gt=0)]
 
 
 class SaveCustomLayoutBody(BaseModel):
@@ -325,6 +347,48 @@ def remove_from_tray_endpoint(project_id: int, tray_id: int, services: ServicesD
         return projects.remove_from_tray(services.catalog.conn(), project_id, tray_id)
 
 
+@router.post("/{project_id}/clips")
+def add_clips_endpoint(project_id: int, body: AddClipsBody, services: ServicesDep) -> dict[str, Any]:
+    with services.edits:
+        return projects.add_clips(services.catalog.conn(), project_id, body.panel_id, body.media_ids, body.position)
+
+
+@router.patch("/{project_id}/clips/{clip_id}")
+def update_clip_endpoint(project_id: int, clip_id: int, body: UpdateClipBody, services: ServicesDep) -> dict[str, Any]:
+    with services.edits:
+        return projects.update_clip(services.catalog.conn(), project_id, clip_id, body.model_dump(exclude_unset=True))
+
+
+@router.post("/{project_id}/clips/{clip_id}/move")
+def move_clip_endpoint(project_id: int, clip_id: int, body: MoveClipBody, services: ServicesDep) -> dict[str, Any]:
+    with services.edits:
+        return projects.move_clip(services.catalog.conn(), project_id, clip_id, body.panel_id, body.position)
+
+
+@router.post("/{project_id}/clips/{clip_id}/split")
+def split_clip_endpoint(project_id: int, clip_id: int, body: SplitClipBody, services: ServicesDep) -> dict[str, Any]:
+    with services.edits:
+        return projects.split_clip(services.catalog.conn(), project_id, clip_id, body.at)
+
+
+@router.delete("/{project_id}/clips/{clip_id}")
+def delete_clip_endpoint(project_id: int, clip_id: int, services: ServicesDep) -> dict[str, Any]:
+    with services.edits:
+        return projects.delete_clip(services.catalog.conn(), project_id, clip_id)
+
+
+@router.post("/{project_id}/undo")
+def undo_project_endpoint(project_id: int, services: ServicesDep) -> dict[str, Any]:
+    result = actions.undo_project(services, project_id)
+    return {"result": result, "project": projects.get_project(services.catalog.conn(), project_id)}
+
+
+@router.post("/{project_id}/redo")
+def redo_project_endpoint(project_id: int, services: ServicesDep) -> dict[str, Any]:
+    result = actions.redo_project(services, project_id)
+    return {"result": result, "project": projects.get_project(services.catalog.conn(), project_id)}
+
+
 @router.post("/{project_id}/auto-place/preview")
 def auto_place_preview_endpoint(project_id: int, body: AutoPlacePreviewBody, services: ServicesDep) -> dict[str, Any]:
     return auto_place.preview_auto_place(
@@ -430,20 +494,13 @@ def start_export_endpoint(
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    exports_dir = services.catalog.path.parent / "exports"
     try:
-        exporter.resolve_export_destination(services, body.settings, exports_dir, st.config)
+        exporter.resolve_export_destination(services, body.settings, exporter.exports_dir(services), st.config)
     except (exporter.ExportError, ValueError, OutsideMountError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     job = exporter.create_export_job(conn, project_id, body.format, body.settings)
-    job_id = int(job["id"])
-
-    services.work.submit(
-        f"export-{job_id}",
-        Priority.USER_JOB,
-        lambda: exporter.run_export_job(services, job_id, exports_dir, config=st.config),
-    )
+    exporter.submit_export_job(services, int(job["id"]), st.config)
     return job
 
 
@@ -469,6 +526,15 @@ def cancel_export_job_endpoint(
         return exporter.cancel_export_job(conn, job_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/exports/{job_id}/dismiss")
+def dismiss_export_job_endpoint(job_id: int, services: ServicesDep) -> dict[str, Any]:
+    try:
+        exporter.dismiss_export_job(services.catalog.conn(), job_id)
+    except exporter.ExportStillRunningError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"dismissed": True, "id": job_id}
 
 
 _EXPORT_MIME_TYPES = {

@@ -31,6 +31,7 @@ from triptych.contained import (
     write_contained,
 )
 from triptych.drive.outbox import enqueue, pending_id
+from triptych.drive.projects_shared import queue_project, queue_project_delete
 from triptych.drive.props import IMPORTANT_KEY, encode_tags
 from triptych.drive.shared import uids_for
 from triptych.library import tags
@@ -140,6 +141,10 @@ def project_snapshot(conn: Connection, project_id: int) -> State | None:
         "tray": rows(
             "SELECT t.* FROM slide_tray t JOIN slide s ON s.id = t.slide_id WHERE s.project_id = ? ORDER BY t.id"
         ),
+        "clips": rows(
+            "SELECT c.* FROM clip c JOIN panel pa ON pa.id = c.panel_id JOIN slide s ON s.id = pa.slide_id "
+            "WHERE s.project_id = ? ORDER BY c.id"
+        ),
     }
 
 
@@ -164,11 +169,14 @@ def _insert_rows(conn: Connection, table: str, rows: list[State], *, upsert: boo
 
 def _restore_project(conn: Connection, project_id: int, state: State | None) -> None:
     if state is None:
+        uid = conn.execute("SELECT uid FROM project WHERE id = ?", (project_id,)).fetchone()
         conn.execute("DELETE FROM project WHERE id = ?", (project_id,))
+        queue_project_delete(conn, str(uid["uid"]) if uid and uid["uid"] else None)
         return
     panels: list[State] = state["panels"]
     tray: list[State] = state["tray"]
-    referenced = sorted({int(r["media_id"]) for r in [*panels, *tray] if r["media_id"] is not None})
+    clips: list[State] = state.get("clips", [])
+    referenced = sorted({int(r["media_id"]) for r in [*panels, *tray, *clips] if r["media_id"] is not None})
     alive = {
         int(r["id"])
         for r in conn.execute(
@@ -180,6 +188,9 @@ def _restore_project(conn: Connection, project_id: int, state: State | None) -> 
     _insert_rows(conn, "slide", state["slides"])
     _insert_rows(conn, "panel", [{**r, "media_id": r["media_id"] if r["media_id"] in alive else None} for r in panels])
     _insert_rows(conn, "slide_tray", [r for r in tray if r["media_id"] in alive])
+    _insert_rows(conn, "clip", [{**r, "media_id": r["media_id"] if r["media_id"] in alive else None} for r in clips])
+    conn.execute("UPDATE project SET updated_at = ?, published = 0 WHERE id = ?", (int(time.time() * 1000), project_id))
+    queue_project(conn, project_id)
 
 
 def describe(action: str, count: int) -> str:
@@ -1589,3 +1600,43 @@ def undo_to(services: Services, target_batch_id: str) -> list[dict[str, Any]]:
         (target[0],),
     ).fetchall()
     return [undo_batch(services, b["batch_id"]) for b in batches]
+
+
+_PROJECT_ENTRY = "action = 'project_edit' AND json_extract(coalesce(before_state, after_state), '$.project_id') = ?"
+
+
+def project_history(conn: Connection, project_id: int) -> dict[str, bool]:
+    row = conn.execute(
+        f"""
+        SELECT EXISTS (SELECT 1 FROM action_log WHERE undone = 0 AND {_PROJECT_ENTRY}) AS can_undo,
+               EXISTS (SELECT 1 FROM action_log WHERE undone = 1 AND {_PROJECT_ENTRY}) AS can_redo
+        """,
+        (project_id, project_id),
+    ).fetchone()
+    return {"can_undo": bool(row["can_undo"]), "can_redo": bool(row["can_redo"])}
+
+
+@_serialized
+def undo_project(services: Services, project_id: int) -> dict[str, Any]:
+    row = (
+        services.catalog.conn()
+        .execute(
+            f"SELECT batch_id FROM action_log WHERE undone = 0 AND {_PROJECT_ENTRY} ORDER BY id DESC LIMIT 1",
+            (project_id,),
+        )
+        .fetchone()
+    )
+    return _run_batch(services, row["batch_id"] if row else "", undo=True)
+
+
+@_serialized
+def redo_project(services: Services, project_id: int) -> dict[str, Any]:
+    row = (
+        services.catalog.conn()
+        .execute(
+            f"SELECT batch_id FROM action_log WHERE undone = 1 AND {_PROJECT_ENTRY} ORDER BY id ASC LIMIT 1",
+            (project_id,),
+        )
+        .fetchone()
+    )
+    return _run_batch(services, row["batch_id"] if row else "", undo=False)

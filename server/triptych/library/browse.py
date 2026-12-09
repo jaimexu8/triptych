@@ -13,6 +13,15 @@ from triptych.library.archive_scope import (
     is_archived_path,
 )
 from triptych.library.search_compiler import compile_query
+from triptych.library.search_parser import (
+    AndNode,
+    FilterNode,
+    Node,
+    NotNode,
+    OrNode,
+    TextNode,
+    parse_query,
+)
 
 View = Literal["sources", "folder", "all", "recent", "important", "archive"]
 SortField = Literal[
@@ -169,18 +178,147 @@ def _media_where(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, .
     return base
 
 
-def _folder_where(q: BrowseQuery) -> tuple[str, tuple[object, ...]] | None:
-    if q.view == "important" and not q.search:
+def _collect_text_terms(node: Node) -> list[str]:
+    match node:
+        case TextNode(text, _quoted):
+            clean = text.strip()
+            return [clean] if clean else []
+        case AndNode(children) | OrNode(children):
+            terms: list[str] = []
+            for child in children:
+                terms.extend(_collect_text_terms(child))
+            return terms
+        case NotNode(_child):
+            return []
+        case _:
+            return []
+
+
+def _collect_positive_tag_refs(node: Node) -> list[tuple[str, str]]:
+    match node:
+        case FilterNode(field, op, value) if field in ("tag", "group") and op in (":", "=", "is"):
+            return [(field, value)]
+        case AndNode(children) | OrNode(children):
+            refs: list[tuple[str, str]] = []
+            for child in children:
+                refs.extend(_collect_positive_tag_refs(child))
+            return refs
+        case NotNode(_child):
+            return []
+        case _:
+            return []
+
+
+def _folder_name_match(search: str) -> tuple[str, tuple[object, ...]]:
+    terms = _collect_text_terms(parse_query(search))
+    if not terms:
+        return "0=1", ()
+    parts: list[str] = []
+    params: list[object] = []
+    # Every plain word must match the folder name (same AND rule as media search).
+    for term in terms:
+        parts.append("lower(f.name) LIKE ?")
+        params.append(term.lower() + "%")
+    return "(" + " AND ".join(parts) + ")", tuple(params)
+
+
+def _resolve_tag_ids(conn: Connection, field: str, value: str) -> list[int]:
+    leaf = value.replace(":", "/").strip("/").split("/")[-1]
+    if field == "tag":
+        rows = conn.execute("SELECT id FROM tag WHERE lower(name) = lower(?)", (leaf,)).fetchall()
+        return [int(r["id"]) for r in rows]
+    roots = conn.execute("SELECT id FROM tag_group WHERE lower(name) = lower(?)", (leaf,)).fetchall()
+    group_ids = [int(r["id"]) for r in roots]
+    queue = list(group_ids)
+    while queue:
+        gid = queue.pop(0)
+        for r in conn.execute("SELECT id FROM tag_group WHERE parent_id = ?", (gid,)).fetchall():
+            sub = int(r["id"])
+            if sub not in group_ids:
+                group_ids.append(sub)
+                queue.append(sub)
+    if not group_ids:
+        return []
+    placeholders = ",".join("?" * len(group_ids))
+    rows = conn.execute(f"SELECT id FROM tag WHERE group_id IN ({placeholders})", tuple(group_ids)).fetchall()
+    return [int(r["id"]) for r in rows]
+
+
+def _folder_tag_match(conn: Connection, search: str) -> tuple[str, tuple[object, ...]]:
+    refs = _collect_positive_tag_refs(parse_query(search))
+    tag_ids: list[int] = []
+    for ref_field, value in refs:
+        tag_ids.extend(_resolve_tag_ids(conn, ref_field, value))
+    if not tag_ids:
+        return "0=1", ()
+    uniq = sorted(set(tag_ids))
+    placeholders = ",".join("?" * len(uniq))
+    sql = f"EXISTS (SELECT 1 FROM folder_tag ft WHERE ft.folder_id = f.id AND ft.tag_id IN ({placeholders}))"
+    return sql, tuple(uniq)
+
+
+def _folder_search_match(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, ...]]:
+    s_where, s_params = compile_query(q.search, conn, q.folder_id)
+    name_sql, name_params = _folder_name_match(q.search)
+    tag_sql, tag_params = _folder_tag_match(conn, q.search)
+    # In folder view, any descendant hit makes a child navigable. Elsewhere, only the
+    # immediate parent of matching media (plus name/tag hits) to avoid flooding roots.
+    if q.view == "folder":
+        scope = (
+            "m.source = f.source AND (f.source = 'drive' OR m.local_folder_id IS f.local_folder_id) "
+            "AND (f.rel_path = '' OR (m.rel_path >= f.rel_path || '/' AND m.rel_path < f.rel_path || '0'))"
+        )
+        media_exists = (
+            "EXISTS (SELECT 1 FROM media m WHERE m.status != 'missing' AND NOT "
+            f"{archived_media()} AND {scope} AND ({s_where}))"
+        )
+    else:
+        media_exists = (
+            "EXISTS (SELECT 1 FROM media m WHERE m.folder_id = f.id AND m.status != 'missing' AND NOT "
+            f"{archived_media()} AND ({s_where}))"
+        )
+    sql = f"(({name_sql}) OR ({tag_sql}) OR ({media_exists}))"
+    return sql, (*name_params, *tag_params, *s_params)
+
+
+def _folder_scope(q: BrowseQuery) -> tuple[str, tuple[object, ...]] | None:
+    if q.view == "important":
         return f"f.important = 1 AND NOT {archived_folder()}", ()
     if q.view == "sources":
         return "f.parent_id IS NULL AND f.source = 'local'", ()
     if q.view == "folder" and not q.flat:
         return "f.parent_id = ? AND NOT (f.source = 'drive' AND f.rel_path = ?)", (q.folder_id, ARCHIVE_NAME)
+    if q.view == "all" and q.search:
+        return f"NOT {archived_folder()}", ()
     return None
 
 
+def _folder_where(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, ...]] | None:
+    if q.view == "recent":
+        return None
+    if q.view == "folder" and q.flat:
+        return None
+    scope = _folder_scope(q)
+    if scope is None:
+        return None
+    if not q.search:
+        if q.view == "all":
+            return None
+        return scope
+    match_sql, match_params = _folder_search_match(conn, q)
+    return f"({scope[0]}) AND ({match_sql})", (*scope[1], *match_params)
+
+
+def _folder_order_sql(q: BrowseQuery) -> tuple[str, tuple[object, ...]]:
+    base = folder_order(q.sort, q.desc)
+    if not q.search:
+        return base, ()
+    name_sql, name_params = _folder_name_match(q.search)
+    return f"CASE WHEN {name_sql} THEN 0 ELSE 1 END, {base}", name_params
+
+
 def counts(conn: Connection, q: BrowseQuery) -> tuple[int, int]:
-    fw = _folder_where(q)
+    fw = _folder_where(conn, q)
     mw = _media_where(conn, q)
     nf = conn.execute(f"SELECT count(*) FROM folder f WHERE {fw[0]}", fw[1]).fetchone()[0] if fw else 0
     nm = conn.execute(f"SELECT count(*) FROM media m WHERE {mw[0]}", mw[1]).fetchone()[0] if mw else 0
@@ -201,9 +339,10 @@ def _media_rows(conn: Connection, q: BrowseQuery, offset: int, limit: int, colum
 
 
 def _folder_rows(conn: Connection, q: BrowseQuery, offset: int, limit: int) -> list[Row]:
-    fw = _folder_where(q)
+    fw = _folder_where(conn, q)
     if fw is None or limit <= 0:
         return []
+    order_sql, order_params = _folder_order_sql(q)
     sql = (
         "SELECT f.id, f.name, f.rel_path, f.local_folder_id, lf.state AS source_state, "
         "(f.important = 1 OR EXISTS (SELECT 1 FROM folder a WHERE a.important = 1 AND a.source = f.source "
@@ -212,9 +351,9 @@ def _folder_rows(conn: Connection, q: BrowseQuery, offset: int, limit: int) -> l
         "(SELECT count(*) FROM folder_tag ft WHERE ft.folder_id = f.id) AS tag_count "
         "FROM folder f "
         f"LEFT JOIN local_folder lf ON lf.id = f.local_folder_id WHERE {fw[0]} "
-        f"ORDER BY {folder_order(q.sort, q.desc)} LIMIT ? OFFSET ?"
+        f"ORDER BY {order_sql} LIMIT ? OFFSET ?"
     )
-    return conn.execute(sql, (*fw[1], limit, offset)).fetchall()
+    return conn.execute(sql, (*fw[1], *order_params, limit, offset)).fetchall()
 
 
 def media_item(row: Row) -> dict[str, object]:
@@ -279,7 +418,7 @@ def _stage_ids(conn: Connection, table: str, ids: set[int]) -> None:
 def summarize(conn: Connection, q: BrowseQuery, sel: Selection) -> tuple[int, int]:
     nf, nm = counts(conn, q)
     mw = _media_where(conn, q)
-    fw = _folder_where(q)
+    fw = _folder_where(conn, q)
     conn.execute("BEGIN")
     try:
         _stage_ids(conn, "selected_media", sel.media)
@@ -316,7 +455,7 @@ def summarize(conn: Connection, q: BrowseQuery, sel: Selection) -> tuple[int, in
 
 def resolve(conn: Connection, q: BrowseQuery, sel: Selection) -> tuple[list[int], list[int]]:
     mw = _media_where(conn, q)
-    fw = _folder_where(q)
+    fw = _folder_where(conn, q)
     op = "NOT IN" if sel.all else "IN"
     conn.execute("BEGIN")
     try:
@@ -325,12 +464,13 @@ def resolve(conn: Connection, q: BrowseQuery, sel: Selection) -> tuple[list[int]
         folders: list[int] = []
         media: list[int] = []
         if fw is not None:
+            order_sql, order_params = _folder_order_sql(q)
             folders = [
                 int(r[0])
                 for r in conn.execute(
                     f"SELECT f.id FROM folder f WHERE {fw[0]} AND f.id {op} (SELECT id FROM temp.selected_folder) "
-                    f"ORDER BY {folder_order(q.sort, q.desc)}",
-                    fw[1],
+                    f"ORDER BY {order_sql}",
+                    (*fw[1], *order_params),
                 )
             ]
         if mw is not None:

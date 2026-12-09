@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type PointerEvent } from "react";
 import { CLIP_DRAG_TYPE, DRAG_TYPE, parseDraggedMediaId } from "./drag";
-import { insertionIndex } from "./timeline";
+import { insertionIndex } from "./timelineModel";
 import { formatTimecode, parseTimecode } from "./timecode";
 import type { Project, ProjectClip, ProjectPanel, ProjectSlide } from "./types";
 

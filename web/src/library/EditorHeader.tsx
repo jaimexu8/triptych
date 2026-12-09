@@ -20,6 +20,8 @@ interface Props {
   onOpenSettings: () => void;
   onOpenExport: () => void;
   onPlay: () => void;
+  onRename: () => void;
+  onDelete: () => void;
 }
 
 const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -44,6 +46,8 @@ export function EditorHeader({
   onOpenSettings,
   onOpenExport,
   onPlay,
+  onRename,
+  onDelete,
 }: Props) {
   const isVideo = project.kind === "video";
   return (
@@ -55,7 +59,15 @@ export function EditorHeader({
         <span className="editor-divider" aria-hidden="true">
           |
         </span>
-        <span className="editor-title">{project.name}</span>
+        <button
+          type="button"
+          className="editor-title"
+          title="Rename project"
+          aria-label={`Rename project ${project.name}`}
+          onClick={onRename}
+        >
+          {project.name}
+        </button>
         <span className="editor-dims">
           {isVideo ? "Video" : "Slides"} · {project.width} × {project.height}
         </span>
@@ -130,6 +142,16 @@ export function EditorHeader({
 
         <button type="button" onClick={onOpenSettings}>
           Settings
+        </button>
+
+        <button
+          type="button"
+          className="danger"
+          title="Delete project"
+          aria-label={`Delete project ${project.name}`}
+          onClick={onDelete}
+        >
+          Delete
         </button>
 
         <button

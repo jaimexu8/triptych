@@ -207,8 +207,8 @@ def test_drive_importance_sync_and_undo(srv: Services, drive: FakeDrive) -> None
 def test_drive_shared_definitions_sync_across_computers(
     config: Config, clock: FakeClock, drive: FakeDrive, srv: Services
 ) -> None:
-    gid = tags.create_group(srv.catalog.conn(), "Ratings", exclusive=True)
-    tid = tags.create_tag(srv.catalog.conn(), "5-Star", group_id=gid)
+    gid = tags.create_tag(srv.catalog.conn(), "Ratings", exclusive=True)
+    tid = tags.create_tag(srv.catalog.conn(), "5-Star", parent_id=gid)
     mid = media_id(srv, "Paris/eiffel.png")
     actions.change_tags(srv, [mid], tid, "assign")
     flush(srv)
@@ -223,10 +223,11 @@ def test_drive_shared_definitions_sync_across_computers(
     assert srv2.drive_sync is not None
     srv2.drive_sync.run_once()
 
-    group2 = srv2.catalog.conn().execute("SELECT * FROM tag_group WHERE name = 'Ratings'").fetchone()
+    group2 = srv2.catalog.conn().execute("SELECT * FROM tag WHERE name = 'Ratings'").fetchone()
     assert group2 is not None and bool(group2["exclusive"])
     tag2 = srv2.catalog.conn().execute("SELECT * FROM tag WHERE name = '5-Star'").fetchone()
     assert tag2 is not None
+    assert tag2["parent_id"] == group2["id"]
 
     tag1 = srv.catalog.conn().execute("SELECT uid FROM tag WHERE id = ?", (tid,)).fetchone()
     assert tag2["uid"] == tag1["uid"]

@@ -37,8 +37,8 @@ def test_folder_store_readback_with_drive_uids_across_computers(tmp_path: Path) 
     conn_a = svc_a.catalog.conn()
     # Create dummy tag first so tag IDs differ from Computer B.
     tags.create_tag(conn_a, "Distractor")
-    gid = tags.create_group(conn_a, "Trips", color="#22aa44")
-    tid = tags.create_tag(conn_a, "Summer", group_id=gid, color="#ffaa00", pinned_slot=2)
+    gid = tags.create_tag(conn_a, "Trips", color="#22aa44")
+    tid = tags.create_tag(conn_a, "Summer", parent_id=gid, color="#ffaa00", pinned_slot=2)
     beach_a = conn_a.execute("SELECT id FROM media WHERE name = 'beach.jpg'").fetchone()["id"]
     mountain_a = conn_a.execute("SELECT id FROM media WHERE name = 'mountain.jpg'").fetchone()["id"]
     actions.change_tags(svc_a, [beach_a], tid, "assign")

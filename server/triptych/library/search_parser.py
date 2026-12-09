@@ -110,7 +110,7 @@ _TOKEN_RE = re.compile(
     |(?P<LPAREN>\()
     |(?P<RPAREN>\))
     |(?P<QUOTED>"(?:[^"\\]|\\.)*")
-    |(?P<OP><=|>=|!=|:|==|=|<|>|\bis\s+not\b|\bis\b)
+    |(?P<OP><=|>=|!=|:=|:|==|=|<|>|\bis\s+not\b|\bis\b)
     |(?P<WORD>[^\s()"]+)
 """,
     re.VERBOSE | re.IGNORECASE,
@@ -251,7 +251,7 @@ class Parser:
         # Check if the word starts with a known field name followed by op e.g. "size>500MB" or "width>=3840"
         val_lower = val.lower()
         for field in FIELDS:
-            for op in ("<=", ">=", "!=", ":", "=", "<", ">"):
+            for op in ("<=", ">=", "!=", ":=", ":", "=", "<", ">"):
                 prefix = field + op
                 if val_lower == prefix:
                     self.advance()

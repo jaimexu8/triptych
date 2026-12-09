@@ -113,62 +113,69 @@ def parse_date_ms(val: str) -> tuple[int, int] | None:
     return None
 
 
-def _find_tag_ids(conn: Connection, path_or_name: str) -> list[int]:
+def _ancestry_suffix_matches(conn: Connection, tag_id: int, suffix: list[str]) -> bool:
+    cur: int | None = tag_id
+    for expected in reversed(suffix):
+        if cur is None:
+            return False
+        row = conn.execute("SELECT name, parent_id FROM tag WHERE id = ?", (cur,)).fetchone()
+        if row is None or str(row["name"]).lower() != expected.lower():
+            return False
+        cur = row["parent_id"]
+    return True
+
+
+def _resolve_tag_ids(conn: Connection, path_or_name: str) -> list[int]:
     norm = path_or_name.strip().replace(":", "/").strip("/")
-    parts = norm.split("/")
-    tag_name = parts[-1]
-    if len(parts) == 1:
-        # Match by name
-        rows = conn.execute("SELECT id FROM tag WHERE lower(name) = lower(?)", (tag_name,)).fetchall()
-        return [int(r["id"]) for r in rows]
-    # Path match
-    group_parts = parts[:-1]
-    # Find matching group
-    rows = conn.execute("SELECT id, name FROM tag WHERE lower(name) = lower(?)", (tag_name,)).fetchall()
-    tag_ids: list[int] = []
-    for r in rows:
-        tag_id = int(r["id"])
-        # Check parent group path
-        curr_g = conn.execute(
-            "SELECT g.id, g.name, g.parent_id FROM tag t JOIN tag_group g ON g.id = t.group_id WHERE t.id = ?",
-            (tag_id,),
-        ).fetchone()
-        matched = True
-        for gp in reversed(group_parts):
-            if curr_g is None or curr_g["name"].lower() != gp.lower():
-                matched = False
-                break
-            if curr_g["parent_id"] is not None:
-                curr_g = conn.execute(
-                    "SELECT id, name, parent_id FROM tag_group WHERE id = ?", (curr_g["parent_id"],)
-                ).fetchone()
-            else:
-                curr_g = None
-        if matched:
-            tag_ids.append(tag_id)
-    return tag_ids
-
-
-def _find_group_tag_ids(conn: Connection, group_name: str) -> list[int]:
-    # Recursively find group and all subgroups
-    root_groups = conn.execute(
-        "SELECT id FROM tag_group WHERE lower(name) = lower(?)", (group_name.strip().lower(),)
-    ).fetchall()
-    group_ids = [int(r["id"]) for r in root_groups]
-    queue = list(group_ids)
-    while queue:
-        gid = queue.pop(0)
-        sub = conn.execute("SELECT id FROM tag_group WHERE parent_id = ?", (gid,)).fetchall()
-        for r in sub:
-            sub_id = int(r["id"])
-            if sub_id not in group_ids:
-                group_ids.append(sub_id)
-                queue.append(sub_id)
-    if not group_ids:
+    if not norm:
         return []
-    placeholders = ",".join("?" for _ in group_ids)
-    rows = conn.execute(f"SELECT id FROM tag WHERE group_id IN ({placeholders})", tuple(group_ids)).fetchall()
-    return [int(r["id"]) for r in rows]
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return []
+    leaf = parts[-1]
+    rows = conn.execute("SELECT id FROM tag WHERE lower(name) = lower(?)", (leaf,)).fetchall()
+    if len(parts) == 1:
+        return [int(r["id"]) for r in rows]
+    return [int(r["id"]) for r in rows if _ancestry_suffix_matches(conn, int(r["id"]), parts)]
+
+
+def _descendant_ids(conn: Connection, root_ids: list[int]) -> list[int]:
+    if not root_ids:
+        return []
+    found = list(dict.fromkeys(root_ids))
+    queue = list(found)
+    while queue:
+        pid = queue.pop(0)
+        for r in conn.execute("SELECT id FROM tag WHERE parent_id = ?", (pid,)).fetchall():
+            tid = int(r["id"])
+            if tid not in found:
+                found.append(tid)
+                queue.append(tid)
+    return found
+
+
+def _direct_child_ids(conn: Connection, parent_ids: list[int]) -> list[int]:
+    if not parent_ids:
+        return []
+    children: list[int] = []
+    for pid in parent_ids:
+        for r in conn.execute("SELECT id FROM tag WHERE parent_id = ?", (pid,)).fetchall():
+            tid = int(r["id"])
+            if tid not in children:
+                children.append(tid)
+    return children
+
+
+def find_tag_ids(conn: Connection, path_or_name: str, *, exact: bool = False, children_only: bool = False) -> list[int]:
+    raw = path_or_name.strip()
+    if children_only or raw.endswith("/*"):
+        parent_ref = raw[:-2] if raw.endswith("/*") else raw
+        parents = _resolve_tag_ids(conn, parent_ref)
+        return _direct_child_ids(conn, parents)
+    resolved = _resolve_tag_ids(conn, raw)
+    if exact:
+        return resolved
+    return _descendant_ids(conn, resolved)
 
 
 def tagged_condition(tag_ids: list[int], alias: str = "m") -> tuple[str, list[int]]:
@@ -339,9 +346,18 @@ class Compiler:
                 self.params.extend([start_ms, end_ms])
                 return f"({col} >= ? AND {col} < ?)"
             case "tag" | "group":
-                tag_ids = _find_tag_ids(self.conn, value) if field == "tag" else _find_group_tag_ids(self.conn, value)
+                exact = op == ":=" or (field == "tag" and value.startswith("=") and op in (":", "="))
+                raw = value[1:] if exact and value.startswith("=") and op != ":=" else value
+                children_only = raw.endswith("/*")
+                # group: is a deprecated alias for inclusive parent search
+                tag_ids = find_tag_ids(
+                    self.conn,
+                    raw,
+                    exact=exact and field == "tag",
+                    children_only=children_only,
+                )
                 if not tag_ids:
-                    return "0=1" if norm_op == "=" else "1=1"
+                    return "0=1" if norm_op in ("=", ":=") else "1=1"
                 clause = self._tagged(tag_ids)
                 return f"NOT {clause}" if norm_op == "!=" else clause
             case "in":

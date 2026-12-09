@@ -122,8 +122,7 @@ class DriveSync:
                     queue_definitions(conn)
             else:
                 has_items = any(
-                    conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
-                    for table in ("tag", "tag_group", "saved_view")
+                    conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in ("tag", "saved_view")
                 )
                 if has_items:
                     queue_definitions(conn)

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 import re
+import types
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -9,7 +11,7 @@ from pathlib import Path
 from triptych.catalog.db import Connection, DatabaseError
 from triptych.vault import FIXED_MTIME, SecretKey
 
-_NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
+_NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.(sql|py)$")
 KEEP_BACKUPS = 5
 
 
@@ -17,19 +19,38 @@ KEEP_BACKUPS = 5
 class Migration:
     version: int
     name: str
-    sql: str
+    sql: str | None = None
+    run: Callable[[Connection], None] | None = None
 
 
 class SchemaTooNewError(Exception):
     pass
 
 
+def _load_py(entry: object, version: int) -> Callable[[Connection], None]:
+    source = entry.read_text("utf-8")  # type: ignore[attr-defined]
+    module = types.ModuleType(f"triptych_migration_{version}")
+    exec(  # noqa: S102 — load trusted migration modules packaged with the app
+        compile(source, getattr(entry, "name", f"migration_{version}.py"), "exec"),
+        module.__dict__,
+    )
+    apply = getattr(module, "apply", None)
+    if not callable(apply):
+        raise RuntimeError(f"migration {getattr(entry, 'name', version)} must define apply(conn)")
+    return apply
+
+
 def load_migrations() -> list[Migration]:
     found: list[Migration] = []
     for entry in resources.files(__package__).iterdir():
         match = _NAME.match(entry.name)
-        if match:
-            found.append(Migration(int(match.group(1)), entry.name, entry.read_text("utf-8")))
+        if not match:
+            continue
+        version = int(match.group(1))
+        if entry.name.endswith(".py"):
+            found.append(Migration(version, entry.name, run=_load_py(entry, version)))
+        else:
+            found.append(Migration(version, entry.name, sql=entry.read_text("utf-8")))
     found.sort(key=lambda m: m.version)
     for expected, migration in enumerate(found, start=1):
         if migration.version != expected:
@@ -71,6 +92,23 @@ def _prune(backups_dir: Path) -> None:
         stale.unlink()
 
 
+def _apply(conn: Connection, migration: Migration) -> None:
+    if migration.run is not None:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            migration.run(conn)
+            conn.execute(f"PRAGMA user_version = {migration.version}")
+            conn.commit()
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        return
+    if migration.sql is None:
+        raise RuntimeError(f"migration {migration.name} has no sql or run")
+    conn.executescript(f"BEGIN IMMEDIATE;\n{migration.sql}\nPRAGMA user_version = {migration.version};\nCOMMIT;")
+
+
 def migrate(conn: Connection, key: SecretKey, backups_dir: Path) -> list[int]:
     migrations = load_migrations()
     current = schema_version(conn)
@@ -85,7 +123,7 @@ def migrate(conn: Connection, key: SecretKey, backups_dir: Path) -> list[int]:
     applied: list[int] = []
     for m in pending:
         try:
-            conn.executescript(f"BEGIN IMMEDIATE;\n{m.sql}\nPRAGMA user_version = {m.version};\nCOMMIT;")
+            _apply(conn, m)
         except DatabaseError:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")

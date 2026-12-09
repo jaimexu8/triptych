@@ -10,58 +10,80 @@ from triptych.library.folder_store import FolderStore
 from triptych.library.search_compiler import compile_query
 
 
-def effective_tag_color(conn: Connection, tag_id: int) -> str | None:
-    row = conn.execute(
-        """
-        SELECT t.color AS tag_color, g.color AS group_color, g.parent_id
-        FROM tag t
-        LEFT JOIN tag_group g ON g.id = t.group_id
-        WHERE t.id = ?
-        """,
-        (tag_id,),
-    ).fetchone()
-    if not row:
-        return None
-    if row["tag_color"]:
-        return str(row["tag_color"])
-    if row["group_color"]:
-        return str(row["group_color"])
-    parent_id = row["parent_id"]
-    while parent_id:
-        parent = conn.execute("SELECT color, parent_id FROM tag_group WHERE id = ?", (parent_id,)).fetchone()
-        if not parent:
+def _ancestors(conn: Connection, tag_id: int) -> list[dict[str, Any]]:
+    chain: list[dict[str, Any]] = []
+    cur: int | None = tag_id
+    seen: set[int] = set()
+    while cur is not None and cur not in seen:
+        seen.add(cur)
+        row = conn.execute(
+            "SELECT id, parent_id, name, color, exclusive, implies_important FROM tag WHERE id = ?",
+            (cur,),
+        ).fetchone()
+        if row is None:
             break
-        if parent["color"]:
-            return str(parent["color"])
-        parent_id = parent["parent_id"]
+        chain.append(dict(row))
+        cur = row["parent_id"]
+    return chain
+
+
+def effective_tag_color(conn: Connection, tag_id: int) -> str | None:
+    for row in _ancestors(conn, tag_id):
+        if row["color"]:
+            return str(row["color"])
     return None
 
 
+def effective_implies_important(conn: Connection, tag_id: int) -> bool:
+    return any(bool(row["implies_important"]) for row in _ancestors(conn, tag_id))
+
+
 def get_tag_path(conn: Connection, tag_id: int) -> str:
-    row = conn.execute(
-        "SELECT t.name, t.group_id FROM tag t WHERE t.id = ?",
-        (tag_id,),
-    ).fetchone()
-    if not row:
-        return ""
-    parts = [row["name"]]
-    group_id = row["group_id"]
-    while group_id:
-        g = conn.execute("SELECT name, parent_id FROM tag_group WHERE id = ?", (group_id,)).fetchone()
-        if not g:
-            break
-        parts.append(g["name"])
-        group_id = g["parent_id"]
+    parts = [str(row["name"]) for row in _ancestors(conn, tag_id)]
     return "/".join(reversed(parts))
+
+
+def _descendant_ids(conn: Connection, root_ids: list[int]) -> list[int]:
+    if not root_ids:
+        return []
+    found = list(dict.fromkeys(root_ids))
+    queue = list(found)
+    while queue:
+        pid = queue.pop(0)
+        for r in conn.execute("SELECT id FROM tag WHERE parent_id = ?", (pid,)).fetchall():
+            tid = int(r["id"])
+            if tid not in found:
+                found.append(tid)
+                queue.append(tid)
+    return found
+
+
+def _direct_count(conn: Connection, tag_id: int) -> int:
+    media = int(conn.execute("SELECT count(*) FROM media_tag WHERE tag_id = ?", (tag_id,)).fetchone()[0])
+    folder = int(conn.execute("SELECT count(*) FROM folder_tag WHERE tag_id = ?", (tag_id,)).fetchone()[0])
+    return media + folder
+
+
+def _total_count(conn: Connection, tag_id: int) -> int:
+    ids = _descendant_ids(conn, [tag_id])
+    if not ids:
+        return 0
+    placeholders = ",".join("?" for _ in ids)
+    media = int(
+        conn.execute(f"SELECT count(*) FROM media_tag WHERE tag_id IN ({placeholders})", tuple(ids)).fetchone()[0]
+    )
+    folder = int(
+        conn.execute(f"SELECT count(*) FROM folder_tag WHERE tag_id IN ({placeholders})", tuple(ids)).fetchone()[0]
+    )
+    return media + folder
 
 
 def get_tag_list(conn: Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
-        SELECT t.id, t.name, t.group_id, t.color, t.pinned_slot, t.implies_important,
-               (SELECT count(*) FROM media_tag mt WHERE mt.tag_id = t.id) AS media_count
-        FROM tag t
-        ORDER BY t.pinned_slot ASC NULLS LAST, t.name ASC
+        SELECT id, name, parent_id, color, exclusive, pinned_slot, implies_important, position
+        FROM tag
+        ORDER BY pinned_slot ASC NULLS LAST, position ASC, name COLLATE NOCASE ASC
         """
     ).fetchall()
     result: list[dict[str, Any]] = []
@@ -72,89 +94,36 @@ def get_tag_list(conn: Connection) -> list[dict[str, Any]]:
                 "id": tag_id,
                 "name": r["name"],
                 "path": get_tag_path(conn, tag_id),
-                "group_id": r["group_id"],
+                "parent_id": r["parent_id"],
                 "color": effective_tag_color(conn, tag_id),
                 "custom_color": r["color"],
+                "exclusive": bool(r["exclusive"]),
                 "pinned_slot": r["pinned_slot"],
                 "implies_important": bool(r["implies_important"]),
-                "media_count": r["media_count"],
+                "position": r["position"],
+                "direct_count": _direct_count(conn, tag_id),
+                "total_count": _total_count(conn, tag_id),
+                "media_count": _direct_count(conn, tag_id),
             }
         )
     return result
 
 
-def get_group_list(conn: Connection) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        """
-        SELECT g.id, g.parent_id, g.name, g.color, g.exclusive, g.implies_important,
-               (SELECT count(*) FROM tag t WHERE t.group_id = g.id) AS tag_count
-        FROM tag_group g ORDER BY g.position, g.name
-        """
-    ).fetchall()
-    return [
-        {
-            "id": r["id"],
-            "parent_id": r["parent_id"],
-            "name": r["name"],
-            "color": r["color"],
-            "exclusive": bool(r["exclusive"]),
-            "implies_important": bool(r["implies_important"]),
-            "tag_count": r["tag_count"],
-        }
-        for r in rows
-    ]
-
-
 def get_tag_tree(conn: Connection) -> list[dict[str, Any]]:
-    groups = conn.execute(
-        "SELECT id, parent_id, name, color, exclusive, implies_important, position "
-        "FROM tag_group ORDER BY position, name"
-    ).fetchall()
     tags = get_tag_list(conn)
-
-    tags_by_group: dict[int | None, list[dict[str, Any]]] = {}
+    nodes: dict[int, dict[str, Any]] = {}
     for t in tags:
-        gid = t["group_id"]
-        tags_by_group.setdefault(gid, []).append(t)
-
-    group_nodes: dict[int, dict[str, Any]] = {}
-    for g in groups:
-        gid = int(g["id"])
-        group_nodes[gid] = {
-            "id": gid,
-            "parent_id": g["parent_id"],
-            "name": g["name"],
-            "color": g["color"],
-            "exclusive": bool(g["exclusive"]),
-            "implies_important": bool(g["implies_important"]),
-            "tags": tags_by_group.get(gid, []),
-            "children": [],
-        }
-
-    root_groups: list[dict[str, Any]] = []
-    for _gid, node in group_nodes.items():
+        node = dict(t)
+        node["children"] = []
+        nodes[int(t["id"])] = node
+    roots: list[dict[str, Any]] = []
+    for node in nodes.values():
         pid = node["parent_id"]
-        if pid and pid in group_nodes:
-            group_nodes[pid]["children"].append(node)
+        if pid and int(pid) in nodes:
+            nodes[int(pid)]["children"].append(node)
         else:
-            root_groups.append(node)
-
-    ungrouped = tags_by_group.get(None, [])
-    if ungrouped:
-        root_groups.append(
-            {
-                "id": 0,
-                "parent_id": None,
-                "name": "Ungrouped",
-                "color": None,
-                "exclusive": False,
-                "implies_important": False,
-                "tags": ungrouped,
-                "children": [],
-            }
-        )
-
-    return root_groups
+            roots.append(node)
+    return roots
 
 
 def new_uid() -> str:
@@ -168,111 +137,50 @@ def _clean_label(name: str) -> str:
     return clean
 
 
-_LABEL_TABLES = {"tag": ("tag", "group_id"), "group": ("tag_group", "parent_id")}
-
-
-def _check_unique(
-    conn: Connection, kind: Literal["tag", "group"], name: str, parent: int | None, own_id: int | None
-) -> None:
-    table, parent_col = _LABEL_TABLES[kind]
+def _check_unique_name(conn: Connection, name: str, own_id: int | None) -> None:
     clash = conn.execute(
-        f"SELECT 1 FROM {table} WHERE {parent_col} IS ? AND lower(name) = lower(?) AND id IS NOT ?",
-        (parent, name, own_id),
+        "SELECT 1 FROM tag WHERE lower(name) = lower(?) AND id IS NOT ?",
+        (name, own_id),
     ).fetchone()
     if clash is not None:
-        raise ValueError(f'"{name}" already exists here')
+        raise ValueError(f'"{name}" already exists')
 
 
-def create_group(
-    conn: Connection,
-    name: str,
-    *,
-    parent_id: int | None = None,
-    color: str | None = None,
-    exclusive: bool = False,
-    implies_important: bool = False,
-) -> int:
-    clean = _clean_label(name)
-    parent_id = parent_id if parent_id and parent_id > 0 else None
-    with transaction(conn):
-        _check_unique(conn, "group", clean, parent_id, None)
-        cur = conn.execute(
-            "INSERT INTO tag_group (uid, name, parent_id, color, exclusive, implies_important) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (new_uid(), clean, parent_id, color, int(exclusive), int(implies_important)),
-        )
-        rowid = cur.lastrowid
-        if rowid is None:
-            raise RuntimeError("could not create tag group")
-        queue_definitions(conn)
-        return int(rowid)
-
-
-def update_group(
-    conn: Connection,
-    group_id: int,
-    *,
-    name: str | None = None,
-    parent_id: int | None = None,
-    color: str | None = None,
-    exclusive: bool | None = None,
-    implies_important: bool | None = None,
-) -> None:
-    with transaction(conn):
-        row = conn.execute("SELECT name, parent_id FROM tag_group WHERE id = ?", (group_id,)).fetchone()
+def _assert_not_ancestor(conn: Connection, tag_id: int, new_parent: int | None) -> None:
+    ancestor = new_parent
+    while ancestor is not None:
+        if ancestor == tag_id:
+            raise ValueError("a tag can't go inside itself")
+        row = conn.execute("SELECT parent_id FROM tag WHERE id = ?", (ancestor,)).fetchone()
         if row is None:
-            raise ValueError("no such group")
-        new_parent = row["parent_id"] if parent_id is None else (parent_id if parent_id > 0 else None)
-        new_name = row["name"] if name is None else _clean_label(name)
-        ancestor = new_parent
-        while ancestor is not None:
-            if ancestor == group_id:
-                raise ValueError("a group can't go inside itself")
-            ancestor = conn.execute("SELECT parent_id FROM tag_group WHERE id = ?", (ancestor,)).fetchone()[0]
-        _check_unique(conn, "group", new_name, new_parent, group_id)
-        conn.execute("UPDATE tag_group SET name = ?, parent_id = ? WHERE id = ?", (new_name, new_parent, group_id))
-        if color is not None:
-            conn.execute("UPDATE tag_group SET color = ? WHERE id = ?", (color or None, group_id))
-        if exclusive is not None:
-            conn.execute("UPDATE tag_group SET exclusive = ? WHERE id = ?", (int(exclusive), group_id))
-        if implies_important is not None:
-            conn.execute("UPDATE tag_group SET implies_important = ? WHERE id = ?", (int(implies_important), group_id))
-        queue_definitions(conn)
-    recompute_importance(conn)
-
-
-def delete_group(conn: Connection, group_id: int, delete_tags: bool = False) -> None:
-    with transaction(conn):
-        g = conn.execute("SELECT parent_id FROM tag_group WHERE id = ?", (group_id,)).fetchone()
-        parent_id = g["parent_id"] if g else None
-        if delete_tags:
-            conn.execute("DELETE FROM tag WHERE group_id = ?", (group_id,))
-        else:
-            conn.execute("UPDATE tag SET group_id = ? WHERE group_id = ?", (parent_id, group_id))
-        conn.execute("UPDATE tag_group SET parent_id = ? WHERE parent_id = ?", (parent_id, group_id))
-        conn.execute("DELETE FROM tag_group WHERE id = ?", (group_id,))
-        queue_definitions(conn)
-    recompute_importance(conn)
+            break
+        ancestor = row["parent_id"]
 
 
 def create_tag(
     conn: Connection,
     name: str,
     *,
+    parent_id: int | None = None,
     group_id: int | None = None,
     color: str | None = None,
+    exclusive: bool = False,
     pinned_slot: int | None = None,
     implies_important: bool = False,
 ) -> int:
     clean = _clean_label(name)
-    group_id = group_id if group_id and group_id > 0 else None
+    parent = parent_id if parent_id is not None else group_id
+    parent = parent if parent and parent > 0 else None
     with transaction(conn):
-        _check_unique(conn, "tag", clean, group_id, None)
+        if parent is not None and conn.execute("SELECT 1 FROM tag WHERE id = ?", (parent,)).fetchone() is None:
+            raise ValueError("no such parent tag")
+        _check_unique_name(conn, clean, None)
         if pinned_slot is not None:
             conn.execute("UPDATE tag SET pinned_slot = NULL WHERE pinned_slot = ?", (pinned_slot,))
         cur = conn.execute(
-            "INSERT INTO tag (uid, name, group_id, color, pinned_slot, implies_important) VALUES (?, ?, ?, ?, ?, ?)",
-            (new_uid(), clean, group_id, color, pinned_slot, int(implies_important)),
+            "INSERT INTO tag (uid, name, parent_id, color, exclusive, pinned_slot, implies_important) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (new_uid(), clean, parent, color, int(exclusive), pinned_slot, int(implies_important)),
         )
         rowid = cur.lastrowid
         if rowid is None:
@@ -289,26 +197,39 @@ def update_tag(
     tag_id: int,
     *,
     name: str | None = None,
+    parent_id: int | None = None,
     group_id: int | None = None,
     color: str | None = None,
+    exclusive: bool | None = None,
     pinned_slot: int | None = None,
     implies_important: bool | None = None,
 ) -> None:
     with transaction(conn):
-        row = conn.execute("SELECT name, group_id FROM tag WHERE id = ?", (tag_id,)).fetchone()
+        row = conn.execute("SELECT name, parent_id FROM tag WHERE id = ?", (tag_id,)).fetchone()
         if row is None:
             raise ValueError("no such tag")
-        new_group = row["group_id"] if group_id is None else (group_id if group_id > 0 else None)
+        if parent_id is not None:
+            new_parent = parent_id if parent_id > 0 else None
+        elif group_id is not None:
+            new_parent = group_id if group_id > 0 else None
+        else:
+            new_parent = row["parent_id"]
         new_name = row["name"] if name is None else _clean_label(name)
-        _check_unique(conn, "tag", new_name, new_group, tag_id)
+        if new_parent is not None and conn.execute("SELECT 1 FROM tag WHERE id = ?", (new_parent,)).fetchone() is None:
+            raise ValueError("no such parent tag")
+        _assert_not_ancestor(conn, tag_id, new_parent)
+        _check_unique_name(conn, new_name, tag_id)
         if pinned_slot is not None:
             conn.execute("UPDATE tag SET pinned_slot = NULL WHERE pinned_slot = ? AND id != ?", (pinned_slot, tag_id))
-        conn.execute("UPDATE tag SET name = ?, group_id = ? WHERE id = ?", (new_name, new_group, tag_id))
+        conn.execute("UPDATE tag SET name = ?, parent_id = ? WHERE id = ?", (new_name, new_parent, tag_id))
         if color is not None:
             conn.execute("UPDATE tag SET color = ? WHERE id = ?", (color or None, tag_id))
+        if exclusive is not None:
+            conn.execute("UPDATE tag SET exclusive = ? WHERE id = ?", (int(exclusive), tag_id))
         if pinned_slot is not None:
             conn.execute(
-                "UPDATE tag SET pinned_slot = ? WHERE id = ?", (pinned_slot if 1 <= pinned_slot <= 9 else None, tag_id)
+                "UPDATE tag SET pinned_slot = ? WHERE id = ?",
+                (pinned_slot if 1 <= pinned_slot <= 9 else None, tag_id),
             )
         if implies_important is not None:
             conn.execute("UPDATE tag SET implies_important = ? WHERE id = ?", (int(implies_important), tag_id))
@@ -316,18 +237,88 @@ def update_tag(
     recompute_importance(conn)
 
 
-def delete_tag(conn: Connection, tag_id: int) -> int:
+def delete_tag(
+    conn: Connection,
+    tag_id: int,
+    *,
+    mode: Literal["reparent_children", "delete_children"] = "reparent_children",
+) -> int:
     with transaction(conn):
-        count = conn.execute("SELECT count(*) FROM media_tag WHERE tag_id = ?", (tag_id,)).fetchone()[0]
+        row = conn.execute("SELECT parent_id FROM tag WHERE id = ?", (tag_id,)).fetchone()
+        if row is None:
+            raise ValueError("no such tag")
+        count = int(conn.execute("SELECT count(*) FROM media_tag WHERE tag_id = ?", (tag_id,)).fetchone()[0])
+        if mode == "reparent_children":
+            conn.execute("UPDATE tag SET parent_id = ? WHERE parent_id = ?", (row["parent_id"], tag_id))
         conn.execute("DELETE FROM tag WHERE id = ?", (tag_id,))
         queue_definitions(conn)
     recompute_importance(conn)
-    return int(count)
+    return count
+
+
+# Brief shims for old group callers / routes
+def create_group(
+    conn: Connection,
+    name: str,
+    *,
+    parent_id: int | None = None,
+    color: str | None = None,
+    exclusive: bool = False,
+    implies_important: bool = False,
+) -> int:
+    return create_tag(
+        conn,
+        name,
+        parent_id=parent_id,
+        color=color,
+        exclusive=exclusive,
+        implies_important=implies_important,
+    )
+
+
+def update_group(
+    conn: Connection,
+    group_id: int,
+    *,
+    name: str | None = None,
+    parent_id: int | None = None,
+    color: str | None = None,
+    exclusive: bool | None = None,
+    implies_important: bool | None = None,
+) -> None:
+    update_tag(
+        conn,
+        group_id,
+        name=name,
+        parent_id=parent_id,
+        color=color,
+        exclusive=exclusive,
+        implies_important=implies_important,
+    )
+
+
+def delete_group(conn: Connection, group_id: int, delete_tags: bool = False) -> None:
+    delete_tag(conn, group_id, mode="delete_children" if delete_tags else "reparent_children")
+
+
+def get_group_list(conn: Connection) -> list[dict[str, Any]]:
+    rows = get_tag_list(conn)
+    return [
+        {
+            "id": r["id"],
+            "parent_id": r["parent_id"],
+            "name": r["name"],
+            "color": r["custom_color"],
+            "exclusive": r["exclusive"],
+            "implies_important": r["implies_important"],
+            "tag_count": sum(1 for c in rows if c["parent_id"] == r["id"]),
+        }
+        for r in rows
+    ]
 
 
 def merge_tags(conn: Connection, source_tag_id: int, target_tag_id: int) -> int:
     with transaction(conn):
-        # Update media_tag: for media that don't have target_tag, update to target_tag
         cur = conn.execute(
             """
             INSERT OR IGNORE INTO media_tag (media_id, tag_id)
@@ -340,6 +331,7 @@ def merge_tags(conn: Connection, source_tag_id: int, target_tag_id: int) -> int:
             "INSERT OR IGNORE INTO folder_tag (folder_id, tag_id) SELECT folder_id, ? FROM folder_tag WHERE tag_id = ?",
             (target_tag_id, source_tag_id),
         )
+        conn.execute("UPDATE tag SET parent_id = ? WHERE parent_id = ?", (target_tag_id, source_tag_id))
         conn.execute("DELETE FROM tag WHERE id = ?", (source_tag_id,))
         queue_definitions(conn)
     recompute_importance(conn)
@@ -359,10 +351,10 @@ def set_pinned_slot(conn: Connection, tag_id: int, slot: int | None) -> None:
 def get_pinned_tags(conn: Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
-        SELECT t.id, t.name, t.group_id, t.color, t.pinned_slot, t.implies_important,
-               g.name AS group_name, g.exclusive AS group_exclusive
+        SELECT t.id, t.name, t.parent_id, t.color, t.pinned_slot, t.implies_important,
+               p.name AS parent_name, p.exclusive AS parent_exclusive
         FROM tag t
-        LEFT JOIN tag_group g ON g.id = t.group_id
+        LEFT JOIN tag p ON p.id = t.parent_id
         WHERE t.pinned_slot IS NOT NULL
         ORDER BY t.pinned_slot ASC
         """
@@ -373,8 +365,10 @@ def get_pinned_tags(conn: Connection) -> list[dict[str, Any]]:
             "tag": {
                 "id": r["id"],
                 "name": r["name"],
-                "group_id": r["group_id"],
-                "group_name": r["group_name"],
+                "parent_id": r["parent_id"],
+                "path": get_tag_path(conn, int(r["id"])),
+                "group_id": r["parent_id"],
+                "group_name": r["parent_name"],
                 "color": effective_tag_color(conn, int(r["id"])),
                 "pinned_slot": r["pinned_slot"],
                 "implies_important": bool(r["implies_important"]),
@@ -387,11 +381,11 @@ def get_pinned_tags(conn: Connection) -> list[dict[str, Any]]:
 def get_media_tags(conn: Connection, media_id: int) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
-        SELECT t.id, t.name, t.group_id, t.pinned_slot, t.implies_important,
-               g.name AS group_name, g.exclusive AS group_exclusive
+        SELECT t.id, t.name, t.parent_id, t.pinned_slot, t.implies_important,
+               p.name AS parent_name, p.exclusive AS parent_exclusive
         FROM media_tag mt
         JOIN tag t ON t.id = mt.tag_id
-        LEFT JOIN tag_group g ON g.id = t.group_id
+        LEFT JOIN tag p ON p.id = t.parent_id
         WHERE mt.media_id = ?
         ORDER BY t.name
         """,
@@ -402,12 +396,13 @@ def get_media_tags(conn: Connection, media_id: int) -> list[dict[str, Any]]:
             "id": r["id"],
             "name": r["name"],
             "path": get_tag_path(conn, int(r["id"])),
-            "group_id": r["group_id"],
-            "group_name": r["group_name"],
-            "exclusive": bool(r["group_exclusive"]),
+            "parent_id": r["parent_id"],
+            "group_id": r["parent_id"],
+            "group_name": r["parent_name"],
+            "exclusive": bool(r["parent_exclusive"]),
             "color": effective_tag_color(conn, int(r["id"])),
             "pinned_slot": r["pinned_slot"],
-            "implies_important": bool(r["implies_important"]),
+            "implies_important": effective_implies_important(conn, int(r["id"])),
         }
         for r in rows
     ]
@@ -456,25 +451,32 @@ def get_folder_tags(conn: Connection, folder_id: int) -> list[dict[str, Any]]:
     return [{"id": int(r["id"]), "name": r["name"], "color": effective_tag_color(conn, int(r["id"]))} for r in rows]
 
 
+def _clear_exclusive_siblings(
+    conn: Connection, table: Literal["media_tag", "folder_tag"], key: str, ids: list[int], tag_id: int
+) -> None:
+    parent = conn.execute(
+        "SELECT t.parent_id, p.exclusive FROM tag t LEFT JOIN tag p ON p.id = t.parent_id WHERE t.id = ?",
+        (tag_id,),
+    ).fetchone()
+    if not parent or not parent["exclusive"] or not parent["parent_id"]:
+        return
+    placeholders = ",".join("?" for _ in ids)
+    conn.execute(
+        f"""
+        DELETE FROM {table}
+        WHERE {key} IN ({placeholders})
+          AND tag_id IN (SELECT id FROM tag WHERE parent_id = ? AND id != ?)
+        """,
+        (*ids, parent["parent_id"], tag_id),
+    )
+
+
 def assign_folder_tags(conn: Connection, folder_ids: list[int], tag_ids: list[int]) -> None:
     if not folder_ids or not tag_ids:
         return
-    placeholders = ",".join("?" for _ in folder_ids)
     with transaction(conn):
         for tid in tag_ids:
-            group = conn.execute(
-                "SELECT t.group_id, g.exclusive FROM tag t LEFT JOIN tag_group g ON g.id = t.group_id WHERE t.id = ?",
-                (tid,),
-            ).fetchone()
-            if group and group["exclusive"] and group["group_id"]:
-                conn.execute(
-                    f"""
-                    DELETE FROM folder_tag
-                    WHERE folder_id IN ({placeholders})
-                      AND tag_id IN (SELECT id FROM tag WHERE group_id = ? AND id != ?)
-                    """,
-                    (*folder_ids, group["group_id"], tid),
-                )
+            _clear_exclusive_siblings(conn, "folder_tag", "folder_id", folder_ids, tid)
             conn.executemany(
                 "INSERT OR IGNORE INTO folder_tag (folder_id, tag_id) VALUES (?, ?)", [(f, tid) for f in folder_ids]
             )
@@ -632,7 +634,7 @@ def restore_folder_store(
         if stored_id in tag_defs and create_missing_tags:
             name, color = tag_defs[stored_id]
             existing = conn.execute(
-                "SELECT id, uid FROM tag WHERE group_id IS NULL AND lower(name) = lower(?)",
+                "SELECT id, uid FROM tag WHERE lower(name) = lower(?)",
                 (name,),
             ).fetchone()
             if existing is not None:
@@ -641,7 +643,7 @@ def restore_folder_store(
                 id_set.add(tid)
                 return tid
             cur = conn.execute(
-                "INSERT INTO tag (uid, name, group_id, color, implies_important, published) "
+                "INSERT INTO tag (uid, name, parent_id, color, implies_important, published) "
                 "VALUES (?, ?, NULL, ?, 0, 0)",
                 (stored_id, name, color),
             )
@@ -700,23 +702,7 @@ def assign_tags(
         return
     with transaction(conn):
         for tid in tag_ids:
-            # Check if this tag belongs to an exclusive group
-            tag_row = conn.execute(
-                "SELECT t.group_id, g.exclusive FROM tag t LEFT JOIN tag_group g ON g.id = t.group_id WHERE t.id = ?",
-                (tid,),
-            ).fetchone()
-            if tag_row and tag_row["exclusive"] and tag_row["group_id"]:
-                gid = tag_row["group_id"]
-                # Remove any existing tags from this exclusive group on these media
-                placeholders = ",".join("?" for _ in media_ids)
-                conn.execute(
-                    f"""
-                    DELETE FROM media_tag
-                    WHERE media_id IN ({placeholders})
-                      AND tag_id IN (SELECT id FROM tag WHERE group_id = ? AND id != ?)
-                    """,
-                    (*media_ids, gid, tid),
-                )
+            _clear_exclusive_siblings(conn, "media_tag", "media_id", media_ids, tid)
             for mid in media_ids:
                 conn.execute(
                     "INSERT OR IGNORE INTO media_tag (media_id, tag_id) VALUES (?, ?)",
@@ -750,7 +736,6 @@ def toggle_tag(
 ) -> bool:
     if not media_ids:
         return False
-    # If tag is on ALL media_ids, remove it; otherwise, add to all
     placeholders = ",".join("?" for _ in media_ids)
     count = conn.execute(
         f"SELECT count(*) FROM media_tag WHERE tag_id = ? AND media_id IN ({placeholders})",
@@ -796,14 +781,7 @@ def recompute_importance(
                    WHERE f.important = 1 AND f.source = m.source AND f.local_folder_id IS m.local_folder_id
                      AND (f.rel_path = '' OR substr(m.rel_path, 1, length(f.rel_path) + 1) = f.rel_path || '/')
                    ORDER BY length(f.rel_path) DESC LIMIT 1
-               ) AS folder_name,
-               (
-                   SELECT t.name FROM media_tag mt
-                   JOIN tag t ON t.id = mt.tag_id
-                   LEFT JOIN tag_group g ON g.id = t.group_id
-                   WHERE mt.media_id = m.id AND (t.implies_important = 1 OR g.implies_important = 1)
-                   ORDER BY t.name LIMIT 1
-               ) AS tag_name
+               ) AS folder_name
         FROM media m
         WHERE 1 = 1 {subset}
         """,
@@ -812,14 +790,22 @@ def recompute_importance(
 
     reasons: dict[int, str | None] = {}
     for r in rows:
+        mid = int(r["id"])
         if r["important"]:
-            reasons[int(r["id"])] = "Favorite directly"
+            reasons[mid] = "Favorite directly"
         elif r["folder_path"] is not None:
-            reasons[int(r["id"])] = f"Favorite via folder {r['folder_path'] or r['folder_name']}"
-        elif r["tag_name"] is not None:
-            reasons[int(r["id"])] = f"Favorite via tag {r['tag_name']}"
+            reasons[mid] = f"Favorite via folder {r['folder_path'] or r['folder_name']}"
         else:
-            reasons[int(r["id"])] = None
+            tag_name = None
+            for tr in conn.execute(
+                "SELECT mt.tag_id, t.name FROM media_tag mt JOIN tag t ON t.id = mt.tag_id "
+                "WHERE mt.media_id = ? ORDER BY t.name",
+                (mid,),
+            ).fetchall():
+                if effective_implies_important(conn, int(tr["tag_id"])):
+                    tag_name = str(tr["name"])
+                    break
+            reasons[mid] = f"Favorite via tag {tag_name}" if tag_name else None
 
     for name, where, view_params in _important_views(conn):
         for v in conn.execute(f"SELECT m.id FROM media m WHERE ({where}) {subset}", (*view_params, *params)):

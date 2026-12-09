@@ -162,17 +162,8 @@ def media_info(media_id: int, services: ServicesDep) -> dict[str, object]:
     else:
         view = "none"
     crumbs = browse.breadcrumb(services.catalog.conn(), row["folder_id"]) if row["folder_id"] else []
-    tag_rows = (
-        services.catalog.conn()
-        .execute(
-            "SELECT t.id, t.name, t.color, t.group_id, tg.name as group_name FROM media_tag mt "
-            "JOIN tag t ON t.id = mt.tag_id "
-            "LEFT JOIN tag_group tg ON tg.id = t.group_id "
-            "WHERE mt.media_id = ? ORDER BY t.name COLLATE NOCASE",
-            (media_id,),
-        )
-        .fetchall()
-    )
+    conn = services.catalog.conn()
+    tag_rows = tags.get_media_tags(conn, media_id)
 
     return {
         "id": row["id"],
@@ -197,8 +188,10 @@ def media_info(media_id: int, services: ServicesDep) -> dict[str, object]:
             {
                 "id": r["id"],
                 "name": r["name"],
+                "path": r["path"],
                 "color": r["color"],
-                "group_id": r["group_id"],
+                "parent_id": r["parent_id"],
+                "group_id": r["parent_id"],
                 "group_name": r["group_name"],
             }
             for r in tag_rows

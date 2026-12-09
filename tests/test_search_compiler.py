@@ -17,15 +17,16 @@ def catalog_conn(tmp_path: Path) -> Generator[Connection]:
     db_path = tmp_path / "catalog.db"
     conn = connect(db_path, key)
     migrate(conn, key, tmp_path / "backups")
-    # Insert some tag groups and tags
     with conn:
-        conn.execute("INSERT INTO tag_group (id, name, color, exclusive) VALUES (1, 'People', '#ff0000', 0)")
+        # People -> Family -> Alice ; Rating(exclusive) -> 1
         conn.execute(
-            "INSERT INTO tag_group (id, parent_id, name, color, exclusive) VALUES (2, 1, 'Family', '#ff00ff', 0)"
+            "INSERT INTO tag (id, parent_id, name, color, exclusive) VALUES "
+            "(10, NULL, 'People', '#ff0000', 0), "
+            "(11, 10, 'Family', '#ff00ff', 0), "
+            "(1, 11, 'Alice', NULL, 0), "
+            "(12, NULL, 'Rating', NULL, 1), "
+            "(2, 12, '1', NULL, 0)"
         )
-        conn.execute("INSERT INTO tag (id, group_id, name) VALUES (1, 2, 'Alice')")
-        conn.execute("INSERT INTO tag_group (id, name, exclusive) VALUES (3, 'Rating', 1)")
-        conn.execute("INSERT INTO tag (id, group_id, name) VALUES (2, 3, '1')")
     yield conn
     conn.close()
     key.wipe()
@@ -38,21 +39,38 @@ def test_compile_plain_text(catalog_conn: Connection) -> None:
 
 
 def test_compile_tag_path_and_shortened(catalog_conn: Connection) -> None:
-    # Shortened unique ending
     where, params = compile_query("tag:alice", catalog_conn)
     assert "media_tag WHERE tag_id IN (?)" in where
     assert params == [1, 1]
 
-    # Full tag path
     where2, params2 = compile_query("tag:People/Family/Alice", catalog_conn)
     assert "media_tag WHERE tag_id IN (?)" in where2
     assert params2 == [1, 1]
 
+    _, params3 = compile_query("tag:Family/Alice", catalog_conn)
+    assert params3 == [1, 1]
 
-def test_compile_tag_group(catalog_conn: Connection) -> None:
+
+def test_compile_tag_inclusive_and_exact(catalog_conn: Connection) -> None:
+    _, params = compile_query("tag:People", catalog_conn)
+    assert set(params) == {10, 11, 1}
+    assert len(params) == 6
+
+    where_exact, params_exact = compile_query("tag:=People", catalog_conn)
+    assert params_exact == [10, 10]
+    assert "media_tag WHERE tag_id IN (?)" in where_exact
+
+
+def test_compile_tag_group_alias(catalog_conn: Connection) -> None:
     where, params = compile_query("group:People", catalog_conn)
+    assert set(params) == {10, 11, 1}
+    assert "media_tag WHERE tag_id IN" in where
+
+
+def test_compile_tag_wildcard_children(catalog_conn: Connection) -> None:
+    where, params = compile_query("tag:People/*", catalog_conn)
+    assert params == [11, 11]
     assert "media_tag WHERE tag_id IN (?)" in where
-    assert params == [1, 1]
 
 
 def test_compile_size_and_duration(catalog_conn: Connection) -> None:
@@ -72,8 +90,7 @@ def test_compile_flags(catalog_conn: Connection) -> None:
 
 def test_compile_negated_quoted_tag_excludes_tagged_media(catalog_conn: Connection) -> None:
     with catalog_conn:
-        catalog_conn.execute("INSERT INTO tag_group (id, name, exclusive) VALUES (4, 'Places', 0)")
-        catalog_conn.execute("INSERT INTO tag (id, group_id, name) VALUES (3, 4, 'New York')")
+        catalog_conn.execute("INSERT INTO tag (id, name) VALUES (3, 'New York')")
         catalog_conn.execute(
             "INSERT INTO media (id, source, rel_path, name, name_key, type, ext, mtime) "
             "VALUES (1, 'local', 'a.jpg', 'central_park.jpg', 'central_park.jpg', 'image', 'jpg', 1), "

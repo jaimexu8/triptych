@@ -17,7 +17,6 @@ def catalog_conn(tmp_path: Path) -> Generator[Connection]:
     db_path = tmp_path / "catalog.db"
     conn = connect(db_path, key)
     migrate(conn, key, tmp_path / "backups")
-    # Insert dummy media
     with conn:
         conn.execute(
             """
@@ -36,54 +35,54 @@ def catalog_conn(tmp_path: Path) -> Generator[Connection]:
     key.wipe()
 
 
-def test_tag_groups_and_inheritance(catalog_conn: Connection) -> None:
-    gid_people = tags.create_group(catalog_conn, "People", color="#ff0000")
-    gid_family = tags.create_group(catalog_conn, "Family", parent_id=gid_people)
-    tid_alice = tags.create_tag(catalog_conn, "Alice", group_id=gid_family)
-    tid_bob = tags.create_tag(catalog_conn, "Bob", group_id=gid_family, color="#00ff00")
+def test_nested_tags_and_inheritance(catalog_conn: Connection) -> None:
+    tid_people = tags.create_tag(catalog_conn, "People", color="#ff0000")
+    tid_family = tags.create_tag(catalog_conn, "Family", parent_id=tid_people)
+    tid_alice = tags.create_tag(catalog_conn, "Alice", parent_id=tid_family)
+    tid_bob = tags.create_tag(catalog_conn, "Bob", parent_id=tid_family, color="#00ff00")
 
-    alice_path = tags.get_tag_path(catalog_conn, tid_alice)
-    assert alice_path == "People/Family/Alice"
-
-    # Alice inherits color from People (via Family)
-    alice_color = tags.effective_tag_color(catalog_conn, tid_alice)
-    assert alice_color == "#ff0000"
-
-    # Bob has custom color
-    bob_color = tags.effective_tag_color(catalog_conn, tid_bob)
-    assert bob_color == "#00ff00"
+    assert tags.get_tag_path(catalog_conn, tid_alice) == "People/Family/Alice"
+    assert tags.effective_tag_color(catalog_conn, tid_alice) == "#ff0000"
+    assert tags.effective_tag_color(catalog_conn, tid_bob) == "#00ff00"
 
 
-def test_exclusive_groups_replace_previous_tag(catalog_conn: Connection) -> None:
-    gid_rating = tags.create_group(catalog_conn, "Rating", exclusive=True)
-    tid_r1 = tags.create_tag(catalog_conn, "1", group_id=gid_rating)
-    tid_r2 = tags.create_tag(catalog_conn, "2", group_id=gid_rating)
+def test_global_names_are_unique(catalog_conn: Connection) -> None:
+    tags.create_tag(catalog_conn, "Alice")
+    with pytest.raises(ValueError, match="already exists"):
+        tags.create_tag(catalog_conn, "alice")
+    parent = tags.create_tag(catalog_conn, "People")
+    with pytest.raises(ValueError, match="already exists"):
+        tags.create_tag(catalog_conn, "Alice", parent_id=parent)
 
-    # Assign Rating 1 to media 1
+
+def test_exclusive_parent_replaces_sibling(catalog_conn: Connection) -> None:
+    tid_rating = tags.create_tag(catalog_conn, "Rating", exclusive=True)
+    tid_r1 = tags.create_tag(catalog_conn, "1", parent_id=tid_rating)
+    tid_r2 = tags.create_tag(catalog_conn, "2", parent_id=tid_rating)
+
     tags.assign_tags(catalog_conn, [1], [tid_r1])
     mt = tags.get_media_tags(catalog_conn, 1)
     assert len(mt) == 1
     assert mt[0]["id"] == tid_r1
 
-    # Assign Rating 2 to media 1 -> should replace Rating 1!
     tags.assign_tags(catalog_conn, [1], [tid_r2])
     mt2 = tags.get_media_tags(catalog_conn, 1)
     assert len(mt2) == 1
     assert mt2[0]["id"] == tid_r2
 
 
-def test_implies_important_marks_media(catalog_conn: Connection) -> None:
-    tid_fav = tags.create_tag(catalog_conn, "Portfolio", implies_important=True)
-    tags.assign_tags(catalog_conn, [1], [tid_fav])
+def test_implies_important_walks_ancestors(catalog_conn: Connection) -> None:
+    parent = tags.create_tag(catalog_conn, "Portfolio", implies_important=True)
+    child = tags.create_tag(catalog_conn, "Print", parent_id=parent)
+    tags.assign_tags(catalog_conn, [1], [child])
 
     row = catalog_conn.execute(
         "SELECT important, important_effective, important_reason FROM media WHERE id = 1"
     ).fetchone()
     assert row["important"] == 0
     assert row["important_effective"] == 1
-    assert row["important_reason"] == "Favorite via tag Portfolio"
+    assert row["important_reason"] == "Favorite via tag Print"
 
-    # Direct importance takes precedence
     tags.set_media_important(catalog_conn, [1], True)
     row2 = catalog_conn.execute(
         "SELECT important, important_effective, important_reason FROM media WHERE id = 1"
@@ -95,13 +94,11 @@ def test_implies_important_marks_media(catalog_conn: Connection) -> None:
 
 def test_bulk_tagging_and_toggle(catalog_conn: Connection) -> None:
     tid = tags.create_tag(catalog_conn, "Nature")
-    # Toggle on [1, 2] -> neither has it, so adds to both
     res1 = tags.toggle_tag(catalog_conn, [1, 2], tid)
     assert res1 is True
     assert len(tags.get_media_tags(catalog_conn, 1)) == 1
     assert len(tags.get_media_tags(catalog_conn, 2)) == 1
 
-    # Toggle again -> both have it, so removes from both
     res2 = tags.toggle_tag(catalog_conn, [1, 2], tid)
     assert res2 is False
     assert len(tags.get_media_tags(catalog_conn, 1)) == 0
@@ -114,13 +111,20 @@ def test_merge_and_delete_tags(catalog_conn: Connection) -> None:
     tags.assign_tags(catalog_conn, [1], [t1])
     tags.assign_tags(catalog_conn, [2], [t2])
 
-    # Merge Tag2 into Tag1
     tags.merge_tags(catalog_conn, t2, t1)
     assert len(tags.get_media_tags(catalog_conn, 1)) == 1
     assert len(tags.get_media_tags(catalog_conn, 2)) == 1
     assert tags.get_media_tags(catalog_conn, 2)[0]["id"] == t1
 
-    # Delete Tag1
     affected = tags.delete_tag(catalog_conn, t1)
     assert affected == 2
     assert len(tags.get_media_tags(catalog_conn, 1)) == 0
+
+
+def test_delete_reparents_children(catalog_conn: Connection) -> None:
+    root = tags.create_tag(catalog_conn, "Root")
+    mid = tags.create_tag(catalog_conn, "Mid", parent_id=root)
+    leaf = tags.create_tag(catalog_conn, "Leaf", parent_id=mid)
+    tags.delete_tag(catalog_conn, mid, mode="reparent_children")
+    row = catalog_conn.execute("SELECT parent_id FROM tag WHERE id = ?", (leaf,)).fetchone()
+    assert row["parent_id"] == root

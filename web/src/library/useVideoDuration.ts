@@ -1,8 +1,13 @@
 import { useEffect, useState } from "react";
+import { videoPlaybackUrl } from "./media";
 
 const known = new Map<number, number>();
 
-export function useVideoDuration(mediaId: number | null, serverDuration: number | null): number | null {
+export function useVideoDuration(
+  mediaId: number | null,
+  serverDuration: number | null,
+  ext: string | null = null,
+): number | null {
   const [read, setRead] = useState<{ mediaId: number; seconds: number } | null>(null);
 
   useEffect(() => {
@@ -17,13 +22,13 @@ export function useVideoDuration(mediaId: number | null, serverDuration: number 
       }
     };
     probe.addEventListener("loadedmetadata", onMeta);
-    probe.src = `/api/media/${String(mediaId)}/stream`;
+    probe.src = videoPlaybackUrl(mediaId, ext ?? "");
     return () => {
       probe.removeEventListener("loadedmetadata", onMeta);
       probe.removeAttribute("src");
       probe.load();
     };
-  }, [mediaId, serverDuration]);
+  }, [mediaId, serverDuration, ext]);
 
   if (mediaId === null) return null;
   if (serverDuration !== null) return serverDuration;

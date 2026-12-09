@@ -12,6 +12,10 @@ export function fileUrl(id: number): string {
   return `/api/media/${String(id)}/file`;
 }
 
+export function videoPlaybackUrl(id: number, ext: string): string {
+  return BROWSER_VIDEO.has(ext.toLowerCase()) ? fileUrl(id) : `/api/media/${String(id)}/stream`;
+}
+
 const RETRY_AFTER_MS = 10_000;
 const requested = new Map<number, number>();
 let queued: number[] = [];

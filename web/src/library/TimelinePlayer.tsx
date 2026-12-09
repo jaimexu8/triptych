@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { markActive } from "../activity";
+import { videoPlaybackUrl } from "./media";
 import { computePanelCssRect } from "./projectGeometry";
 import { clipFrameAt, sceneAt } from "./timelineModel";
 import { formatTimecode } from "./timecode";
@@ -15,12 +16,14 @@ const DRIFT_SECONDS = 0.3;
 
 function ClipVideo({
   mediaId,
+  ext,
   expected,
   playing,
   muted,
   style,
 }: {
   mediaId: number;
+  ext: string;
   expected: number;
   playing: boolean;
   muted: boolean;
@@ -45,7 +48,7 @@ function ClipVideo({
     <video
       ref={ref}
       className="player-panel-media"
-      src={`/api/media/${String(mediaId)}/stream`}
+      src={videoPlaybackUrl(mediaId, ext)}
       muted={muted}
       playsInline
       preload="auto"
@@ -172,6 +175,7 @@ export function TimelinePlayer({ project, startAt, onClose }: Props) {
                       <ClipVideo
                         key={frame.clip.id}
                         mediaId={media.id}
+                        ext={media.ext}
                         expected={frame.sourceTime}
                         playing={playing && !frame.held}
                         muted={frame.clip.muted}

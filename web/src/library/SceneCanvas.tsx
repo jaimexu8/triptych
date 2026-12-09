@@ -9,6 +9,7 @@ export interface ScrubPreview {
   clipId: number;
   panelId: number;
   mediaId: number;
+  ext: string;
   time: number;
 }
 
@@ -52,10 +53,24 @@ export function SceneCanvas({ project, slide, local, selectedPanelId, scrub, onS
               let content;
               if (scrubbing) {
                 content = (
-                  <FrameVideo className="editor-panel-media" mediaId={scrubbing.mediaId} time={scrubbing.time} style={mediaStyle} />
+                  <FrameVideo
+                    className="editor-panel-media"
+                    mediaId={scrubbing.mediaId}
+                    ext={scrubbing.ext}
+                    time={scrubbing.time}
+                    style={mediaStyle}
+                  />
                 );
               } else if (frame && media?.type === "video") {
-                content = <FrameVideo className="editor-panel-media" mediaId={media.id} time={frame.sourceTime} style={mediaStyle} />;
+                content = (
+                  <FrameVideo
+                    className="editor-panel-media"
+                    mediaId={media.id}
+                    ext={media.ext}
+                    time={frame.sourceTime}
+                    style={mediaStyle}
+                  />
+                );
               } else if (frame && media) {
                 content = (
                   <img className="editor-panel-media" src={`/api/media/${String(media.id)}/file`} alt={media.name} style={mediaStyle} />

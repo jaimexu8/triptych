@@ -1,5 +1,6 @@
 import { useState, type CSSProperties, type DragEvent } from "react";
 import { DRAG_TYPE, parseDraggedMediaId } from "./drag";
+import { videoPlaybackUrl } from "./media";
 import { computePanelCssRect } from "./projectGeometry";
 import type { Project, ProjectPanel, ProjectSlide } from "./types";
 
@@ -118,7 +119,7 @@ export function SlideCanvas({
                       panel.media.type === "video" ? (
                         <video
                           className="editor-panel-media"
-                          src={`/api/media/${String(panel.media.id)}/stream`}
+                          src={videoPlaybackUrl(panel.media.id, panel.media.ext)}
                           muted={!panel.unmuted}
                           loop={panel.loop}
                           style={{

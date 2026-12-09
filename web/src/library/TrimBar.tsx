@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { videoPlaybackUrl } from "./media";
 import { clampTrim } from "./timelineModel";
 import { formatTimecode, parseTimecode } from "./timecode";
 import type { ProjectClip } from "./types";
@@ -6,7 +7,7 @@ import type { ProjectClip } from "./types";
 const FRAME_COUNT = 12;
 const filmstripCache = new Map<number, string[]>();
 
-function useFilmstrip(mediaId: number, duration: number): string[] {
+function useFilmstrip(mediaId: number, ext: string, duration: number): string[] {
   const [frames, setFrames] = useState<{ mediaId: number; urls: string[] }>({ mediaId: 0, urls: [] });
 
   useEffect(() => {
@@ -15,7 +16,7 @@ function useFilmstrip(mediaId: number, duration: number): string[] {
     const vid = document.createElement("video");
     vid.muted = true;
     vid.preload = "auto";
-    vid.src = `/api/media/${String(mediaId)}/stream`;
+    vid.src = videoPlaybackUrl(mediaId, ext);
     const canvas = document.createElement("canvas");
     const urls: string[] = [];
     let index = 0;
@@ -46,7 +47,7 @@ function useFilmstrip(mediaId: number, duration: number): string[] {
       vid.removeAttribute("src");
       vid.load();
     };
-  }, [mediaId, duration]);
+  }, [mediaId, ext, duration]);
 
   return filmstripCache.get(mediaId) ?? (frames.mediaId === mediaId ? frames.urls : []);
 }
@@ -66,7 +67,7 @@ export function TrimBar({ clip, sourceDuration, onScrub, onCommit }: Props) {
   const [draft, setDraft] = useState<{ clipId: number; edge: Edge; in_point: number; out_point: number } | null>(null);
   const [text, setText] = useState<{ clipId: number; edge: Edge; value: string } | null>(null);
   const trackRef = useRef<HTMLDivElement>(null);
-  const frames = useFilmstrip(media?.id ?? 0, sourceDuration);
+  const frames = useFilmstrip(media?.id ?? 0, media?.ext ?? "", sourceDuration);
   const startId = useId();
   const endId = useId();
 

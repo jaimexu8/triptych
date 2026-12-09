@@ -428,6 +428,7 @@ class AppState:
             services.drive_downloader = None
         if services.blobs is not None:
             config = self.config
+            warmer = services.warmer
             services.drive_downloader = SyncDownloader(
                 services.catalog,
                 client,
@@ -435,6 +436,7 @@ class AppState:
                 services.lanes,
                 self.bump,
                 free_space=lambda: _free_bytes(config),
+                after_fetch=None if warmer is None else warmer.warm_media,
             )
         if self._start_background:
             downloader = services.drive_downloader

@@ -140,6 +140,7 @@ class SyncDownloader:
         idle_s: float = IDLE_S,
         clock: Callable[[], float] = time.monotonic,
         free_space: Callable[[], int | None] = lambda: None,
+        after_fetch: Callable[[int], None] | None = None,
     ) -> None:
         self._free_space = free_space
         self._sizes: dict[int, int] = {}
@@ -149,6 +150,7 @@ class SyncDownloader:
         self._blobs = blobs
         self._lanes = lanes
         self._on_change = on_change
+        self._after_fetch = after_fetch
         self._idle_s = idle_s
         self._clock = clock
         self._lock = threading.Lock()
@@ -277,6 +279,11 @@ class SyncDownloader:
             self._last_error = None
         self._console.finish(media_id)
         self._refresh_console_totals()
+        if self._after_fetch is not None:
+            try:
+                self._after_fetch(media_id)
+            except Exception:
+                log.exception("local sync after_fetch failed for media %s", media_id)
         return True
 
     def _should_cancel(self) -> bool:

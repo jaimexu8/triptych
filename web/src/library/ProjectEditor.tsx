@@ -170,7 +170,11 @@ export function ProjectEditor({ projectId, onNavigate, onToast, onRenamed, onDel
   const scene = loadedProject && isVideo ? sceneAt(loadedProject, playhead) : null;
   const selected = loadedProject && selectedClipId !== null ? findClip(loadedProject, selectedClipId) : null;
   const selectedVideo = selected?.clip.media?.type === "video" ? selected.clip.media : null;
-  const sourceDuration = useVideoDuration(selectedVideo?.id ?? null, selectedVideo?.duration ?? null);
+  const sourceDuration = useVideoDuration(
+    selectedVideo?.id ?? null,
+    selectedVideo?.duration ?? null,
+    selectedVideo?.ext ?? null,
+  );
 
   const mutate = async (
     method: "POST" | "PUT" | "PATCH" | "DELETE",
@@ -449,7 +453,11 @@ export function ProjectEditor({ projectId, onNavigate, onToast, onRenamed, onDel
             sourceDuration={sourceDuration}
             onScrub={(time) => {
               const media = selected.clip.media;
-              setScrub(time === null || !media ? null : { clipId: selected.clip.id, panelId: selected.panel.id, mediaId: media.id, time });
+              setScrub(
+                time === null || !media
+                  ? null
+                  : { clipId: selected.clip.id, panelId: selected.panel.id, mediaId: media.id, ext: media.ext, time },
+              );
             }}
             onCommit={(trim) => mutate("PATCH", `${base}/clips/${String(selected.clip.id)}`, trim, "Failed to trim clip")}
           />

@@ -1,13 +1,15 @@
 import { useEffect, useRef, type CSSProperties } from "react";
+import { videoPlaybackUrl } from "./media";
 
 interface Props {
   mediaId: number;
+  ext: string;
   time: number;
   className?: string;
   style?: CSSProperties;
 }
 
-export function FrameVideo({ mediaId, time, className, style }: Props) {
+export function FrameVideo({ mediaId, ext, time, className, style }: Props) {
   const ref = useRef<HTMLVideoElement>(null);
   const wanted = useRef(time);
 
@@ -28,7 +30,7 @@ export function FrameVideo({ mediaId, time, className, style }: Props) {
       ref={ref}
       className={className}
       style={style}
-      src={`/api/media/${String(mediaId)}/stream`}
+      src={videoPlaybackUrl(mediaId, ext)}
       muted
       playsInline
       preload="auto"

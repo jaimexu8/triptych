@@ -195,8 +195,9 @@ def _media_rows(conn: Connection, q: BrowseQuery, offset: int, limit: int, colum
         order, args = "m.last_opened_at DESC, m.id DESC", ()
     else:
         order, args = media_order(q.sort, q.desc, q.seed)
-    sql = f"SELECT {columns} FROM media m {_THUMB_JOIN} WHERE {mw[0]} ORDER BY {order} LIMIT ? OFFSET ?"
-    return conn.execute(sql, (*mw[1], *args, limit, offset)).fetchall()
+    picked = f"SELECT m.id FROM media m WHERE {mw[0]} ORDER BY {order} LIMIT ? OFFSET ?"
+    sql = f"SELECT {columns} FROM ({picked}) p JOIN media m ON m.id = p.id {_THUMB_JOIN} ORDER BY {order}"
+    return conn.execute(sql, (*mw[1], *args, limit, offset, *args)).fetchall()
 
 
 def _folder_rows(conn: Connection, q: BrowseQuery, offset: int, limit: int) -> list[Row]:

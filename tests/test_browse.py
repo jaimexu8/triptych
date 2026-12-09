@@ -268,8 +268,8 @@ def test_sort_queries_stay_fast_at_50k(tmp_path: Path) -> None:
         )
         c.executemany(
             "INSERT INTO media (source, local_folder_id, folder_id, rel_path, name, name_key, type, ext, "
-            "width, height, duration_ms, size_bytes, mtime, status) "
-            "VALUES ('local', 1, 1, ?, ?, ?, ?, 'jpg', ?, ?, ?, ?, ?, 'ok')",
+            "width, height, duration_ms, size_bytes, mtime, status, content_hash) "
+            "VALUES ('local', 1, 1, ?, ?, ?, ?, 'jpg', ?, ?, ?, ?, ?, 'ok', ?)",
             [
                 (
                     f"f{i}.jpg",
@@ -281,6 +281,7 @@ def test_sort_queries_stay_fast_at_50k(tmp_path: Path) -> None:
                     (i * 37) % 600_000 if i % 7 == 0 else None,
                     i * 13 % 9_000_000,
                     i,
+                    f"h{i % 45_000}",
                 )
                 for i in range(50_000)
             ],

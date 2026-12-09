@@ -1,9 +1,19 @@
 from __future__ import annotations
 
+import errno
 import io
+import logging
 
 from triptych.drive import console_progress
-from triptych.drive.console_progress import ConsoleProgress, bar, fmt_bytes, fmt_percent, shared_progress
+from triptych.drive.console_progress import (
+    ConsoleProgress,
+    ProgressLogHandler,
+    bar,
+    fmt_bytes,
+    fmt_percent,
+    shared_progress,
+)
+from triptych.drive.downloader import failure_reason
 
 
 def test_fmt_bytes_and_bar() -> None:
@@ -43,3 +53,36 @@ def test_console_progress_updates_one_line_without_filenames() -> None:
 def test_locked_and_unlocked_share_one_progress() -> None:
     console_progress.reset_shared_progress_for_tests()
     assert shared_progress() is shared_progress()
+
+
+def test_child_logger_record_starts_on_its_own_line() -> None:
+    stream = io.StringIO()
+    progress = ConsoleProgress(stream=stream)
+    console_progress.reset_shared_progress_for_tests(progress)
+    handler = ProgressLogHandler(stream)
+    handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    try:
+        progress.set_totals(remaining_files=2, remaining_bytes=1000, done_files=0, done_bytes=0)
+        progress.begin(1, "a", 1000)
+        progress.update(1, 500)
+        logging.getLogger("triptych.drive.locked_sync").warning("download failed")
+        progress.update(1, 900)
+        progress.set_totals(remaining_files=2, remaining_bytes=1000, done_files=0, done_bytes=0)
+    finally:
+        root.removeHandler(handler)
+        console_progress.reset_shared_progress_for_tests()
+    lines = stream.getvalue().split("\n")
+    assert "WARNING triptych.drive.locked_sync: download failed" in lines
+    assert lines[-1].endswith("(90%)")
+
+
+def test_failure_reason_names_the_os_error() -> None:
+    assert failure_reason(OSError(errno.ENOSPC, "No space left on device")) == (
+        "OSError ENOSPC: No space left on device"
+    )
+    assert failure_reason(ConnectionResetError(errno.ECONNRESET, "Connection reset by peer")) == (
+        "ConnectionResetError ECONNRESET: Connection reset by peer"
+    )
+    assert failure_reason(TimeoutError()) == "TimeoutError"

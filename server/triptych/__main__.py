@@ -10,6 +10,7 @@ from fastapi import FastAPI
 
 from triptych.api.app import create_app
 from triptych.config import Config
+from triptych.drive.console_progress import ProgressLogHandler
 
 
 def build_app() -> FastAPI:
@@ -24,7 +25,9 @@ def build_app() -> FastAPI:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(levelname)s %(name)s: %(message)s", handlers=[ProgressLogHandler()]
+    )
     config = Config.from_env()
     if os.environ.get("TRIPTYCH_RELOAD") == "1":
         uvicorn.run(

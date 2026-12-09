@@ -14,7 +14,7 @@ from triptych.blobs import BlobCorruptError, BlobStore, SealedWriter, new_blob_i
 from triptych.catalog.db import Catalog, transaction
 from triptych.drive.client import RETRYABLE, DriveClient, DriveError
 from triptych.drive.console_progress import shared_progress
-from triptych.drive.downloader import DOWNLOAD_CHUNK, RESERVE_BYTES, RETRY_S, FetchCancelledError
+from triptych.drive.downloader import DOWNLOAD_CHUNK, RESERVE_BYTES, RETRY_S, FetchCancelledError, failure_reason
 
 log = logging.getLogger(__name__)
 
@@ -167,8 +167,7 @@ class LockedSync:
                 self._retry(item, exc)
 
     def _retry(self, item: Wanted, exc: Exception) -> None:
-        self._console.break_line()
-        log.info("locked sync download failed: %s", type(exc).__name__)
+        log.info("locked sync download failed: %s", failure_reason(exc))
         with self._lock:
             tries = self._attempts.get(item.media_id, 0) + 1
             self._attempts[item.media_id] = tries

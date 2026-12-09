@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import logging
 import threading
 import time
@@ -40,6 +41,13 @@ class SyncProgress(TypedDict):
 
 class FetchCancelledError(Exception):
     pass
+
+
+def failure_reason(exc: Exception) -> str:
+    if isinstance(exc, OSError) and exc.strerror:
+        code = errno.errorcode.get(exc.errno, str(exc.errno)) if exc.errno is not None else "?"
+        return f"{type(exc).__name__} {code}: {exc.strerror}"
+    return type(exc).__name__
 
 
 def fetch_blob(
@@ -275,8 +283,7 @@ class SyncDownloader:
         return self._stop.is_set() or self.paused()
 
     def _fail(self, media_id: int, delay: float, exc: Exception) -> None:
-        self._console.break_line()
-        log.info("local sync download failed: %s", type(exc).__name__)
+        log.info("local sync download failed: %s", failure_reason(exc))
         with self._lock:
             self._retry_at[media_id] = self._clock() + delay
             self._last_error = type(exc).__name__

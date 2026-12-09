@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
@@ -51,12 +52,13 @@ class _Active:
     received: int = 0
 
 
-class _BreakOnLog(logging.Filter):
-    def filter(self, record: logging.LogRecord) -> bool:
+class ProgressLogHandler(logging.StreamHandler[TextIO]):
+    def emit(self, record: logging.LogRecord) -> None:
         progress = _shared_box["progress"]
-        if progress is not None:
-            progress.break_line()
-        return True
+        if progress is None:
+            super().emit(record)
+            return
+        progress.interrupt(lambda: super(ProgressLogHandler, self).emit(record))
 
 
 class ConsoleProgress:
@@ -116,13 +118,14 @@ class ConsoleProgress:
             if self._done_files or self._remaining_files or self._active:
                 self._finish_line(f"local sync  {message}")
 
-    def break_line(self) -> None:
+    def interrupt(self, write: Callable[[], None]) -> None:
         with self._lock:
             if self._visible:
                 self._stream.write("\n")
                 self._stream.flush()
                 self._visible = False
                 self._last_line = ""
+            write()
 
     def _finish_line(self, text: str) -> None:
         if not self._enabled:
@@ -188,10 +191,9 @@ def shared_progress() -> ConsoleProgress:
         if current is None:
             current = ConsoleProgress()
             _shared_box["progress"] = current
-            logging.getLogger().addFilter(_BreakOnLog())
         return current
 
 
-def reset_shared_progress_for_tests() -> None:
+def reset_shared_progress_for_tests(progress: ConsoleProgress | None = None) -> None:
     with _shared_lock:
-        _shared_box["progress"] = None
+        _shared_box["progress"] = progress

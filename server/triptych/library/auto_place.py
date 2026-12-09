@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from triptych.catalog.db import Connection, Row
+from triptych.catalog.db import Connection, Row, seeded_rank_sql
 from triptych.library import projects
 from triptych.library.archive_scope import archived_media
 from triptych.library.projects import PickOrder, normalize_rule
@@ -20,7 +20,6 @@ _ORDER_BY: dict[PickOrder, str] = {
     "name": "m.name_key, m.id",
     "date": "m.taken_sort DESC, m.id",
     "duration": "m.duration_ms DESC, m.id",
-    "random": "seeded_rank(m.id, ?), m.id",
 }
 
 
@@ -52,13 +51,18 @@ def new_seed() -> int:
 def candidate_ids(conn: Connection, rule: str, library_filter: str, pick_order: PickOrder, seed: int = 0) -> list[int]:
     terms = [f"({t})" for t in (rule, library_filter) if t]
     where, params = compile_query(" AND ".join(terms), conn) if terms else ("1=1", [])
+    if pick_order == "random":
+        rank, rank_args = seeded_rank_sql("m.id", seed)
+        order, order_args = f"{rank}, m.id", rank_args
+    else:
+        order, order_args = _ORDER_BY[pick_order], ()
     rows = conn.execute(
         f"""
         SELECT m.id FROM media m
         WHERE m.type IN ('image', 'video') AND m.status = 'ok' AND NOT {archived_media()} AND ({where})
-        ORDER BY {_ORDER_BY[pick_order]}
+        ORDER BY {order}
         """,
-        [*params, *([seed] if pick_order == "random" else [])],
+        [*params, *order_args],
     )
     return [int(r["id"]) for r in rows]
 

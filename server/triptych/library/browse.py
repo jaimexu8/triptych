@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Literal, TypedDict
 
-from triptych.catalog.db import Connection, Row
+from triptych.catalog.db import Connection, Row, seeded_rank_sql
 from triptych.library.archive_scope import (
     ARCHIVE_NAME,
     archive_folder_id,
@@ -98,7 +98,8 @@ def media_order(sort: SortField, desc: bool, seed: int) -> tuple[str, tuple[obje
         case "tags":
             return f"m.tag_count {d}, {tie}", ()
         case "random":
-            return f"seeded_rank(m.id, ?) {d}, m.id", (seed,)
+            rank, args = seeded_rank_sql("m.id", seed)
+            return f"{rank} {d}, m.id", args
         case "taken":
             return f"m.taken_sort {d}, {tie}", ()
         case "importance":

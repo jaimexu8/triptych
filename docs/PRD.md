@@ -1,6 +1,6 @@
 # Triptych PRD
 
-Last updated 2026-12-01.
+Last updated 2026-12-08.
 
 ## Overview
 
@@ -36,7 +36,7 @@ Triptych is a local app that turns your Google Drive and local folders of images
 | Vault | Triptych's encryption of everything it stores on disk, unlocked by your passphrase. |
 | Blob store | The folder of encrypted files holding synced and cached Drive files. Its location is set in Settings. |
 | Cloud only, Cached, Synced | A Drive file's local state: nothing on disk; on disk until evicted; kept on disk and in sync (chosen in Settings). "Pinned" in the data model means Synced. |
-| Important | Media marked ★, directly or through a folder, tag or saved view. |
+| Important (Favorite) | Media marked ★, directly or through a folder, tag or saved view. The UI calls these Favorites; the code and this spec say important. |
 | Warmer | The background worker that prepares thumbnails, reels and previews for Important media. |
 | Reel | The short clip montage a video plays on hover. |
 | Home view | The file explorer Triptych opens to after unlock. |
@@ -243,7 +243,7 @@ Tags live in nested groups, and any file or folder can be marked Important. Impo
 
 **Importance**
 
-- Two levels: Normal (default) and Important (★). Hotkey I and a star on the hotbar toggle it, for one file or a selection.
+- Two levels: Normal (default) and Important (★). Hotkey F and a star on the hotbar toggle it, for one file or a selection.
 - Importance can come from four sources: the file itself; a folder (covering everything inside it, including files added later); a tag or group set to "implies important" (e.g. Portfolio); or a saved view set to important (e.g. Best of 2024).
 - A file is Important if any source says so. The info panel shows why, e.g. "Important via folder Trips/2024".
 - Importance is stored on Drive as an app property on the file or folder, so it is the same on every computer. Keeping files on disk stays a separate per-computer choice (pin), but a computer can opt in to "keep important media offline", for example the Windows machine with the large drive.
@@ -304,7 +304,7 @@ Triage is the core loop: one keypress per file to tag, trash, rename or move it,
 - **Move.** Folder icon; M opens a folder picker with recent destinations at the top.
 - **Add to project.** P adds the file to the open project's next empty panel.
 - **Undo.** Ctrl/Cmd+Z, with a toast after each action that also has an Undo button.
-- **Important.** Star icon; I. Shows filled when the file is Important from any source.
+- **Favorite.** Star icon; F. Shows filled when the file is Important from any source.
 
 **Hotkeys** (all remappable in settings)
 
@@ -324,7 +324,11 @@ Triage is the core loop: one keypress per file to tag, trash, rename or move it,
 | E | Extract zip to Drive |
 | ↑ / ↓ | Grid: move selection by row. Focus view: up out to the containing folder / down into the selected folder or zip |
 | Enter / Esc | Open focus view / back to the grid |
-| I | Toggle Important (★) |
+| F | Toggle Favorite (★) |
+| D | Download the selection |
+| Shift+A | Archive to Drive |
+| Shift+E | Extract zip and archive it |
+| L | Lock |
 | Ctrl/Cmd+A | Select all in the current view |
 | Ctrl/Cmd+X, C, V | Cut, copy, paste files |
 | Shift+N | New folder |
@@ -821,7 +825,7 @@ The first run reads file details, not files. Later runs load the saved catalog a
 
 **Docker lifecycle**
 
-- **Start.** The `triptych` launcher script runs the container with `--rm`, waits for the server to answer, then opens `http://127.0.0.1:8000` in your browser.
+- **Start.** The `triptych` launcher script runs the container with `--rm`, waits for the server to answer, then opens `http://127.0.0.1:8010` (or the next free port) in your browser.
 - **Stop.** The server is the container's main process. A Quit button in the app, or Ctrl+C in the launcher's terminal, stops the server; the container stops and removes itself. Closing the browser tab does not stop it.
 - **Persistence.** The container's own filesystem is thrown away on every stop, so everything durable lives in a mounted volume: `~/Triptych` on your computer is `/data` inside the container. It holds `catalog.db`, the thumbnail cache, settings, the OAuth client file and the refresh token. The vault's blob folder can be a second mount elsewhere, such as a large hard drive (see Multiple computers).
 - **Local folders.** Any local folder you add as a source must also be mounted into the container; the launcher adds a mount for each configured folder.
@@ -862,7 +866,7 @@ Triptych runs the same Docker image on macOS and on Windows through WSL 2, and e
 - **Two storage locations.** `/data` (catalog, thumbnail cache, settings, token: tens of MB plus the capped cache) stays on WSL's own Linux filesystem on the C: SSD. The vault's encrypted blobs, the only part that grows to hundreds of GB, go in a separate, configurable folder that can sit on the D: hard drive. SQLite never runs on a Windows drive, where its file locking is unreliable. On macOS both default to `~/Triptych`.
 - **Blob folder on D:.** Default `/mnt/d/Triptych/vault`, mounted into the container. Windows drives reached through `/mnt` are slow mainly for file operations and many small reads; blobs are large and read in 1 MiB chunks, so the hard drive's own speed is likely the limit. A benchmark in milestone 3 confirms this. If streaming from `/mnt/d` is too slow, the fallback is a dedicated virtual disk file on D: mounted into WSL (`wsl --mount --vhd`), which gives Linux-filesystem speed while WSL itself stays on the SSD.
 - **No native Windows build.** Running outside Docker on Windows would add a second runtime to package and test (SQLCipher, ffmpeg, paths, file watching) with no speed gain, since Docker on Windows runs on WSL 2 anyway.
-- The Windows browser reaches `http://127.0.0.1:8000` inside WSL through WSL 2's localhost forwarding; no extra setup.
+- The Windows browser reaches `http://127.0.0.1:8010` inside WSL through WSL 2's localhost forwarding; no extra setup.
 - **Closing the browser tab never stops Triptych.** It runs until you press Quit or Ctrl+C, and you can reopen the URL at any time.
 
 ## Encrypted local vault
@@ -1065,7 +1069,7 @@ You never run Docker commands by hand. The launcher works out what changed and d
 | `./triptych dev` | Separate data per worktree in `~/Triptych-dev/<worktree>` | The fake Drive with a fixture library | Source is mounted into the container and reloads live |
 | `./triptych dev --drive` | Same as dev | Your real Drive, limited to one test folder set in dev settings | Same as dev |
 
-Both modes can run at once: normal on port 8000, each dev instance on the next free port. A second normal instance on the same data refuses to start.
+Both modes can run at once: normal on port 8010, each dev instance on the next free port. A second normal instance on the same data refuses to start.
 
 **What happens for each kind of change**
 

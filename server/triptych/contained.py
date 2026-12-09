@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import os
 import stat
+import sys
 import time
 import uuid
 from collections.abc import Generator
@@ -14,6 +15,7 @@ from typing import BinaryIO
 _REFUSED = (errno.ELOOP, errno.ENOTDIR, errno.EMLINK)
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+_NO_KERNEL_COPY = (errno.EXDEV, errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP)
 
 
 class UnsafePathError(Exception):
@@ -158,6 +160,20 @@ def rename_contained(root: SourceRoot, src_rel: str, dst_rel: str) -> None:
         os.close(src_dir_fd)
 
 
+def _copy_fd(src_fd: int, dst_fd: int) -> None:
+    if sys.platform == "linux":
+        copied = 0
+        try:
+            while sent := os.copy_file_range(src_fd, dst_fd, 1 << 30):
+                copied += sent
+            return
+        except OSError as exc:
+            if copied or exc.errno not in _NO_KERNEL_COPY:
+                raise
+    while chunk := os.read(src_fd, 1 << 20):
+        os.write(dst_fd, chunk)
+
+
 def _copy_between_fds(src_dir_fd: int, src_name: str, dst_dir_fd: int, dst_name: str) -> None:
     src_fd = _open_at(src_name, _FILE_FLAGS, src_dir_fd)
     try:
@@ -171,11 +187,7 @@ def _copy_between_fds(src_dir_fd: int, src_name: str, dst_dir_fd: int, dst_name:
             dir_fd=dst_dir_fd,
         )
         try:
-            while True:
-                chunk = os.read(src_fd, 64 * 1024)
-                if not chunk:
-                    break
-                os.write(dst_fd, chunk)
+            _copy_fd(src_fd, dst_fd)
         finally:
             os.close(dst_fd)
     finally:

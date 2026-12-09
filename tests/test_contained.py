@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 
@@ -141,3 +142,20 @@ def test_copy_tree_skips_symlinks_and_refuses_existing(tmp_path: Path) -> None:
     assert not (root / "album copy/link.txt").exists()
     with pytest.raises(FileExistsError):
         copy_contained(sroot, "album/a.jpg", sroot, "album copy/a.jpg")
+
+
+@pytest.mark.parametrize("kernel_copy", [True, False])
+def test_copy_keeps_every_byte_with_or_without_kernel_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kernel_copy: bool
+) -> None:
+    if not kernel_copy:
+
+        def refuse(*_args: object) -> int:
+            raise OSError(errno.EXDEV, "cross-device")
+
+        monkeypatch.setattr(os, "copy_file_range", refuse, raising=False)
+    data = os.urandom(3 * (1 << 20) + 17)
+    (tmp_path / "big.bin").write_bytes(data)
+    sroot = SourceRoot.at(tmp_path)
+    copy_contained(sroot, "big.bin", sroot, "big copy.bin")
+    assert (tmp_path / "big copy.bin").read_bytes() == data

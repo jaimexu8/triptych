@@ -41,7 +41,9 @@ def test_fresh_migrate_reaches_latest_and_is_idempotent(tmp_path: Path) -> None:
     assert migrate(conn, key, tmp_path / "backups") == []
     assert not (tmp_path / "backups").exists()
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")}
-    assert {"media", "folder", "local_folder", "tag", "tag_group", "media_tag", "asset", "media_fts"} <= tables
+    assert {"media", "folder", "local_folder", "tag", "media_tag", "asset", "media_fts"} <= tables
+    assert "tag_group" not in tables
+    assert conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'tag_name_ci'").fetchone()
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     conn.close()
 

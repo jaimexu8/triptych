@@ -178,15 +178,17 @@ def test_errors_carry_the_server_reason(api: TestClient, state: AppState) -> Non
     assert "already exists" in res.json()["detail"]
 
 
-def test_tag_groups_are_listed(api: TestClient) -> None:
-    people = api.post("/api/tag-groups", json={"name": "People"}).json()["id"]
-    api.post("/api/tag-groups", json={"name": "Family", "parent_id": people, "exclusive": True})
-    api.post("/api/tags", json={"name": "Alice", "group_id": people})
-    groups = api.get("/api/tag-groups").json()["groups"]
-    assert [(g["name"], g["parent_id"], g["exclusive"], g["tag_count"]) for g in groups] == [
-        ("Family", people, True, 0),
-        ("People", None, False, 1),
-    ]
+def test_nested_tags_are_listed(api: TestClient) -> None:
+    people = api.post("/api/tags", json={"name": "People"}).json()["id"]
+    api.post("/api/tags", json={"name": "Family", "parent_id": people, "exclusive": True})
+    api.post("/api/tags", json={"name": "Alice", "parent_id": people})
+    listed = api.get("/api/tags").json()["tags"]
+    by_name = {t["name"]: t for t in listed}
+    assert by_name["People"]["parent_id"] is None
+    assert by_name["Family"]["parent_id"] == people
+    assert by_name["Family"]["exclusive"] is True
+    assert by_name["Alice"]["parent_id"] == people
+    assert by_name["Alice"]["path"] == "People/Alice"
 
 
 def test_creating_a_tag_returns_the_tag(api: TestClient) -> None:
@@ -194,23 +196,24 @@ def test_creating_a_tag_returns_the_tag(api: TestClient) -> None:
     assert created["name"] == "Portfolio"
     assert created["path"] == "Portfolio"
     assert created["implies_important"] is True
-    assert created["media_count"] == 0
+    assert created["direct_count"] == 0
+    assert created["total_count"] == 0
 
 
-def test_tag_and_group_names_are_unique_within_their_group(api: TestClient) -> None:
+def test_tag_names_are_globally_unique(api: TestClient) -> None:
     assert api.post("/api/tags", json={"name": "Keep"}).status_code == 201
-    assert api.post("/api/tags", json={"name": "keep "}).status_code == 400
-    people = api.post("/api/tag-groups", json={"name": "People"}).json()["id"]
-    assert api.post("/api/tag-groups", json={"name": "People"}).status_code == 400
-    alice = api.post("/api/tags", json={"name": "Alice", "group_id": people}).json()["id"]
-    assert api.post("/api/tags", json={"name": "Alice"}).status_code == 201
-    assert api.patch(f"/api/tags/{alice}", json={"group_id": 0}).status_code == 400
-    assert api.patch(f"/api/tags/{alice}", json={"name": "Keep"}).status_code == 200
+    assert api.post("/api/tags", json={"name": "keep "}).status_code == 409
+    people = api.post("/api/tags", json={"name": "People"}).json()["id"]
+    assert api.post("/api/tags", json={"name": "People"}).status_code == 409
+    alice = api.post("/api/tags", json={"name": "Alice", "parent_id": people}).json()["id"]
+    assert api.post("/api/tags", json={"name": "Alice"}).status_code == 409
+    assert api.patch(f"/api/tags/{alice}", json={"parent_id": 0}).status_code == 200
+    assert api.patch(f"/api/tags/{alice}", json={"name": "Keep"}).status_code == 409
 
 
-def test_a_group_cannot_become_its_own_ancestor(api: TestClient) -> None:
-    a = api.post("/api/tag-groups", json={"name": "A"}).json()["id"]
-    b = api.post("/api/tag-groups", json={"name": "B", "parent_id": a}).json()["id"]
-    assert api.patch(f"/api/tag-groups/{a}", json={"parent_id": b}).status_code == 400
-    assert api.patch(f"/api/tag-groups/{a}", json={"parent_id": a}).status_code == 400
-    assert api.patch(f"/api/tag-groups/{b}", json={"parent_id": 0}).status_code == 200
+def test_a_tag_cannot_become_its_own_ancestor(api: TestClient) -> None:
+    a = api.post("/api/tags", json={"name": "A"}).json()["id"]
+    b = api.post("/api/tags", json={"name": "B", "parent_id": a}).json()["id"]
+    assert api.patch(f"/api/tags/{a}", json={"parent_id": b}).status_code == 400
+    assert api.patch(f"/api/tags/{a}", json={"parent_id": a}).status_code == 400
+    assert api.patch(f"/api/tags/{b}", json={"parent_id": 0}).status_code == 200

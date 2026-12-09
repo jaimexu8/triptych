@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { send } from "../api";
 import { Modal } from "./Modal";
+import { TagQueryInput } from "./TagQueryInput";
 import type { AutoPlacePreview, Project, ProjectSlide } from "./types";
 
 type PickOrder = "random" | "name" | "date" | "duration";
@@ -148,16 +149,15 @@ export function AutoPlaceModal({
               <label htmlFor={ruleInputId} className="autoplace-panel-label">
                 Panel {idx + 1}
               </label>
-              <input
+              <TagQueryInput
                 id={ruleInputId}
                 className="autoplace-rule-input"
-                type="text"
-                placeholder="e.g. is:portrait tag:sunset"
+                placeholder="e.g. is:portrait tag:sunset or tag:Trips/sunset"
                 value={draft.rule}
-                onChange={(e) => {
+                onChange={(rule) => {
                   setPanelRulesDraft((prev) => ({
                     ...prev,
-                    [idx]: { ...draft, rule: e.target.value },
+                    [idx]: { ...draft, rule },
                   }));
                 }}
               />

@@ -140,7 +140,7 @@ class SyncDownloader:
         idle_s: float = IDLE_S,
         clock: Callable[[], float] = time.monotonic,
         free_space: Callable[[], int | None] = lambda: None,
-        after_fetch: Callable[[int], None] | None = None,
+        after_fetch: Callable[[int], object] | None = None,
     ) -> None:
         self._free_space = free_space
         self._sizes: dict[int, int] = {}

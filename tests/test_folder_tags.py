@@ -80,9 +80,9 @@ def test_mixed_selection_toggles_files_and_folders_together(indexed: Services) -
 def test_exclusive_groups_apply_to_folders(indexed: Services) -> None:
     services = indexed
     conn = services.catalog.conn()
-    group = tags.create_group(conn, "Rating", exclusive=True)
-    good = tags.create_tag(conn, "good", group_id=group)
-    bad = tags.create_tag(conn, "bad", group_id=group)
+    group = tags.create_tag(conn, "Rating", exclusive=True)
+    good = tags.create_tag(conn, "good", parent_id=group)
+    bad = tags.create_tag(conn, "bad", parent_id=group)
     trips = _folder(services, "local", "Trips")
 
     actions.change_tags(services, [], good, "assign", folder_ids=[trips])

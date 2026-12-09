@@ -1,5 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { requestThumbs, thumbUrl } from "./media";
+import { isFocusableMedia } from "./mediaSequence";
 import type { PagedList } from "./pagedList";
 import type { MediaItem } from "./types";
 
@@ -8,24 +9,39 @@ const WINDOW = 60;
 interface Props {
   list: PagedList;
   index: number;
+  mediaIndices?: number[];
   collapsed: boolean;
   onSelect: (index: number) => void;
   onCollapse: (collapsed: boolean) => void;
 }
 
-export function Filmstrip({ list, index, collapsed, onSelect, onCollapse }: Props) {
+export function Filmstrip({ list, index, mediaIndices: mediaIdxs, collapsed, onSelect, onCollapse }: Props) {
   const strip = useRef<HTMLDivElement>(null);
-  const start = Math.max(0, index - WINDOW);
-  const end = Math.min(list.total - 1, index + WINDOW);
+  const idxs = useMemo(() => {
+    if (mediaIdxs && mediaIdxs.length > 0) return mediaIdxs;
+    const built: number[] = [];
+    for (let i = 0; i < list.total; i++) {
+      if (isFocusableMedia(list.item(i))) built.push(i);
+    }
+    return built;
+  }, [list, mediaIdxs]);
+  const pos = idxs.indexOf(index);
+  const startPos = Math.max(0, (pos === -1 ? 0 : pos) - WINDOW);
+  const endPos = Math.min(idxs.length - 1, (pos === -1 ? 0 : pos) + WINDOW);
+  const windowIdxs = idxs.slice(startPos, endPos + 1);
 
   useEffect(() => {
-    if (!collapsed) list.ensure(start, end);
-  }, [list, start, end, collapsed]);
+    const first = windowIdxs[0];
+    const last = windowIdxs[windowIdxs.length - 1];
+    if (!collapsed && first !== undefined && last !== undefined) {
+      list.ensure(first, last);
+    }
+  }, [list, windowIdxs, collapsed]);
 
   useEffect(() => {
     if (collapsed) return;
     const media: MediaItem[] = [];
-    for (let i = start; i <= end; i++) {
+    for (const i of windowIdxs) {
       const item = list.item(i);
       if (item?.kind === "media") media.push(item);
     }
@@ -40,28 +56,27 @@ export function Filmstrip({ list, index, collapsed, onSelect, onCollapse }: Prop
 
   const cells: React.ReactNode[] = [];
   if (!collapsed) {
-    for (let i = start; i <= end; i++) {
+    for (const i of windowIdxs) {
       const item = list.item(i);
+      const media = item?.kind === "media" ? item : null;
       const current = i === index;
       cells.push(
         <button
           key={item?.key ?? `pending-${String(i)}`}
           type="button"
-          className={item ? "filmstrip-cell" : "filmstrip-cell skeleton"}
+          className={media ? "filmstrip-cell" : "filmstrip-cell skeleton"}
           aria-current={current}
-          aria-label={item?.name ?? "Loading"}
-          title={item?.name}
-          disabled={!item}
+          aria-label={media?.name ?? "Loading"}
+          title={media?.name}
+          disabled={!media}
           onClick={() => {
             onSelect(i);
           }}
         >
-          {item?.kind === "folder" ? (
-            <span className="folder-glyph" />
-          ) : item?.has_thumb ? (
-            <img src={thumbUrl(item)} alt="" draggable={false} loading="lazy" />
+          {media?.has_thumb ? (
+            <img src={thumbUrl(media)} alt="" draggable={false} loading="lazy" />
           ) : (
-            <span className="placeholder">{item?.ext ?? ""}</span>
+            <span className="placeholder">{media?.ext ?? ""}</span>
           )}
         </button>,
       );

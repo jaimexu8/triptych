@@ -1,5 +1,6 @@
 import { useId, useState, type SyntheticEvent } from "react";
 import { Modal } from "./Modal";
+import { TagQueryInput } from "./TagQueryInput";
 import type { ProjectPanel } from "./types";
 
 type PickOrder = "random" | "name" | "date" | "duration";
@@ -55,14 +56,11 @@ export function PanelRuleModal({ panel, onSave, onClose }: Props) {
     >
       <div className="field">
         <label htmlFor={ruleId}>Tag Rule</label>
-        <input
+        <TagQueryInput
           id={ruleId}
-          type="text"
-          placeholder="e.g. is:portrait tag:sunset"
+          placeholder="e.g. is:portrait tag:sunset or tag:Trips/sunset"
           value={rule}
-          onChange={(e) => {
-            setRule(e.target.value);
-          }}
+          onChange={setRule}
           autoFocus
         />
       </div>

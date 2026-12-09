@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { ApiError, getJson, send } from "../api";
 import { SettingsPage } from "../settings/SettingsPage";
 import { Hotbar, HotbarTab, isLibraryView, ViewerBar, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
+import { isFocusableMedia, mediaIndices, mediaPosition, stepMedia } from "./mediaSequence";
 import { DRAG_TYPE } from "./drag";
 import { DuplicatesPage } from "./DuplicatesPage";
 import { ProjectEditor } from "./ProjectEditor";
@@ -40,6 +41,7 @@ import {
   type Direction,
 } from "./selection";
 import { TagPicker } from "./TagPicker";
+import { tagClause } from "./tagTree";
 import { ToastContainer, type ToastInfo } from "./Toast";
 import { type UndoResult, undoMessage } from "./undo";
 import { hasFiles, uploadFiles } from "./upload";
@@ -57,7 +59,6 @@ import type {
   Source,
   Status,
   Tag,
-  TagGroup,
   Targets,
   View,
 } from "./types";
@@ -159,7 +160,6 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   const [settingsAnchor, setSettingsAnchor] = useState<string | null>(null);
 
   const [tags, setTags] = useState<Tag[]>([]);
-  const [tagGroups, setTagGroups] = useState<TagGroup[]>([]);
   const [pinnedTags, setPinnedTags] = useState<PinnedTag[]>([]);
   const [savedViews, setSavedViews] = useState<SavedView[]>([]);
   const [activeTagIds, setActiveTagIds] = useState<Set<number>>(new Set());
@@ -224,9 +224,6 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   const loadTagsAndViews = useCallback(() => {
     void getJson<{ tags: Tag[] }>("/api/tags").then((r) => {
       setTags(r.tags);
-    });
-    void getJson<{ groups: TagGroup[] }>("/api/tag-groups").then((r) => {
-      setTagGroups(r.groups);
     });
     void getJson<{ pinned: PinnedTag[] }>("/api/tags/pinned").then((r) => {
       setPinnedTags(r.pinned);
@@ -322,6 +319,12 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
   const activeSelection = usePending && selection === EMPTY ? selectOnly(pendingKey, pendingIndex) : selection;
 
   const focusItem = activeFocus !== null ? list.item(activeFocus) : undefined;
+  // Recomputes on render; `version` from the list store already triggers re-render when pages load.
+  const focusMediaIdxs = mediaIndices(
+    Array.from({ length: list.total }, (_, i) => list.item(i)),
+    list.total,
+  );
+  const focusMediaPos = activeFocus !== null ? mediaPosition(focusMediaIdxs, activeFocus) : { n: 0, m: 0 };
   useEffect(() => {
     remembered = { nav, focusKey: focusItem?.key ?? null, focusOpen };
   }, [nav, focusItem, focusOpen]);
@@ -637,6 +640,24 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     [list, nav, openProject, replaceHistory],
   );
 
+  const stepFocusMedia = useCallback(
+    (dir: -1 | 1) => {
+      if (activeFocus === null) return;
+      let idxs = focusMediaIdxs;
+      if (idxs.length === 0 || !idxs.includes(activeFocus)) {
+        // Prefer a sync walk of loaded pages; fall back to adjacent list index scan.
+        const built: number[] = [];
+        for (let i = 0; i < list.total; i++) {
+          if (isFocusableMedia(list.item(i))) built.push(i);
+        }
+        idxs = built.length > 0 ? built : focusMediaIdxs;
+      }
+      const next = stepMedia(idxs, activeFocus, dir);
+      if (next !== null) focusAt(next);
+    },
+    [activeFocus, focusAt, focusMediaIdxs, list],
+  );
+
   const focusUpDown = useCallback(
     async (direction: "up" | "down") => {
       const flatView = nav.view === "all" || nav.view === "recent" || nav.view === "important" || nav.flat;
@@ -671,13 +692,10 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
 
   const advanceTag = useCallback(() => {
     if (!advances("tag") || activeFocus === null) return;
-    const next = step(activeFocus, "right", 1, list.total);
+    const next = stepMedia(focusMediaIdxs, activeFocus, 1);
     if (next === null) return;
-    setFocusIndex(next);
-    void list.itemAt(next).then((it) => {
-      if (it) setSelection(selectOnly(it.key, next));
-    });
-  }, [advances, activeFocus, list]);
+    focusAt(next);
+  }, [advances, activeFocus, focusAt, focusMediaIdxs]);
 
   const survivorAfterRemoval = useCallback((): string | null => {
     if (activeFocus === null) return null;
@@ -1348,8 +1366,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           closeFocus();
         } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
           e.preventDefault();
-          const next = step(activeFocus, e.key === "ArrowLeft" ? "left" : "right", 1, list.total);
-          if (next !== null) focusAt(next);
+          stepFocusMedia(e.key === "ArrowLeft" ? -1 : 1);
         } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
           e.preventDefault();
           void focusUpDown(e.key === "ArrowUp" ? "up" : "down");
@@ -1416,6 +1433,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     openIndex,
     closeFocus,
     focusAt,
+    stepFocusMedia,
     focusUpDown,
     parentNav,
     navigate,
@@ -1585,11 +1603,16 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     main = (
       <div className="viewer">
         <ViewerBar
-          position={`${String(activeFocus + 1)} / ${String(total)}`}
+          position={
+            focusMediaPos.m > 0
+              ? `${String(focusMediaPos.n)} / ${String(focusMediaPos.m)}`
+              : `${String(activeFocus + 1)} / ${String(total)}`
+          }
           isVideo={focusItem?.kind === "media" && focusItem.type === "video"}
           showInfo={settings.focus_info_visible}
           showFilmstrip={settings.filmstrip_visible}
           showNeighbors={settings.focus_neighbors}
+          skipFit={settings.focus_neighbor_skip_fit}
           loop={settings.video_loop}
           muted={settings.video_muted}
           onClose={closeFocus}
@@ -1602,6 +1625,9 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           onNeighbors={() => {
             updateSettings({ focus_neighbors: !settings.focus_neighbors });
           }}
+          onSkipFit={() => {
+            updateSettings({ focus_neighbor_skip_fit: !settings.focus_neighbor_skip_fit });
+          }}
           onLoop={() => {
             updateSettings({ video_loop: !settings.video_loop });
           }}
@@ -1612,13 +1638,14 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         <FocusView
           list={list}
           index={activeFocus}
+          mediaIndices={focusMediaIdxs}
           showInfo={settings.focus_info_visible}
           loop={settings.video_loop}
           muted={settings.video_muted}
           neighbors={settings.focus_neighbors}
+          skipFit={settings.focus_neighbor_skip_fit}
           version={version}
           tags={tags}
-          tagGroups={tagGroups}
           onSelect={focusAt}
           onToggleTag={(mediaId, tagId) => toggleTag(tagId, mediaId)}
           onToggleImportant={(mediaId, important) => toggleImportant({ media_ids: [mediaId], folder_ids: [] }, important)}
@@ -1700,7 +1727,6 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         search={search}
         searchRef={searchInput}
         tags={tags}
-        tagGroups={tagGroups}
         dragType={DRAG_TYPE}
         onDropOnFolder={onDropOnFolder}
         onDropFiles={onDropFiles}
@@ -1776,7 +1802,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
             });
           }}
           onSelectTag={(tag) => {
-            setSearch(`tag:"${tag.path}"`);
+            setSearch(tagClause(tag.name));
             navigate({ view: "all", folderId: null, flat: true });
           }}
           onOpenHistory={() => {
@@ -1851,6 +1877,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
             <Filmstrip
               list={list}
               index={activeFocus}
+              mediaIndices={focusMediaIdxs}
               collapsed={settings.filmstrip_collapsed}
               onSelect={focusAt}
               onCollapse={(collapsed) => {
@@ -1861,7 +1888,6 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           {settings.hotbar_visible && tagPickerOpen && (
             <TagPicker
               tags={tags}
-              tagGroups={tagGroups}
               activeTagIds={activeTagIds}
               someTagIds={someTagIds}
               onToggleTag={(tagId) => void toggleTag(tagId)}

@@ -12,6 +12,26 @@ from triptych.library import actions, batch_jobs, tags
 router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
 
 
+class CreateTagBody(BaseModel):
+    name: str
+    parent_id: int | None = None
+    group_id: int | None = None
+    color: str | None = None
+    exclusive: bool = False
+    pinned_slot: int | None = Field(default=None, ge=1, le=9)
+    implies_important: bool = False
+
+
+class UpdateTagBody(BaseModel):
+    name: str | None = None
+    parent_id: int | None = None
+    group_id: int | None = None
+    color: str | None = None
+    exclusive: bool | None = None
+    pinned_slot: int | None = Field(default=None, ge=1, le=9)
+    implies_important: bool | None = None
+
+
 class CreateTagGroupBody(BaseModel):
     name: str
     parent_id: int | None = None
@@ -25,22 +45,6 @@ class UpdateTagGroupBody(BaseModel):
     parent_id: int | None = None
     color: str | None = None
     exclusive: bool | None = None
-    implies_important: bool | None = None
-
-
-class CreateTagBody(BaseModel):
-    name: str
-    group_id: int | None = None
-    color: str | None = None
-    pinned_slot: int | None = Field(default=None, ge=1, le=9)
-    implies_important: bool = False
-
-
-class UpdateTagBody(BaseModel):
-    name: str | None = None
-    group_id: int | None = None
-    color: str | None = None
-    pinned_slot: int | None = Field(default=None, ge=1, le=9)
     implies_important: bool | None = None
 
 
@@ -90,13 +94,17 @@ def create_tag(body: CreateTagBody, services: ServicesDep) -> dict[str, Any]:
         tag_id = tags.create_tag(
             conn,
             body.name,
+            parent_id=body.parent_id,
             group_id=body.group_id,
             color=body.color,
+            exclusive=body.exclusive,
             pinned_slot=body.pinned_slot,
             implies_important=body.implies_important,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        detail = str(exc)
+        code = 409 if "already exists" in detail else 400
+        raise HTTPException(status_code=code, detail=detail) from exc
     return next(t for t in tags.get_tag_list(conn) if t["id"] == tag_id)
 
 
@@ -107,19 +115,30 @@ def update_tag(tag_id: int, body: UpdateTagBody, services: ServicesDep) -> dict[
             services.catalog.conn(),
             tag_id,
             name=body.name,
+            parent_id=body.parent_id,
             group_id=body.group_id,
             color=body.color,
+            exclusive=body.exclusive,
             pinned_slot=body.pinned_slot,
             implies_important=body.implies_important,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        detail = str(exc)
+        code = 409 if "already exists" in detail else 400
+        raise HTTPException(status_code=code, detail=detail) from exc
     return {"status": "ok"}
 
 
 @router.delete("/tags/{tag_id}")
-def delete_tag(tag_id: int, services: ServicesDep) -> dict[str, int]:
-    affected = tags.delete_tag(services.catalog.conn(), tag_id)
+def delete_tag(
+    tag_id: int,
+    services: ServicesDep,
+    mode: Literal["reparent_children", "delete_children"] = "reparent_children",
+) -> dict[str, int]:
+    try:
+        affected = tags.delete_tag(services.catalog.conn(), tag_id, mode=mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"affected": affected}
 
 
@@ -148,7 +167,9 @@ def create_tag_group(body: CreateTagGroupBody, services: ServicesDep) -> dict[st
             implies_important=body.implies_important,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        detail = str(exc)
+        code = 409 if "already exists" in detail else 400
+        raise HTTPException(status_code=code, detail=detail) from exc
     return {"id": gid}
 
 
@@ -165,7 +186,9 @@ def update_tag_group(group_id: int, body: UpdateTagGroupBody, services: Services
             implies_important=body.implies_important,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        detail = str(exc)
+        code = 409 if "already exists" in detail else 400
+        raise HTTPException(status_code=code, detail=detail) from exc
     return {"status": "ok"}
 
 

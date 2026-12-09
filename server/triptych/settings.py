@@ -41,6 +41,7 @@ SPECS: dict[str, Spec] = {
     "filmstrip_visible": Spec(True, bool),
     "filmstrip_collapsed": Spec(False, bool),
     "focus_neighbors": Spec(False, bool),
+    "focus_neighbor_skip_fit": Spec(False, bool),
     "video_loop": Spec(True, bool),
     "video_muted": Spec(False, bool),
     "auto_advance": Spec(True, bool),

@@ -1,18 +1,18 @@
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { send } from "../api";
 import { appendClause, hasClause, toggleClause } from "./filterQuery";
-import type { Tag, TagGroup } from "./types";
+import { tagClause, tagDisplayPath } from "./tagTree";
+import type { Tag } from "./types";
 
 interface Props {
   inputRef: RefObject<HTMLInputElement | null>;
   search: string;
   onSearch: (next: string) => void;
   tags: Tag[];
-  tagGroups: TagGroup[];
   onSavedViewCreated?: () => void;
 }
 
-export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSavedViewCreated }: Props) {
+export function FilterPanel({ inputRef, search, onSearch, tags, onSavedViewCreated }: Props) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(search);
   const [prevSearch, setPrevSearch] = useState(search);
@@ -25,10 +25,8 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  // Tag rule builder state
-  const [ruleKind, setRuleKind] = useState<"has_tag" | "has_group" | "not_tag">("has_tag");
+  const [ruleKind, setRuleKind] = useState<"has_tag" | "exact_tag" | "not_tag">("has_tag");
   const [selectedTagId, setSelectedTagId] = useState<number | "">(tags[0]?.id ?? "");
-  const [selectedGroupId, setSelectedGroupId] = useState<number | "">(tagGroups[0]?.id ?? "");
 
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -60,16 +58,12 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
   };
 
   const addTagRule = () => {
-    if (ruleKind === "has_tag" && selectedTagId !== "") {
-      const t = tags.find((it) => it.id === selectedTagId);
-      if (t) addClause(`tag:"${t.name}"`);
-    } else if (ruleKind === "not_tag" && selectedTagId !== "") {
-      const t = tags.find((it) => it.id === selectedTagId);
-      if (t) addClause(`-tag:"${t.name}"`);
-    } else if (ruleKind === "has_group" && selectedGroupId !== "") {
-      const g = tagGroups.find((it) => it.id === selectedGroupId);
-      if (g) addClause(`group:"${g.name}"`);
-    }
+    if (selectedTagId === "") return;
+    const t = tags.find((it) => it.id === selectedTagId);
+    if (!t) return;
+    if (ruleKind === "has_tag") addClause(tagClause(t.name));
+    else if (ruleKind === "exact_tag") addClause(tagClause(t.name, { exact: true }));
+    else addClause(tagClause(t.name, { negate: true }));
   };
 
   const saveCurrentView = async (e: React.SyntheticEvent) => {
@@ -131,7 +125,9 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
         type="button"
         className="filter-toggle"
         aria-pressed={open || Boolean(draft)}
-        onClick={() => { setOpen((prev) => !prev); }}
+        onClick={() => {
+          setOpen((prev) => !prev);
+        }}
         title="Filter builder"
       >
         Filters
@@ -146,7 +142,9 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
                 type="button"
                 className="tag-badge"
                 aria-pressed={hasClause(draft, "is:favorite")}
-                onClick={() => { toggle("is:favorite"); }}
+                onClick={() => {
+                  toggle("is:favorite");
+                }}
               >
                 ★ Favorite
               </button>
@@ -154,7 +152,9 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
                 type="button"
                 className="tag-badge"
                 aria-pressed={hasClause(draft, "is:untagged")}
-                onClick={() => { toggle("is:untagged"); }}
+                onClick={() => {
+                  toggle("is:untagged");
+                }}
               >
                 Untagged
               </button>
@@ -162,7 +162,9 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
                 type="button"
                 className="tag-badge"
                 aria-pressed={hasClause(draft, "type:image")}
-                onClick={() => { toggle("type:image"); }}
+                onClick={() => {
+                  toggle("type:image");
+                }}
               >
                 Images
               </button>
@@ -170,7 +172,9 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
                 type="button"
                 className="tag-badge"
                 aria-pressed={hasClause(draft, "type:video")}
-                onClick={() => { toggle("type:video"); }}
+                onClick={() => {
+                  toggle("type:video");
+                }}
               >
                 Videos
               </button>
@@ -178,7 +182,9 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
                 type="button"
                 className="tag-badge"
                 aria-pressed={hasClause(draft, "is:portrait")}
-                onClick={() => { toggle("is:portrait"); }}
+                onClick={() => {
+                  toggle("is:portrait");
+                }}
               >
                 Portrait
               </button>
@@ -186,7 +192,9 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
                 type="button"
                 className="tag-badge"
                 aria-pressed={hasClause(draft, "is:landscape")}
-                onClick={() => { toggle("is:landscape"); }}
+                onClick={() => {
+                  toggle("is:landscape");
+                }}
               >
                 Landscape
               </button>
@@ -198,36 +206,27 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
             <div className="filter-row">
               <select
                 value={ruleKind}
-                onChange={(e) => { setRuleKind(e.target.value as "has_tag" | "has_group" | "not_tag"); }}
+                onChange={(e) => {
+                  setRuleKind(e.target.value as "has_tag" | "exact_tag" | "not_tag");
+                }}
               >
-                <option value="has_tag">Has tag</option>
+                <option value="has_tag">Has tag (incl. children)</option>
+                <option value="exact_tag">Exact tag only</option>
                 <option value="not_tag">Does NOT have tag</option>
-                <option value="has_group">Has any in group</option>
               </select>
 
-              {ruleKind === "has_group" ? (
-                <select
-                  value={selectedGroupId}
-                  onChange={(e) => { setSelectedGroupId(Number(e.target.value)); }}
-                >
-                  {tagGroups.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <select
-                  value={selectedTagId}
-                  onChange={(e) => { setSelectedTagId(Number(e.target.value)); }}
-                >
-                  {tags.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
-              )}
+              <select
+                value={selectedTagId}
+                onChange={(e) => {
+                  setSelectedTagId(Number(e.target.value));
+                }}
+              >
+                {tags.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {tagDisplayPath(t)}
+                  </option>
+                ))}
+              </select>
 
               <button type="button" onClick={addTagRule}>
                 + Add rule
@@ -239,7 +238,9 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
             <button
               type="button"
               className="ghost"
-              onClick={() => { commitDraft(""); }}
+              onClick={() => {
+                commitDraft("");
+              }}
               disabled={!draft}
             >
               Reset all
@@ -247,7 +248,9 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
 
             <button
               type="button"
-              onClick={() => { setShowSave((s) => !s); }}
+              onClick={() => {
+                setShowSave((s) => !s);
+              }}
               disabled={!draft.trim()}
             >
               Save as view…
@@ -255,20 +258,37 @@ export function FilterPanel({ inputRef, search, onSearch, tags, tagGroups, onSav
           </div>
 
           {showSave && (
-            <form onSubmit={(e) => { void saveCurrentView(e); }} style={{ display: "grid", gap: 6, borderTop: "1px solid var(--border)", paddingTop: 8 }}>
+            <form
+              onSubmit={(e) => {
+                void saveCurrentView(e);
+              }}
+              style={{ display: "grid", gap: 6, borderTop: "1px solid var(--border)", paddingTop: 8 }}
+            >
               <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
                 <span>Saved view name</span>
                 <input
                   type="text"
                   placeholder="e.g. Vacation Highlights"
                   value={viewName}
-                  onChange={(e) => { setViewName(e.target.value); }}
+                  onChange={(e) => {
+                    setViewName(e.target.value);
+                  }}
                   autoFocus
                 />
               </label>
-              {saveError && <p className="danger" style={{ margin: 0, fontSize: 12 }}>{saveError}</p>}
+              {saveError && (
+                <p className="danger" style={{ margin: 0, fontSize: 12 }}>
+                  {saveError}
+                </p>
+              )}
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
-                <button type="button" className="ghost" onClick={() => { setShowSave(false); }}>
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => {
+                    setShowSave(false);
+                  }}
+                >
                   Cancel
                 </button>
                 <button type="submit" className="primary" disabled={saveBusy || !viewName.trim()}>

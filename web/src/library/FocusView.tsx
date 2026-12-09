@@ -4,22 +4,25 @@ import { markActive } from "../activity";
 import { loadFolderPreview, previewSummary } from "./FolderPopover";
 import { formatBytes, formatDate, formatDuration } from "./format";
 import { Loading } from "./Loading";
-import { BROWSER_IMAGE, fileUrl, thumbUrl } from "./media";
-import { type Box, layoutNeighbors, type NeighborLayout } from "./neighborLayout";
+import { BROWSER_IMAGE, BROWSER_VIDEO, fileUrl, thumbUrl } from "./media";
+import { isFocusableMedia, stepMedia } from "./mediaSequence";
+import { type Box, fitContain, pickNeighbor, type NeighborSlot } from "./neighborLayout";
 import type { PagedList } from "./pagedList";
 import { AHEAD, BEHIND, type Direction, preloadable, preloader, preloadOrder } from "./preload";
-import type { BrowsePage, FolderPreview, Item, MediaInfo, MediaItem, Tag, TagGroup } from "./types";
+import { matchTagQuery, tagDisplayPath } from "./tagTree";
+import type { BrowsePage, FolderPreview, MediaInfo, MediaItem, Tag } from "./types";
 
 interface Props {
   list: PagedList;
   index: number;
+  mediaIndices?: number[];
   showInfo: boolean;
   loop: boolean;
   muted: boolean;
   neighbors?: boolean;
+  skipFit?: boolean;
   version?: number;
   tags?: Tag[];
-  tagGroups?: TagGroup[];
   onToggleTag?: ((mediaId: number, tagId: number) => Promise<void>) | undefined;
   onToggleImportant?: ((mediaId: number, important: boolean) => Promise<void>) | undefined;
   onTagCreated?: ((tag: Tag) => void) | undefined;
@@ -35,16 +38,32 @@ export function mediaSource(info: MediaInfo): string {
   return fileUrl(info.id);
 }
 
+function neighborCandidates(list: PagedList, idxs: number[], from: number, dir: -1 | 1): { item: MediaItem; index: number }[] {
+  const out: { item: MediaItem; index: number }[] = [];
+  let cur = from;
+  let stepsLeft = idxs.length;
+  while (stepsLeft > 0) {
+    stepsLeft -= 1;
+    const next = stepMedia(idxs, cur, dir);
+    if (next === null || next === from) break;
+    const item = list.item(next);
+    if (isFocusableMedia(item)) out.push({ item, index: next });
+    cur = next;
+  }
+  return out;
+}
+
 export function FocusView({
   list,
   index,
+  mediaIndices: mediaIdxs = [],
   showInfo,
   loop,
   muted,
   neighbors = false,
+  skipFit = false,
   version = 0,
   tags = [],
-  tagGroups = [],
   onToggleTag,
   onToggleImportant,
   onTagCreated,
@@ -53,8 +72,10 @@ export function FocusView({
   onVideo,
 }: Props) {
   const item = list.item(index);
-  const prev = list.item(index - 1);
-  const next = list.item(index + 1);
+  const idxs =
+    mediaIdxs.length > 0
+      ? mediaIdxs
+      : Array.from({ length: list.total }, (_, i) => i).filter((i) => isFocusableMedia(list.item(i)));
 
   const lastIndex = useRef(index);
   const direction = useRef<Direction>(1);
@@ -89,26 +110,22 @@ export function FocusView({
           showInfo={showInfo}
           loop={loop}
           muted={muted}
-          prev={neighbors ? mediaOf(prev) : undefined}
-          next={neighbors ? mediaOf(next) : undefined}
+          prevCandidates={neighbors ? neighborCandidates(list, idxs, index, -1) : []}
+          nextCandidates={neighbors ? neighborCandidates(list, idxs, index, 1) : []}
+          skipFit={skipFit}
           tags={tags}
-          tagGroups={tagGroups}
           onToggleTag={onToggleTag}
           onToggleImportant={onToggleImportant}
           onTagCreated={onTagCreated}
           onOpenZip={onOpenZip}
-          onStep={(offset) => {
-            onSelect?.(index + offset);
+          onSelectIndex={(i) => {
+            onSelect?.(i);
           }}
           onVideo={onVideo}
         />
       )}
     </div>
   );
-}
-
-function mediaOf(item: Item | undefined): MediaItem | undefined {
-  return item?.kind === "media" ? item : undefined;
 }
 
 function dimensions(item: MediaItem | undefined): Box | null {
@@ -132,19 +149,44 @@ function useContentSize(ref: RefObject<HTMLElement | null>): Box | null {
   return size;
 }
 
-function NeighborMedia({ item, box, label, onClick }: { item: MediaItem; box: Box; label: string; onClick: () => void }) {
+function neighborIsLocal(item: MediaItem): boolean {
+  return item.location === "local" || item.location === "pinned" || item.location === "cached";
+}
+
+function NeighborMedia({
+  item,
+  slot,
+  label,
+  muted,
+  loop,
+  onClick,
+}: {
+  item: MediaItem;
+  slot: NeighborSlot;
+  label: string;
+  muted: boolean;
+  loop: boolean;
+  onClick: () => void;
+}) {
+  const localVideo = item.type === "video" && neighborIsLocal(item) && BROWSER_VIDEO.has(item.ext);
   const full = item.type === "image" && !item.defer_load && BROWSER_IMAGE.has(item.ext);
   const src = preloader.imageUrl(item.id) ?? (full ? fileUrl(item.id) : item.has_thumb ? thumbUrl(item) : null);
   return (
     <button
       type="button"
-      className="focus-neighbor"
+      className={slot.crop ? "focus-neighbor crop" : "focus-neighbor"}
       aria-label={`${label}: ${item.name}`}
       title={item.name}
-      style={{ width: box.w, height: box.h }}
+      style={{ width: slot.box.w, height: slot.box.h }}
       onClick={onClick}
     >
-      {src ? <img src={src} alt="" draggable={false} /> : <span className="placeholder">{item.ext}</span>}
+      {localVideo ? (
+        <video src={fileUrl(item.id)} autoPlay muted={muted} loop={loop} playsInline draggable={false} />
+      ) : src ? (
+        <img src={src} alt="" draggable={false} />
+      ) : (
+        <span className="placeholder">{item.ext}</span>
+      )}
     </button>
   );
 }
@@ -154,26 +196,26 @@ function MediaStage({
   showInfo,
   loop,
   muted,
-  prev,
-  next,
+  prevCandidates,
+  nextCandidates,
+  skipFit,
   tags,
-  tagGroups,
   onToggleTag,
   onToggleImportant,
   onTagCreated,
   onOpenZip,
-  onStep,
+  onSelectIndex,
   onVideo,
 }: {
   item: MediaItem;
   showInfo: boolean;
   loop: boolean;
   muted: boolean;
-  prev: MediaItem | undefined;
-  next: MediaItem | undefined;
-  onStep: (offset: -1 | 1) => void;
+  prevCandidates: { item: MediaItem; index: number }[];
+  nextCandidates: { item: MediaItem; index: number }[];
+  skipFit: boolean;
+  onSelectIndex: (index: number) => void;
   tags: Tag[];
-  tagGroups: TagGroup[];
   onToggleTag?: ((mediaId: number, tagId: number) => Promise<void>) | undefined;
   onToggleImportant?: ((mediaId: number, important: boolean) => Promise<void>) | undefined;
   onTagCreated?: ((tag: Tag) => void) | undefined;
@@ -289,40 +331,65 @@ function MediaStage({
   const viewable = info !== null && info.view !== "none" && !failed && item.status !== "error";
   const loading = !failed && item.status !== "error" && (info === null || (viewable && !ready));
   const current = dimensions(item);
-  let layout: NeighborLayout | null = null;
-  if (viewable && stageSize && current && (prev || next)) {
-    const fitted = layoutNeighbors(stageSize, current, dimensions(prev), dimensions(next));
-    if (fitted.prev || fitted.next) layout = fitted;
-  }
+  const shown = stageSize && current ? fitContain(current, stageSize) : null;
+  const room = stageSize && shown ? (stageSize.w - shown.w) / 2 : 0;
+  const prevPick =
+    shown && (prevCandidates.length > 0 || nextCandidates.length > 0)
+      ? pickNeighbor(
+          prevCandidates.map((c) => dimensions(c.item)).filter((b): b is Box => b !== null),
+          shown.h,
+          room,
+          skipFit,
+        )
+      : null;
+  const nextPick =
+    shown && (prevCandidates.length > 0 || nextCandidates.length > 0)
+      ? pickNeighbor(
+          nextCandidates.map((c) => dimensions(c.item)).filter((b): b is Box => b !== null),
+          shown.h,
+          room,
+          skipFit,
+        )
+      : null;
+  // Map pick indices back through candidates that had dimensions.
+  const prevDimmed = prevCandidates.filter((c) => dimensions(c.item));
+  const nextDimmed = nextCandidates.filter((c) => dimensions(c.item));
+  const prevShown = prevPick ? prevDimmed[prevPick.index] : undefined;
+  const nextShown = nextPick ? nextDimmed[nextPick.index] : undefined;
+  const showNeighbors = Boolean(viewable && shown && (prevPick ?? nextPick));
 
   return (
     <>
       <div ref={stageRef} className="focus-stage">
-        {layout ? (
+        {showNeighbors && shown ? (
           <div className="focus-row">
             <div className="focus-side prev">
-              {layout.prev && prev && (
+              {prevPick && prevShown && (
                 <NeighborMedia
-                  item={prev}
-                  box={layout.prev}
+                  item={prevShown.item}
+                  slot={prevPick.slot}
                   label="Previous"
+                  muted={muted}
+                  loop={loop}
                   onClick={() => {
-                    onStep(-1);
+                    onSelectIndex(prevShown.index);
                   }}
                 />
               )}
             </div>
-            <div className="focus-current" style={{ width: layout.current.w, height: layout.current.h }}>
+            <div className="focus-current" style={{ width: shown.w, height: shown.h }}>
               {stage}
             </div>
             <div className="focus-side next">
-              {layout.next && next && (
+              {nextPick && nextShown && (
                 <NeighborMedia
-                  item={next}
-                  box={layout.next}
+                  item={nextShown.item}
+                  slot={nextPick.slot}
                   label="Next"
+                  muted={muted}
+                  loop={loop}
                   onClick={() => {
-                    onStep(1);
+                    onSelectIndex(nextShown.index);
                   }}
                 />
               )}
@@ -337,7 +404,6 @@ function MediaStage({
         <InfoPanel
           info={info}
           tags={tags}
-          tagGroups={tagGroups}
           onToggleTag={async (tagId) => {
             await onToggleTag?.(info.id, tagId);
             if (mounted.current) await reloadInfo();
@@ -356,14 +422,12 @@ function MediaStage({
 function InfoPanel({
   info,
   tags,
-  tagGroups,
   onToggleTag,
   onToggleImportant,
   onTagCreated,
 }: {
   info: MediaInfo;
   tags: Tag[];
-  tagGroups: TagGroup[];
   onToggleTag: (tagId: number) => Promise<void>;
   onToggleImportant: () => Promise<void>;
   onTagCreated?: ((tag: Tag) => void) | undefined;
@@ -384,7 +448,7 @@ function InfoPanel({
   if (info.error) rows.push(["Problem", info.error]);
 
   const activeTagIds = new Set(info.tag_details?.map((t) => t.id) ?? []);
-  const matchingTags = tags.filter((t) => t.name.toLowerCase().includes(tagQuery.toLowerCase()));
+  const matchingTags = matchTagQuery(tags, tagQuery);
   const exactMatch = tags.some((t) => t.name.toLowerCase() === tagQuery.trim().toLowerCase());
 
   const handleCreate = async () => {
@@ -440,7 +504,7 @@ function InfoPanel({
             info.tag_details.map((t) => (
               <span key={t.id} className="tag-badge active" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                 {t.color && <span className="dot" style={{ background: t.color }} />}
-                <span>{t.name}</span>
+                <span>{tagDisplayPath({ name: t.name, path: t.path ?? t.name })}</span>
                 <button
                   type="button"
                   className="ghost"
@@ -457,17 +521,16 @@ function InfoPanel({
           )}
         </div>
 
-        {/* Exclusive Groups Quick-radios */}
-        {tagGroups
-          .filter((g) => g.exclusive)
-          .map((g) => {
-            const grpTags = tags.filter((t) => t.group_id === g.id);
-            if (grpTags.length === 0) return null;
+        {tags
+          .filter((p) => p.exclusive)
+          .map((p) => {
+            const children = tags.filter((t) => t.parent_id === p.id);
+            if (children.length === 0) return null;
             return (
-              <div key={g.id} style={{ marginBottom: 8 }}>
-                <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 4 }}>{g.name} (exclusive)</div>
+              <div key={p.id} style={{ marginBottom: 8 }}>
+                <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 4 }}>{p.name} (exclusive)</div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                  {grpTags.map((t) => {
+                  {children.map((t) => {
                     const sel = activeTagIds.has(t.id);
                     return (
                       <button
@@ -529,7 +592,7 @@ function InfoPanel({
                   }}
                 >
                   {t.color && <span className="dot" style={{ background: t.color, marginRight: 6 }} />}
-                  {t.name} {activeTagIds.has(t.id) ? "✓" : ""}
+                  {tagDisplayPath(t)} {activeTagIds.has(t.id) ? "✓" : ""}
                 </button>
               ))}
               {!exactMatch && (

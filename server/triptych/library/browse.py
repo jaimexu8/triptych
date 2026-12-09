@@ -12,7 +12,7 @@ from triptych.library.archive_scope import (
     deferred_media,
     is_archived_path,
 )
-from triptych.library.search_compiler import compile_query
+from triptych.library.search_compiler import compile_query, find_tag_ids
 from triptych.library.search_parser import (
     AndNode,
     FilterNode,
@@ -194,12 +194,12 @@ def _collect_text_terms(node: Node) -> list[str]:
             return []
 
 
-def _collect_positive_tag_refs(node: Node) -> list[tuple[str, str]]:
+def _collect_positive_tag_refs(node: Node) -> list[tuple[str, str, str]]:
     match node:
-        case FilterNode(field, op, value) if field in ("tag", "group") and op in (":", "=", "is"):
-            return [(field, value)]
+        case FilterNode(field, op, value) if field in ("tag", "group") and op in (":", ":=", "=", "is"):
+            return [(field, op, value)]
         case AndNode(children) | OrNode(children):
-            refs: list[tuple[str, str]] = []
+            refs: list[tuple[str, str, str]] = []
             for child in children:
                 refs.extend(_collect_positive_tag_refs(child))
             return refs
@@ -222,33 +222,17 @@ def _folder_name_match(search: str) -> tuple[str, tuple[object, ...]]:
     return "(" + " AND ".join(parts) + ")", tuple(params)
 
 
-def _resolve_tag_ids(conn: Connection, field: str, value: str) -> list[int]:
-    leaf = value.replace(":", "/").strip("/").split("/")[-1]
-    if field == "tag":
-        rows = conn.execute("SELECT id FROM tag WHERE lower(name) = lower(?)", (leaf,)).fetchall()
-        return [int(r["id"]) for r in rows]
-    roots = conn.execute("SELECT id FROM tag_group WHERE lower(name) = lower(?)", (leaf,)).fetchall()
-    group_ids = [int(r["id"]) for r in roots]
-    queue = list(group_ids)
-    while queue:
-        gid = queue.pop(0)
-        for r in conn.execute("SELECT id FROM tag_group WHERE parent_id = ?", (gid,)).fetchall():
-            sub = int(r["id"])
-            if sub not in group_ids:
-                group_ids.append(sub)
-                queue.append(sub)
-    if not group_ids:
-        return []
-    placeholders = ",".join("?" * len(group_ids))
-    rows = conn.execute(f"SELECT id FROM tag WHERE group_id IN ({placeholders})", tuple(group_ids)).fetchall()
-    return [int(r["id"]) for r in rows]
+def _resolve_tag_ids(conn: Connection, field: str, op: str, value: str) -> list[int]:
+    exact = op == ":=" or (field == "tag" and value.startswith("=") and op in (":", "="))
+    raw = value[1:] if exact and value.startswith("=") and op != ":=" else value
+    return find_tag_ids(conn, raw, exact=exact and field == "tag", children_only=raw.endswith("/*"))
 
 
 def _folder_tag_match(conn: Connection, search: str) -> tuple[str, tuple[object, ...]]:
     refs = _collect_positive_tag_refs(parse_query(search))
     tag_ids: list[int] = []
-    for ref_field, value in refs:
-        tag_ids.extend(_resolve_tag_ids(conn, ref_field, value))
+    for ref_field, op, value in refs:
+        tag_ids.extend(_resolve_tag_ids(conn, ref_field, op, value))
     if not tag_ids:
         return "0=1", ()
     uniq = sorted(set(tag_ids))

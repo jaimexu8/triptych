@@ -105,7 +105,16 @@ export interface MediaInfo {
   folder_id: number | null;
   breadcrumb: Crumb[];
   tags: string[];
-  tag_details?: { id: number; name: string; color: string | null; group_id: number | null; group_name: string | null }[];
+  tag_details?: {
+    id: number;
+    name: string;
+    path?: string;
+    color: string | null;
+    parent_id: number | null;
+    /** @deprecated use parent_id */
+    group_id?: number | null;
+    group_name?: string | null;
+  }[];
   important: boolean;
   important_direct?: boolean;
   important_via_folder?: boolean;
@@ -146,6 +155,7 @@ export interface Settings {
   filmstrip_visible: boolean;
   filmstrip_collapsed: boolean;
   focus_neighbors: boolean;
+  focus_neighbor_skip_fit: boolean;
   video_loop: boolean;
   video_muted: boolean;
   auto_advance: boolean;
@@ -191,27 +201,23 @@ export interface Tag {
   id: number;
   name: string;
   path: string;
-  group_id: number | null;
+  parent_id: number | null;
+  /** @deprecated use parent_id */
+  group_id?: number | null;
   color: string | null;
   custom_color: string | null;
+  exclusive?: boolean;
   pinned_slot: number | null;
   implies_important: boolean;
   media_count: number;
-}
-
-export interface TagGroup {
-  id: number;
-  name: string;
-  parent_id: number | null;
-  color: string | null;
-  exclusive: boolean;
-  implies_important: boolean;
-  tag_count: number;
+  direct_count?: number;
+  total_count?: number;
+  children?: Tag[];
 }
 
 export interface PinnedTag {
   slot: number;
-  tag: Pick<Tag, "id" | "name" | "group_id" | "color" | "pinned_slot" | "implies_important">;
+  tag: Pick<Tag, "id" | "name" | "parent_id" | "path" | "color" | "pinned_slot" | "implies_important">;
 }
 
 export interface SavedView {

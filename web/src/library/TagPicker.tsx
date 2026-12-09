@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { send } from "../api";
-import type { Tag, TagGroup } from "./types";
+import { matchTagQuery, tagChildren, tagDisplayPath } from "./tagTree";
+import type { Tag } from "./types";
 
 interface Props {
   tags: Tag[];
-  tagGroups: TagGroup[];
   activeTagIds: Set<number>;
-  someTagIds?: Set<number>; // For bulk selection: tags that some items have
+  someTagIds?: Set<number>;
   onToggleTag: (tagId: number) => void;
   onTagCreated: (tag: Tag) => void;
   onClose?: () => void;
@@ -14,7 +14,6 @@ interface Props {
 
 export function TagPicker({
   tags,
-  tagGroups,
   activeTagIds,
   someTagIds = new Set(),
   onToggleTag,
@@ -23,6 +22,8 @@ export function TagPicker({
 }: Props) {
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
+  const [parentId, setParentId] = useState<number | null>(null);
+  const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set());
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -38,7 +39,9 @@ export function TagPicker({
   }, [onClose]);
 
   const needle = query.trim().toLowerCase();
-  const filteredTags = tags.filter((t) => t.path.toLowerCase().includes(needle));
+  const searching = needle.length > 0;
+  const filteredTags = useMemo(() => matchTagQuery(tags, needle), [tags, needle]);
+  const filteredIds = useMemo(() => new Set(filteredTags.map((t) => t.id)), [filteredTags]);
   const exactMatch = tags.some((t) => t.name.toLowerCase() === needle || t.path.toLowerCase() === needle);
 
   const handleCreate = async () => {
@@ -46,23 +49,79 @@ export function TagPicker({
     if (!name || exactMatch || creating) return;
     setCreating(true);
     try {
-      const created = await send<Tag>("POST", "/api/tags", { name });
+      const created = await send<Tag>("POST", "/api/tags", { name, parent_id: parentId });
       onTagCreated(created);
       onToggleTag(created.id);
       setQuery("");
+    } catch (err: unknown) {
+      // surface via create button label by leaving query; browser console not needed
+      window.alert(err instanceof Error ? err.message : "Could not create tag");
     } finally {
       setCreating(false);
     }
   };
 
-  // Group tags by group_id
-  const ungrouped = filteredTags.filter((t) => t.group_id === null);
-  const grouped = tagGroups
-    .map((g) => ({
-      group: g,
-      tags: filteredTags.filter((t) => t.group_id === g.id),
-    }))
-    .filter((g) => g.tags.length > 0);
+  const toggleCollapse = (id: number) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const renderTree = (parent: number | null, depth: number): React.ReactNode => {
+    const nodes = tagChildren(tags, parent).filter((t) => {
+      if (!searching) return true;
+      if (filteredIds.has(t.id)) return true;
+      // keep ancestors of matches
+      return tags.some((m) => filteredIds.has(m.id) && (m.path === t.path || m.path.startsWith(`${t.path}/`)));
+    });
+    return nodes.map((t) => {
+      const kids = tagChildren(tags, t.id);
+      const hasKids = kids.length > 0;
+      const open = searching || !collapsed.has(t.id);
+      const all = activeTagIds.has(t.id);
+      const some = !all && someTagIds.has(t.id);
+      const match = !searching || filteredIds.has(t.id);
+      return (
+        <div key={t.id} className="tag-picker-node" style={{ marginLeft: depth * 10 }}>
+          <div className="tag-picker-row">
+            {hasKids ? (
+              <button
+                type="button"
+                className="tag-picker-twist"
+                aria-expanded={open}
+                onClick={() => {
+                  toggleCollapse(t.id);
+                }}
+              >
+                {open ? "▾" : "▸"}
+              </button>
+            ) : (
+              <span className="tag-picker-twist spacer" />
+            )}
+            <button
+              type="button"
+              className={`tag-picker-item ${all ? "selected" : ""} ${match ? "" : "dim"}`}
+              onClick={() => {
+                onToggleTag(t.id);
+              }}
+              title={tagDisplayPath(t)}
+            >
+              <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                {t.color && <span className="dot" style={{ background: t.color }} />}
+                <span>{t.name}</span>
+                {t.exclusive && <span className="muted">excl.</span>}
+              </span>
+              <span>{all ? "✓" : some ? "–" : ""}</span>
+            </button>
+          </div>
+          {hasKids && open && renderTree(t.id, depth + 1)}
+        </div>
+      );
+    });
+  };
 
   return (
     <div className="tag-picker-popover" ref={containerRef}>
@@ -71,7 +130,9 @@ export function TagPicker({
         placeholder="Search or add tag…"
         value={query}
         autoFocus
-        onChange={(e) => { setQuery(e.target.value); }}
+        onChange={(e) => {
+          setQuery(e.target.value);
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !exactMatch && query.trim()) {
             e.preventDefault();
@@ -82,74 +143,34 @@ export function TagPicker({
         }}
       />
 
-      <div className="tag-list-scroll">
-        {grouped.map(({ group, tags: grpTags }) => (
-          <div key={group.id}>
-            <div className="tag-picker-group">
-              {group.name} {group.exclusive ? "(exclusive)" : ""}
-            </div>
-            {grpTags.map((t) => {
-              const all = activeTagIds.has(t.id);
-              const some = !all && someTagIds.has(t.id);
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={`tag-picker-item ${all ? "selected" : ""}`}
-                  onClick={() => { onToggleTag(t.id); }}
-                >
-                  <span style={{ display: "flex", alignContent: "center", alignItems: "center", gap: 6 }}>
-                    {t.color && <span className="dot" style={{ background: t.color }} />}
-                    <span>{t.name}</span>
-                  </span>
-                  <span>{all ? "✓" : some ? "–" : ""}</span>
-                </button>
-              );
-            })}
-          </div>
-        ))}
+      <div className="tag-list-scroll">{renderTree(null, 0)}</div>
 
-        {ungrouped.length > 0 && (
-          <div>
-            {grouped.length > 0 && <div className="tag-picker-group">Tags</div>}
-            {ungrouped.map((t) => {
-              const all = activeTagIds.has(t.id);
-              const some = !all && someTagIds.has(t.id);
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={`tag-picker-item ${all ? "selected" : ""}`}
-                  onClick={() => { onToggleTag(t.id); }}
-                >
-                  <span style={{ display: "flex", alignContent: "center", alignItems: "center", gap: 6 }}>
-                    {t.color && <span className="dot" style={{ background: t.color }} />}
-                    <span>{t.name}</span>
-                  </span>
-                  <span>{all ? "✓" : some ? "–" : ""}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {filteredTags.length === 0 && !query.trim() && (
-          <p className="muted" style={{ padding: 12, margin: 0, textAlign: "center", fontSize: 12 }}>
-            No tags yet. Type to create one.
-          </p>
-        )}
-      </div>
+      {filteredTags.length === 0 && !query.trim() && (
+        <p className="muted" style={{ padding: 12, margin: 0, textAlign: "center", fontSize: 12 }}>
+          No tags yet. Type to create one.
+        </p>
+      )}
 
       {query.trim() && !exactMatch && (
-        <button
-          type="button"
-          className="primary"
-          onClick={() => void handleCreate()}
-          disabled={creating}
-          style={{ width: "100%", fontSize: 12 }}
-        >
-          + Create tag "{query.trim()}"
-        </button>
+        <div className="tag-picker-create">
+          <select
+            aria-label="Parent tag"
+            value={parentId ?? ""}
+            onChange={(e) => {
+              setParentId(e.target.value === "" ? null : Number(e.target.value));
+            }}
+          >
+            <option value="">Top level</option>
+            {tags.map((t) => (
+              <option key={t.id} value={t.id}>
+                {tagDisplayPath(t)}
+              </option>
+            ))}
+          </select>
+          <button type="button" className="primary" onClick={() => void handleCreate()} disabled={creating}>
+            + Create "{query.trim()}"
+          </button>
+        </div>
       )}
     </div>
   );

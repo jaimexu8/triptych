@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { getJson } from "../api";
 import { DRAG_TYPE } from "./drag";
 import { requestThumbs } from "./media";
+import { TagQueryInput } from "./TagQueryInput";
 import type { BrowsePage, MediaItem } from "./types";
 import { LoadingInline } from "./Loading";
 
@@ -83,14 +84,11 @@ export function LibraryDrawer({ mode, onAdd, onPreviewMedia }: Props) {
         <label htmlFor={searchId} className="sr-only">
           Filter library
         </label>
-        <input
+        <TagQueryInput
           id={searchId}
-          type="text"
-          placeholder="Filter library (e.g. tag:beach)…"
+          placeholder="Filter library (e.g. tag:beach or tag:Trips/beach)…"
           value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-          }}
+          onChange={setSearch}
         />
         {mode === "slides" ? (
           <p className="library-drawer-note">Slides use images only.</p>

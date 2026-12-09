@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fileUrl, requestThumbOnInteraction, requestThumbs, thumbUrl, wantsThumb } from "./media";
+import { fileUrl, requestThumbOnInteraction, requestThumbs, thumbUrl, videoPlaybackUrl, wantsThumb } from "./media";
 import type { MediaItem } from "./types";
 
 const sent = vi.hoisted(() => [] as unknown[]);
@@ -39,6 +39,13 @@ describe("media helpers", () => {
   it("builds thumbnail and file URLs", () => {
     expect(thumbUrl(makeMedia({ id: 99 }))).toBe("/api/media/99/thumb");
     expect(fileUrl(99)).toBe("/api/media/99/file");
+  });
+
+  it("plays browser-native videos from the original file and others from the proxy stream", () => {
+    expect(videoPlaybackUrl(3, "mp4")).toBe("/api/media/3/file");
+    expect(videoPlaybackUrl(3, "MOV")).toBe("/api/media/3/file");
+    expect(videoPlaybackUrl(3, "mkv")).toBe("/api/media/3/stream");
+    expect(videoPlaybackUrl(3, "avi")).toBe("/api/media/3/stream");
   });
 
   it("requests thumbs only for ready images and videos without one", () => {

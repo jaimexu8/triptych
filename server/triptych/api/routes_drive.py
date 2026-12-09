@@ -139,6 +139,8 @@ def put_local_sync(body: ScopeBody, services: ServicesDep, st: StateDep) -> dict
             evict_cached_files(services, int(limit_row["cache_limit_bytes"]))
     if services.drive_downloader is not None:
         services.drive_downloader.poke()
+    if services.warmer is not None:
+        services.warmer.warm_all()
     st.bump()
     return _local_sync(services)
 

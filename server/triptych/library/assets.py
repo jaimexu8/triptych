@@ -330,7 +330,7 @@ class Assets:
             SELECT COALESCE(sum(a.bytes), 0)
             FROM asset a
             JOIN media m ON m.id = a.media_id
-            WHERE m.important_effective = 0
+            WHERE m.important_effective = 0 AND m.sync_state != 'pinned'
             """
         ).fetchone()
         total = int(total_row[0]) if total_row else 0
@@ -342,7 +342,7 @@ class Assets:
             SELECT a.id, a.blob_id, a.bytes
             FROM asset a
             JOIN media m ON m.id = a.media_id
-            WHERE m.important_effective = 0
+            WHERE m.important_effective = 0 AND m.sync_state != 'pinned'
             ORDER BY a.created_at ASC
             """
         ).fetchall()

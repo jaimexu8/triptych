@@ -78,6 +78,39 @@ def test_warmer_stats_and_warm_all(api: tuple[TestClient, AppState]) -> None:
     assert row_after["protected"] == 0
 
 
+def test_warmer_queues_proxy_for_pinned_non_browser_video(
+    api: tuple[TestClient, AppState], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, state = api
+    client.post("/api/drive/sync")
+    services = state.services()
+    assert services.warmer is not None
+    conn = services.catalog.conn()
+    conn.execute(
+        "INSERT INTO media (source, rel_path, name, name_key, type, ext, size_bytes, mtime, status, sync_state, drive_file_id) "
+        "VALUES ('drive', 'clip.mkv', 'clip.mkv', 'clip.mkv', 'video', 'mkv', 1000, 1, 'ok', 'pinned', 'drive-mkv-1')"
+    )
+    mkv_id = int(conn.execute("SELECT id FROM media WHERE name = 'clip.mkv'").fetchone()["id"])
+    queued: list[tuple[int, str]] = []
+
+    def fake_ensure(media_id: int, kind: str, priority: object = None) -> object:
+        queued.append((media_id, kind))
+
+        class _Done:
+            def result(self, timeout: float | None = None) -> bool:
+                return True
+
+        return _Done()
+
+    monkeypatch.setattr(services.assets, "ensure", fake_ensure)
+    monkeypatch.setattr(services.assets, "has", lambda media_id, kind: False)
+    assert services.warmer.warm_media(mkv_id) >= 1
+    assert (mkv_id, "proxy") in queued
+    row = conn.execute("SELECT protected FROM warm_state WHERE media_id = ?", (mkv_id,)).fetchone()
+    assert row is not None
+    assert row["protected"] == 1
+
+
 def test_assets_evict_protects_important_media(api: tuple[TestClient, AppState]) -> None:
     client, state = api
     root = client.post("/api/drive/sync").json()["root_folder_id"]
@@ -106,3 +139,24 @@ def test_assets_evict_protects_important_media(api: tuple[TestClient, AppState])
 
     # Square's thumb is evicted
     assert services.assets.has(square_id, "thumb") is False
+
+
+def test_assets_evict_protects_pinned_media(api: tuple[TestClient, AppState]) -> None:
+    client, state = api
+    root = client.post("/api/drive/sync").json()["root_folder_id"]
+    pinned = drive_media(client, root, "Paris", "eiffel.png")
+    other = drive_media(client, root, "square.png")
+    pinned_id = int(str(pinned["id"]))
+    other_id = int(str(other["id"]))
+    services = state.services()
+    conn = services.catalog.conn()
+    conn.execute("UPDATE media SET sync_state = 'pinned' WHERE id = ?", (pinned_id,))
+
+    client.post("/api/thumbs/request", json={"ids": [pinned_id, other_id]})
+    services.work.drain()
+    assert services.assets.has(pinned_id, "thumb") is True
+    assert services.assets.has(other_id, "thumb") is True
+
+    services.assets.evict(cap_bytes=0)
+    assert services.assets.has(pinned_id, "thumb") is True
+    assert services.assets.has(other_id, "thumb") is False

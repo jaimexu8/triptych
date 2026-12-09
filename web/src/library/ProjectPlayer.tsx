@@ -11,6 +11,7 @@ import {
   resolveVideoBounds,
   type PlaybackState,
 } from "./playerLogic";
+import { videoPlaybackUrl } from "./media";
 import { computePanelCssRect } from "./projectGeometry";
 import type { Project, ProjectPanel, ProjectSlide } from "./types";
 
@@ -248,7 +249,7 @@ export function ProjectPlayer({ project, initialSlideIndex = 0, onClose }: Props
                       registerVideo(entrySeq, panel.id, el);
                     }}
                     className="player-panel-media"
-                    src={`/api/media/${String(panel.media.id)}/stream`}
+                    src={videoPlaybackUrl(panel.media.id, panel.media.ext)}
                     muted={!interactive || !audiblePanelIds.has(panel.id)}
                     playsInline
                     autoPlay={interactive && playing}

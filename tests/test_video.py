@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -69,12 +70,13 @@ def test_cached_video_proxy_serves_ranges_and_invalidates(
     srv = st.services()
     conn = srv.catalog.conn()
     lf_id = next(iter(srv.roots))
+    mtime_ms = int(mkv.stat().st_mtime * 1000)
     with transaction(conn):
         cur = conn.execute(
             "INSERT INTO media (source, local_folder_id, rel_path, name, name_key, type, ext, "
             "size_bytes, mtime, status) "
-            "VALUES ('local', ?, 'movie.mkv', 'movie.mkv', 'movie.mkv', 'video', 'mkv', 16, 1000, 'ok')",
-            (lf_id,),
+            "VALUES ('local', ?, 'movie.mkv', 'movie.mkv', 'movie.mkv', 'video', 'mkv', 16, ?, 'ok')",
+            (lf_id, mtime_ms),
         )
     mid = int(cur.lastrowid or 0)
 
@@ -102,6 +104,7 @@ def test_cached_video_proxy_serves_ranges_and_invalidates(
         assert calls == ["local"]
 
         # Changing source mtime invalidates cached proxy and triggers a fresh transcode.
+        os.utime(mkv, (2.0, 2.0))
         with transaction(st2.services().catalog.conn()) as c2:
             c2.execute("UPDATE media SET mtime = 2000 WHERE id = ?", (mid,))
         refreshed = client.get(f"/api/media/{mid}/stream")

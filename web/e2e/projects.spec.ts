@@ -107,10 +107,20 @@ test("Projects workflow: create, drag-drop, fill slide, inspect, custom layout, 
   await expect(page.locator(".toast").filter({ hasText: /Added 1 item to My Vacation Slideshow/ })).toBeVisible();
 
   await sidebar.getByRole("button", { name: "Projects" }).click();
-  await page.getByRole("button", { name: "Delete project My Vacation Slideshow" }).click();
+  await page.getByRole("button", { name: "Open project My Vacation Slideshow" }).click();
+  await page.getByRole("button", { name: "Rename project My Vacation Slideshow" }).click();
+  const renameDialog = page.getByRole("dialog", { name: "Rename Project" });
+  await expect(renameDialog).toBeVisible();
+  await renameDialog.getByLabel("Project Name").fill("Holiday Deck");
+  await renameDialog.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("button", { name: "Rename project Holiday Deck" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Delete project Holiday Deck" }).click();
   const confirm = page.getByRole("alertdialog", { name: "Delete project?" });
   await expect(confirm).toBeVisible();
   await confirm.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+  await expect(page.locator(".project-card", { hasText: "Holiday Deck" })).toHaveCount(0);
   await expect(page.locator(".project-card", { hasText: "My Vacation Slideshow" })).toHaveCount(0);
 });
 

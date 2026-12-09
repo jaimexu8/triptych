@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
 import { ApiError, getJson, send } from "../api";
 import { AutoPlaceModal } from "./AutoPlaceModal";
 import { ClipInspector } from "./ClipInspector";
 import { CustomLayoutEditor } from "./CustomLayoutEditor";
 import { EditorHeader } from "./EditorHeader";
 import { ExportDialog } from "./ExportDialog";
+import { ConfirmModal } from "./FileModals";
 import { bindingOf, isTyping } from "./keymap";
 import { LibraryDrawer } from "./LibraryDrawer";
+import { Modal } from "./Modal";
 import { PanelInspector } from "./PanelInspector";
 import { PanelRuleModal } from "./PanelRuleModal";
 import { ProjectPlayer } from "./ProjectPlayer";
@@ -28,6 +30,8 @@ interface Props {
   projectId: number;
   onNavigate: (nav: Nav) => void;
   onToast: (message: string, undoBatchId?: string) => void;
+  onRenamed?: (name: string) => void;
+  onDeleted?: () => void;
 }
 
 interface HistoryResult {
@@ -43,7 +47,7 @@ function plural(n: number, noun: string): string {
   return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
 }
 
-export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
+export function ProjectEditor({ projectId, onNavigate, onToast, onRenamed, onDeleted }: Props) {
   const [project, setProject] = useState<Project | null>(null);
   const [loadFailedId, setLoadFailedId] = useState<number | null>(null);
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
@@ -60,6 +64,11 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
   const [autoPlaceOpen, setAutoPlaceOpen] = useState(false);
   const [keepManualPicks, setKeepManualPicks] = useState(true);
   const [editingRulePanel, setEditingRulePanel] = useState<ProjectPanel | null>(null);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameVal, setRenameVal] = useState("");
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [metaBusy, setMetaBusy] = useState(false);
+  const renameInputId = useId();
   const busyHistory = useRef(false);
 
   const onToastRef = useRef(onToast);
@@ -113,7 +122,49 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
   );
 
   const modalOpen =
-    playing || settingsOpen || customLayoutOpen || exportOpen || autoPlaceOpen || editingRulePanel !== null || previewMediaId !== null;
+    playing ||
+    settingsOpen ||
+    customLayoutOpen ||
+    exportOpen ||
+    autoPlaceOpen ||
+    editingRulePanel !== null ||
+    previewMediaId !== null ||
+    renameOpen ||
+    deleteOpen;
+
+  const applyRename = async (e: SyntheticEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const name = renameVal.trim();
+    if (!name || metaBusy) return;
+    setMetaBusy(true);
+    try {
+      const updated = await send<Project>("PATCH", base, { name });
+      setProject(updated);
+      setRenameOpen(false);
+      onRenamed?.(name);
+      onToast(`Renamed project to "${name}"`);
+    } catch (err) {
+      onToast(refusal(err, "Failed to rename project"));
+    } finally {
+      setMetaBusy(false);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (metaBusy || !loadedProject) return;
+    setMetaBusy(true);
+    try {
+      await send("DELETE", base);
+      onToast(`Deleted project "${loadedProject.name}"`);
+      onDeleted?.();
+      onNavigate({ view: "projects", folderId: null, flat: false });
+    } catch (err) {
+      onToast(refusal(err, "Failed to delete project"));
+    } finally {
+      setMetaBusy(false);
+      setDeleteOpen(false);
+    }
+  };
 
   const isVideo = loadedProject?.kind === "video";
   const scene = loadedProject && isVideo ? sceneAt(loadedProject, playhead) : null;
@@ -317,6 +368,13 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
       }}
       onPlay={() => {
         setPlaying(true);
+      }}
+      onRename={() => {
+        setRenameVal(loadedProject.name);
+        setRenameOpen(true);
+      }}
+      onDelete={() => {
+        setDeleteOpen(true);
       }}
     />
   );
@@ -575,11 +633,68 @@ export function ProjectEditor({ projectId, onNavigate, onToast }: Props) {
         />
       )}
 
+      {renameOpen && (
+        <Modal
+          title="Rename Project"
+          onClose={() => {
+            setRenameOpen(false);
+          }}
+          onSubmit={(e) => {
+            void applyRename(e);
+          }}
+          footer={
+            <>
+              <button
+                type="button"
+                disabled={metaBusy}
+                onClick={() => {
+                  setRenameOpen(false);
+                }}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="primary" disabled={metaBusy || !renameVal.trim()}>
+                Save
+              </button>
+            </>
+          }
+        >
+          <div className="field">
+            <label htmlFor={renameInputId}>Project Name</label>
+            <input
+              id={renameInputId}
+              type="text"
+              value={renameVal}
+              onChange={(e) => {
+                setRenameVal(e.target.value);
+              }}
+              autoFocus
+            />
+          </div>
+        </Modal>
+      )}
+
+      {deleteOpen && (
+        <ConfirmModal
+          title="Delete project?"
+          message={`Delete "${loadedProject.name}"? Media files in your library are not affected.`}
+          confirmLabel="Delete"
+          danger
+          onConfirm={() => {
+            void confirmDelete();
+          }}
+          onClose={() => {
+            setDeleteOpen(false);
+          }}
+        />
+      )}
+
       {settingsOpen && (
         <ProjectSettingsModal
           project={loadedProject}
           onSave={(updates) =>
-            mutate("PATCH", base, updates, "Failed to save settings", () => {
+            mutate("PATCH", base, updates, "Failed to save settings", (updated) => {
+              if (updates.name !== loadedProject.name) onRenamed?.(updated.name);
               onToast("Saved project settings");
             })
           }

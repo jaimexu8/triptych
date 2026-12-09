@@ -1530,6 +1530,12 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         onNavigate={(n) => {
           navigate(n);
         }}
+        onRenamed={(name) => {
+          setOpenProject((prev) => (prev && prev.id === nav.projectId ? { id: prev.id, name } : prev));
+        }}
+        onDeleted={() => {
+          setOpenProject(null);
+        }}
         onToast={(msg, bid) => {
           addToast(msg, bid);
         }}
@@ -1745,6 +1751,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
           onDropOnFolder={onDropOnFolder}
           onDropFiles={onDropFiles}
           onNavigate={(next) => {
+            setSearch("");
             navigate(next);
           }}
           onSelectSavedView={(view) => {

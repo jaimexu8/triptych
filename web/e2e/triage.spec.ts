@@ -281,6 +281,23 @@ test("pressing L locks Triptych", async ({ page, enter }) => {
   expect(locked).toBe(true);
 });
 
+test("sidebar view changes clear search; opening a folder keeps it", async ({ page, enter }) => {
+  await enter();
+  const sidebar = page.getByRole("navigation", { name: "Library" });
+  await sidebar.getByRole("button", { name: "All files" }).click();
+  const search = page.getByPlaceholder(/Search or filter/);
+  await search.fill("eiffel");
+  await page.keyboard.press("Enter");
+  await expect(tile(page, "eiffel.png")).toBeVisible();
+
+  await tile(page, "Paris").dblclick();
+  await expect(search).toHaveValue("eiffel");
+  await expect(tile(page, "eiffel.png")).toBeVisible();
+
+  await sidebar.getByRole("button", { name: "All files" }).click();
+  await expect(search).toHaveValue("");
+});
+
 test("a folder can be tagged, and searching the tag finds the files inside it", async ({ page, enter }) => {
   await enter();
   await openSettings(page);

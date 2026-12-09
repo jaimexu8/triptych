@@ -124,6 +124,30 @@ def test_flat_and_all_views(conn: Connection) -> None:
     assert browse.counts(conn, BrowseQuery(view="sources")) == (1, 0)
 
 
+def test_search_includes_name_matched_folders_first(conn: Connection) -> None:
+    q = BrowseQuery(view="all", search="sub")
+    items = browse.page(conn, q, 0, 100)
+    assert items[0]["kind"] == "folder" and items[0]["name"] == "sub"
+    assert any(i["kind"] == "media" and i["name"] == "deep.jpg" for i in items)
+
+
+def test_search_includes_parent_folder_of_matching_media(conn: Connection) -> None:
+    q = BrowseQuery(view="all", search="deep")
+    items = browse.page(conn, q, 0, 100)
+    names = [(i["kind"], i["name"]) for i in items]
+    assert ("folder", "sub") in names
+    assert ("media", "deep.jpg") in names
+    assert names.index(("folder", "sub")) < names.index(("media", "deep.jpg"))
+
+
+def test_folder_view_search_filters_sibling_folders(conn: Connection) -> None:
+    q = BrowseQuery(view="folder", folder_id=1, search="deep")
+    items = browse.page(conn, q, 0, 100)
+    folder_names = [i["name"] for i in items if i["kind"] == "folder"]
+    assert folder_names == ["sub"]
+    assert "Another" not in folder_names
+
+
 def test_important_view_includes_folders_and_zips(conn: Connection) -> None:
     with transaction(conn):
         conn.execute(

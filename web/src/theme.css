@@ -2000,6 +2000,16 @@ table.hotkeys td {
 .editor-title {
   font-weight: 600;
   font-size: 15px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.editor-title:hover {
+  background: var(--raised);
 }
 
 .editor-dims {

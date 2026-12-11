@@ -1,0 +1,18 @@
+name: triptych-proxy
+
+services:
+  caddy:
+    build: .
+    image: triptych-proxy:latest
+    network_mode: host
+    restart: unless-stopped
+    env_file:
+      - ${HOME}/.config/triptych/porkbun.env
+      - ${HOME}/.config/triptych/proxy.env
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

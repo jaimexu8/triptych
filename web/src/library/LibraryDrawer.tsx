@@ -15,6 +15,12 @@ interface Props {
 type TypeFilter = "all" | "image" | "video";
 
 const STATUS_POLL_MS = 2000;
+const NO_ITEMS: MediaItem[] = [];
+const NO_FAILED_THUMBS: ReadonlySet<number> = new Set();
+
+function queryKeyOf(search: string, filter: TypeFilter): string {
+  return `${filter}:${search}`;
+}
 
 function DrawerThumb({ item, failed, onFail }: { item: MediaItem; failed: boolean; onFail: () => void }) {
   if (item.has_thumb && !failed) {
@@ -30,53 +36,60 @@ export function LibraryDrawer({ mode, onAdd, onPreviewMedia }: Props) {
   const [search, setSearch] = useState("");
   const [chosenFilter, setTypeFilter] = useState<TypeFilter>("all");
   const typeFilter: TypeFilter = mode === "slides" ? "image" : chosenFilter;
-  const [items, setItems] = useState<MediaItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const query = queryKeyOf(search, typeFilter);
+  const [result, setResult] = useState<{ key: string; items: MediaItem[] } | null>(null);
+  const [failed, setFailed] = useState<{ key: string; ids: Set<number> }>({ key: query, ids: new Set() });
+  const items = result?.items ?? NO_ITEMS;
+  const loading = result?.key !== query;
+  const failedThumbs = failed.key === query ? failed.ids : NO_FAILED_THUMBS;
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
-  const [failedThumbs, setFailedThumbs] = useState<Set<number>>(new Set());
   const [filling, setFilling] = useState(false);
   const searchId = useId();
   const generation = useRef(-1);
   const itemsRef = useRef(items);
-  itemsRef.current = items;
-  const queryKey = useRef({ search, typeFilter });
-  queryKey.current = { search, typeFilter };
+  const latestQuery = useRef({ search, typeFilter });
 
-  const loadMedia = useCallback(async (cancelled: () => boolean, opts?: { quiet?: boolean }) => {
-    const { search: q, typeFilter: filter } = queryKey.current;
-    const parts: string[] = [];
-    if (filter === "image") parts.push("type:image");
-    else if (filter === "video") parts.push("type:video");
-    if (q.trim()) parts.push(q.trim());
-    try {
-      const page = await getJson<BrowsePage>("/api/browse", {
-        view: "all",
-        flat: true,
-        sort: "name",
-        desc: false,
-        seed: 0,
-        offset: 0,
-        limit: 200,
-        search: parts.length > 0 ? parts.join(" ") : null,
-      });
-      if (cancelled()) return;
-      const media = page.items.filter(
-        (i): i is MediaItem => i.kind === "media" && (i.type === "image" || i.type === "video") && i.status !== "missing",
-      );
-      requestThumbs(media);
-      setItems(media);
-      if (!opts?.quiet) setLoading(false);
-    } catch {
-      if (!cancelled() && !opts?.quiet) setLoading(false);
-    }
-  }, []);
+  useEffect(() => {
+    itemsRef.current = items;
+    latestQuery.current = { search, typeFilter };
+  }, [items, search, typeFilter]);
+
+  const loadMedia = useCallback(
+    async (q: string, filter: TypeFilter, cancelled: () => boolean, opts?: { quiet?: boolean }) => {
+      const key = queryKeyOf(q, filter);
+      const parts: string[] = [];
+      if (filter === "image") parts.push("type:image");
+      else if (filter === "video") parts.push("type:video");
+      if (q.trim()) parts.push(q.trim());
+      try {
+        const page = await getJson<BrowsePage>("/api/browse", {
+          view: "all",
+          flat: true,
+          sort: "name",
+          desc: false,
+          seed: 0,
+          offset: 0,
+          limit: 200,
+          search: parts.length > 0 ? parts.join(" ") : null,
+        });
+        if (cancelled()) return;
+        const media = page.items.filter(
+          (i): i is MediaItem =>
+            i.kind === "media" && (i.type === "image" || i.type === "video") && i.status !== "missing",
+        );
+        requestThumbs(media);
+        setResult({ key, items: media });
+      } catch {
+        if (!cancelled() && !opts?.quiet) setResult((prev) => ({ key, items: prev?.items ?? [] }));
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setFailedThumbs(new Set());
     const timer = window.setTimeout(() => {
-      void loadMedia(() => cancelled);
+      void loadMedia(search, typeFilter, () => cancelled);
     }, 150);
     return () => {
       cancelled = true;
@@ -94,7 +107,8 @@ export function LibraryDrawer({ mode, onAdd, onPreviewMedia }: Props) {
         generation.current = next.generation;
         if (!changed) return;
         if (!itemsRef.current.some((item) => wantsThumb(item))) return;
-        await loadMedia(() => cancelled, { quiet: true });
+        const { search: q, typeFilter: filter } = latestQuery.current;
+        await loadMedia(q, filter, () => cancelled, { quiet: true });
       } catch {
         return;
       }
@@ -191,7 +205,7 @@ export function LibraryDrawer({ mode, onAdd, onPreviewMedia }: Props) {
                     item={item}
                     failed={failedThumbs.has(item.id)}
                     onFail={() => {
-                      setFailedThumbs((prev) => new Set(prev).add(item.id));
+                      setFailed((prev) => ({ key: query, ids: new Set(prev.key === query ? prev.ids : []).add(item.id) }));
                     }}
                   />
                 </span>

@@ -57,6 +57,9 @@ class Config:
     blob_dir_suggestion: str | None = None
     blob_backing: Path | None = None
     blob_backing_label: str | None = None
+    serve: bool = False
+    public_origin: str | None = None
+    setup_code: str | None = None
 
     @property
     def vault_file(self) -> Path:
@@ -133,8 +136,12 @@ class Config:
         mode: Mode = "dev" if env.get("TRIPTYCH_MODE") == "dev" else "normal"
         web_dist = env.get("TRIPTYCH_WEB_DIST")
         fake_drive = env.get("TRIPTYCH_FAKE_DRIVE") if mode == "dev" else None
-        token = env.get("TRIPTYCH_TOKEN")
-        if not token:
+        serve = env.get("TRIPTYCH_SERVE") == "1"
+        token = env.get("TRIPTYCH_TOKEN", "")
+        public_origin = env.get("TRIPTYCH_PUBLIC_ORIGIN") or None
+        if serve and not public_origin:
+            raise SystemExit("TRIPTYCH_PUBLIC_ORIGIN is required in server mode; start it with ./triptych serve")
+        if not serve and not token:
             raise SystemExit("TRIPTYCH_TOKEN is required; start Triptych with the launcher")
         mounts = parse_mounts(env.get("TRIPTYCH_MOUNTS", ""))
         blob_dir = env.get("TRIPTYCH_BLOB_DIR")
@@ -157,4 +164,7 @@ class Config:
             blob_dir_suggestion=env.get("TRIPTYCH_BLOB_SUGGEST") or None,
             blob_backing=Path(blob_backing) if blob_backing else None,
             blob_backing_label=env.get("TRIPTYCH_BLOB_BACKING_LABEL") or None,
+            serve=serve,
+            public_origin=public_origin.rstrip("/") if public_origin else None,
+            setup_code=env.get("TRIPTYCH_SETUP_CODE") or None,
         )

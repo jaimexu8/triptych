@@ -860,6 +860,16 @@ Triptych runs the same Docker image on macOS and on Windows through WSL 2, and e
 - **Pinning is per computer.** The Mac can stay remote-only while the Windows machine pins all of My Drive.
 - **Use the same passphrase on every computer.** Each computer has its own vault, but local folders' tags are encrypted with the passphrase, so a folder moved between computers opens only where the same passphrase is used.
 
+**One server for every computer**
+
+Instead of running Triptych on each computer, one always-on machine can run `./triptych serve` and every other computer uses it from the browser (design in `docs/central-server.md`).
+
+- The server holds the only vault, catalog and local copies, and runs every task. Other devices keep nothing.
+- The passphrase is set once on the server, using a setup code the launcher prints. Every browser signs in with it; being able to reach the server is never enough on its own.
+- Locking from any device locks the server and signs out every browser at once. The server locks when no signed-in device has had keyboard or mouse input for the auto-lock time; open tabs and running jobs don't count.
+- Jobs show on every device with the device that started them. Locking stops running jobs; exports and extractions continue after the next unlock.
+- The server answers only on loopback, behind an HTTPS proxy, and refuses requests for any other host name and cross-site writes.
+
 **Windows and WSL specifics**
 
 - Run Docker inside WSL 2 (Docker Desktop with the WSL backend, or Docker Engine installed in the distro). The same bash launcher works on both systems.

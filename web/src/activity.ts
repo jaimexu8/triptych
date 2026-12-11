@@ -3,14 +3,17 @@ import { send } from "./api";
 const REPORT_EVERY_MS = 30_000;
 let active = false;
 let timer: number | null = null;
+let lastReport = 0;
 
 export function markActive(): void {
   active = true;
+  if (Date.now() - lastReport >= REPORT_EVERY_MS) flush();
 }
 
 function flush(): void {
   if (!active) return;
   active = false;
+  lastReport = Date.now();
   void send("POST", "/api/activity").catch(() => undefined);
 }
 

@@ -8,8 +8,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from triptych.catalog.db import Connection, transaction
 from triptych.jobs import Priority, WorkQueue
 from triptych.library import actions, archives, archiving
+from triptych.request_origin import current_origin
 
 if TYPE_CHECKING:
     from triptych.session import Services
@@ -43,9 +45,11 @@ class BatchJob:
     done: int = 0
     error: str | None = None
     result: dict[str, Any] | None = None
+    origin: str | None = None
     created_at: int = field(default_factory=_now_ms)
     updated_at: int = field(default_factory=_now_ms)
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
+    on_user_cancel: Callable[[], None] | None = field(default=None, repr=False)
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -58,6 +62,7 @@ class BatchJob:
             "batch_id": self.batch_id,
             "error": self.error,
             "result": self.result,
+            "origin": self.origin,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -75,13 +80,24 @@ class BatchJobManager:
         self._jobs: dict[str, BatchJob] = {}
         self._order: list[str] = []
 
-    def submit(self, kind: BatchJobKind, label: str, total: int, runner: JobRunner) -> dict[str, Any]:
+    def submit(
+        self,
+        kind: BatchJobKind,
+        label: str,
+        total: int,
+        runner: JobRunner,
+        *,
+        origin: str | None = None,
+        on_user_cancel: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
         job = BatchJob(
             id=f"job-{secrets.token_hex(6)}",
             kind=kind,
             label=label,
             total=max(0, total),
             batch_id=actions.generate_batch_id(),
+            origin=origin if origin is not None else current_origin.get(),
+            on_user_cancel=on_user_cancel,
         )
         with self._lock:
             self._jobs[job.id] = job
@@ -161,12 +177,15 @@ class BatchJobManager:
             job = self._jobs.get(job_id)
             if job is None:
                 return None
-            if job.status in ("queued", "running"):
+            cancelling = job.status in ("queued", "running")
+            if cancelling:
                 job.cancel_event.set()
                 if job.status == "queued":
                     job.status = "cancelled"
                     job.updated_at = _now_ms()
             snap = job.snapshot()
+        if cancelling and job.on_user_cancel is not None:
+            job.on_user_cancel()
         self._on_change()
         return snap
 
@@ -311,9 +330,92 @@ def _count_extractable(services: Services, media_id: int, media_only: bool) -> i
         return archives.count_extractable(zf, media_only)
 
 
+@dataclass(frozen=True)
+class PendingExtract:
+    id: int
+    media_id: int
+    folder_id: int | None
+
+
+def _record_pending(
+    conn: Connection,
+    media_ids: list[int],
+    *,
+    media_only: bool,
+    archive: bool,
+    password: str | None,
+    origin: str | None,
+) -> dict[int, PendingExtract]:
+    recorded: dict[int, PendingExtract] = {}
+    with transaction(conn):
+        for mid in media_ids:
+            cur = conn.execute(
+                "INSERT INTO pending_extract (media_id, media_only, archive, password, origin, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (mid, int(media_only), int(archive), password, origin, _now_ms()),
+            )
+            if cur.lastrowid is None:
+                raise RuntimeError("could not record the extraction")
+            recorded[mid] = PendingExtract(int(cur.lastrowid), mid, None)
+    return recorded
+
+
+def _forget_pending(conn: Connection, pending_id: int) -> None:
+    with transaction(conn):
+        conn.execute("DELETE FROM pending_extract WHERE id = ?", (pending_id,))
+
+
+def _remember_folder(conn: Connection, pending_id: int, folder_id: int) -> None:
+    with transaction(conn):
+        conn.execute("UPDATE pending_extract SET folder_id = ? WHERE id = ?", (folder_id, pending_id))
+
+
+def resume_extractions(services: Services) -> list[dict[str, Any]]:
+    conn = services.catalog.conn()
+    rows = conn.execute(
+        "SELECT p.id, p.media_id, p.media_only, p.archive, p.password, p.origin, p.folder_id "
+        "FROM pending_extract p JOIN media m ON m.id = p.media_id AND m.status != 'missing' ORDER BY p.id"
+    ).fetchall()
+    with transaction(conn):
+        conn.execute(
+            "DELETE FROM pending_extract WHERE media_id NOT IN (SELECT id FROM media WHERE status != 'missing')"
+        )
+    resumed: list[dict[str, Any]] = []
+    for row in rows:
+        pending = PendingExtract(int(row["id"]), int(row["media_id"]), row["folder_id"])
+        resumed.append(
+            enqueue_extract(
+                services,
+                [pending.media_id],
+                bool(row["media_only"]),
+                bool(row["archive"]),
+                row["password"],
+                origin=row["origin"],
+                resume={pending.media_id: pending},
+            )
+        )
+    return resumed
+
+
 def enqueue_extract(
-    services: Services, media_ids: list[int], media_only: bool, archive: bool, password: str | None
+    services: Services,
+    media_ids: list[int],
+    media_only: bool,
+    archive: bool,
+    password: str | None,
+    *,
+    origin: str | None = None,
+    resume: dict[int, PendingExtract] | None = None,
 ) -> dict[str, Any]:
+    conn = services.catalog.conn()
+    job_origin = origin if origin is not None else current_origin.get()
+    pending = (
+        resume
+        if resume is not None
+        else _record_pending(
+            conn, media_ids, media_only=media_only, archive=archive, password=password, origin=job_origin
+        )
+    )
     names = {
         int(r["id"]): str(r["name"])
         for r in services.catalog.conn().execute(
@@ -331,8 +433,14 @@ def enqueue_extract(
         job.result = {"extracted": extracted, "failed": failed, "archive_failed": archive_failed}
         outcomes: dict[int, tuple[dict[str, Any] | None, str | None, bool]] = {}
 
+        def settle(record: PendingExtract) -> None:
+            if not services.stopping.is_set():
+                _forget_pending(conn, record.id)
+
         def one(mid: int) -> None:
+            record = pending[mid]
             if is_cancelled():
+                settle(record)
                 return
             name = names.get(mid, str(mid))
             try:
@@ -344,19 +452,24 @@ def enqueue_extract(
                     batch_id=job.batch_id,
                     advance=advance,
                     is_cancelled=is_cancelled,
+                    resume=archives.ResumePoint(record.folder_id) if resume is not None else None,
+                    on_folder=lambda folder_id: _remember_folder(conn, record.id, folder_id),
                 )
             except Exception as exc:
                 outcomes[mid] = (None, f"{name}: {exc}", False)
+                settle(record)
                 return
             done = {"media_id": mid, "folder_name": res["folder_name"], "files": res["extracted_files"]}
             if not archive or is_cancelled():
                 outcomes[mid] = (done, None, False)
+                settle(record)
                 return
             try:
                 archived = archiving.archive_items(services, [mid], [], batch_id=job.batch_id)
             except Exception:
                 archived = {"count": 0}
             outcomes[mid] = (done, None, not archived.get("count"))
+            settle(record)
             advance(1)
 
         parallel = max(1, min(len(media_ids), services.lanes.cpu.limit))
@@ -378,7 +491,12 @@ def enqueue_extract(
         if len(media_ids) == 1 and media_ids[0] in names
         else (f"Extracting {len(media_ids)} archives")
     )
-    return _manager(services).submit("extract", label, total, run)
+
+    def forget_all() -> None:
+        for record in pending.values():
+            _forget_pending(conn, record.id)
+
+    return _manager(services).submit("extract", label, total, run, origin=job_origin, on_user_cancel=forget_all)
 
 
 def enqueue_batch_rename(

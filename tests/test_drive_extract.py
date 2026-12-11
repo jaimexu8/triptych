@@ -22,7 +22,7 @@ from triptych.drive.model import DriveFile
 from triptych.drive.oauth import UrllibTransport
 from triptych.drive.outbox import PENDING_PREFIX, UPLOAD_MARKER_KEY
 from triptych.jobs import Priority
-from triptych.library import actions, archives
+from triptych.library import actions, archives, batch_jobs
 from triptych.session import AppState, Services
 
 
@@ -252,6 +252,67 @@ def test_extracting_twice_makes_a_second_folder(state: AppState, drive: SlowDriv
     assert second["extracted_files"] == 1
     names = sorted(f.name for f in drive.list_all() if f.is_folder and f.parent == ROOT_ID)
     assert names == ["pack", "pack copy"]
+
+
+def test_a_cut_off_drive_extraction_resumes_into_the_same_folder_without_duplicates(
+    state: AppState, drive: SlowDrive
+) -> None:
+    srv = state.services()
+    zip_id = _add_zip(srv, drive, ENTRIES)
+    done = [0]
+    folders: list[int] = []
+
+    def count(n: int) -> None:
+        done[0] += n
+
+    first = archives.extract_archive(
+        srv, zip_id, advance=count, is_cancelled=lambda: done[0] >= 1, on_folder=folders.append
+    )
+    second = archives.extract_archive(srv, zip_id, resume=archives.ResumePoint(folders[0]))
+    _flush(srv)
+
+    assert (first["extracted_files"], second["extracted_files"]) == (1, 2)
+    assert {p for p in _remote(drive) if p != "pack.zip"} == set(ENTRIES)
+
+
+def _pending_extracts(srv: Services) -> int:
+    return int(srv.catalog.conn().execute("SELECT count(*) FROM pending_extract").fetchone()[0])
+
+
+def test_an_extraction_interrupted_by_locking_finishes_after_unlock(state: AppState, drive: SlowDrive) -> None:
+    srv = state.services()
+    zip_id = _add_zip(srv, drive, ENTRIES)
+    batch_jobs.enqueue_extract(srv, [zip_id], True, False, None, origin="Mac")
+    state.lock()
+
+    state.unlock(PASSPHRASE)
+    srv = state.services()
+    assert _pending_extracts(srv) == 1
+    resumed = batch_jobs.resume_extractions(srv)
+    srv.work.drain()
+    _flush(srv)
+
+    assert [job["origin"] for job in resumed] == ["Mac"]
+    assert srv.batch_jobs is not None
+    finished = srv.batch_jobs.get(resumed[0]["id"])
+    assert finished is not None
+    assert finished["status"] == "completed"
+    assert _pending_extracts(srv) == 0
+    assert {p for p in _remote(drive) if p != "pack.zip"} == set(ENTRIES)
+
+
+def test_a_cancelled_extraction_does_not_resume(state: AppState, drive: SlowDrive) -> None:
+    srv = state.services()
+    zip_id = _add_zip(srv, drive, ENTRIES)
+    job = batch_jobs.enqueue_extract(srv, [zip_id], True, False, None)
+    assert srv.batch_jobs is not None
+    srv.batch_jobs.cancel(job["id"])
+    state.lock()
+
+    state.unlock(PASSPHRASE)
+
+    assert _pending_extracts(state.services()) == 0
+    assert batch_jobs.resume_extractions(state.services()) == []
 
 
 class _Handler(BaseHTTPRequestHandler):

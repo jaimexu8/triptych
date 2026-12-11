@@ -165,3 +165,42 @@ def test_transaction_retries_when_catalog_is_briefly_locked(tmp_path: Path) -> N
     assert reader.execute("SELECT value FROM setting WHERE key = 'other'").fetchone()[0] == "1"
     writer.close()
     reader.close()
+
+
+OLD_JOB_ORIGIN = """
+ALTER TABLE export_job ADD COLUMN origin TEXT;
+CREATE TABLE pending_extract (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_id INTEGER NOT NULL,
+    media_only INTEGER NOT NULL CHECK (media_only IN (0, 1)),
+    archive INTEGER NOT NULL CHECK (archive IN (0, 1)),
+    password TEXT,
+    origin TEXT,
+    folder_id INTEGER,
+    created_at INTEGER NOT NULL
+);
+"""
+
+
+def test_catalog_with_job_origin_numbered_21_still_gets_nested_tags(tmp_path: Path) -> None:
+    key = SecretKey.generate()
+    conn = connect(tmp_path / "catalog.db", key)
+    for m in migrations.load_migrations()[:20]:
+        conn.executescript(f"BEGIN IMMEDIATE;\n{m.sql}\nPRAGMA user_version = {m.version};\nCOMMIT;")
+    conn.executescript(f"BEGIN IMMEDIATE;\n{OLD_JOB_ORIGIN}\nPRAGMA user_version = 21;\nCOMMIT;")
+    with transaction(conn):
+        conn.execute("INSERT INTO tag_group (id, name, uid) VALUES (1, 'People', 'g1')")
+        conn.execute("INSERT INTO tag (id, group_id, name, uid) VALUES (5, 1, 'Ana', 't5')")
+        conn.execute("INSERT INTO pending_extract (media_id, media_only, archive, created_at) VALUES (9, 0, 1, 1)")
+
+    assert migrate(conn, key, tmp_path / "backups") == [22]
+
+    tag_cols = {r[1] for r in conn.execute("PRAGMA table_info(tag)")}
+    assert "group_id" not in tag_cols
+    assert "parent_id" in tag_cols
+    parent = conn.execute("SELECT parent_id FROM tag WHERE name = 'Ana'").fetchone()[0]
+    assert conn.execute("SELECT name FROM tag WHERE id = ?", (parent,)).fetchone()[0] == "People"
+    assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'tag_group'").fetchone()
+    assert "origin" in {r[1] for r in conn.execute("PRAGMA table_info(export_job)")}
+    assert conn.execute("SELECT media_id FROM pending_extract").fetchone()[0] == 9
+    conn.close()

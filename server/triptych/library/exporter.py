@@ -36,6 +36,7 @@ from triptych.drive.outbox import enqueue
 from triptych.jobs import Priority
 from triptych.library import projects
 from triptych.media import imaging
+from triptych.request_origin import current_origin
 
 if TYPE_CHECKING:
     from triptych.config import Config
@@ -45,6 +46,7 @@ log = logging.getLogger(__name__)
 
 DEFAULT_DRIVE_EXPORT_FOLDER = "Triptych Exports"
 DRIVE_OUTPUT_PREFIX = "drive:"
+EXPORT_JOB_PREFIX = "export-"
 _STREAM_CHUNK_BYTES = 256 * 1024
 _IMAGE_BUFFER_BYTES = 128 * 1024
 _RANGE_HEADER_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
@@ -1993,10 +1995,10 @@ def create_export_job(
     cur = conn.execute(
         """
         INSERT INTO export_job (
-            project_id, format, settings_json, status, progress, created_at, updated_at
-        ) VALUES (?, ?, ?, 'pending', 0.0, ?, ?)
+            project_id, format, settings_json, status, progress, origin, created_at, updated_at
+        ) VALUES (?, ?, ?, 'pending', 0.0, ?, ?, ?)
         """,
-        (project_id, export_format, settings_json, now, now),
+        (project_id, export_format, settings_json, current_origin.get(), now, now),
     )
     if cur.lastrowid is None:
         raise ExportError("Failed to create export job")
@@ -2006,8 +2008,8 @@ def create_export_job(
 def get_export_job(conn: Connection, job_id: int) -> dict[str, Any]:
     row = conn.execute(
         """
-        SELECT id, project_id, format, settings_json, status, stage, progress, output_path, error, created_at,
-               updated_at
+        SELECT id, project_id, format, settings_json, status, stage, progress, output_path, error, origin,
+               created_at, updated_at
         FROM export_job
         WHERE id = ?
         """,
@@ -2026,9 +2028,45 @@ def get_export_job(conn: Connection, job_id: int) -> dict[str, Any]:
         "progress": float(row["progress"]),
         "output_path": str(row["output_path"]) if row["output_path"] else None,
         "error": str(row["error"]) if row["error"] else None,
+        "origin": row["origin"],
         "created_at": int(row["created_at"]),
         "updated_at": int(row["updated_at"]),
     }
+
+
+def active_export_jobs(conn: Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT j.id, j.status, j.progress, j.origin, j.created_at, j.updated_at, p.name AS project_name
+        FROM export_job j JOIN project p ON p.id = j.project_id
+        WHERE j.status IN ('pending', 'running') AND j.dismissed = 0
+        ORDER BY j.id
+        """
+    ).fetchall()
+    return [
+        {
+            "id": f"{EXPORT_JOB_PREFIX}{int(r['id'])}",
+            "kind": "export",
+            "label": f"Exporting {r['project_name']}",
+            "status": "running" if r["status"] == "running" else "queued",
+            "done": round(float(r["progress"]) * 100),
+            "total": 100,
+            "batch_id": None,
+            "error": None,
+            "result": None,
+            "origin": r["origin"],
+            "created_at": int(r["created_at"]) * 1000,
+            "updated_at": int(r["updated_at"]) * 1000,
+        }
+        for r in rows
+    ]
+
+
+def export_job_id(job_id: str) -> int | None:
+    if not job_id.startswith(EXPORT_JOB_PREFIX):
+        return None
+    raw = job_id.removeprefix(EXPORT_JOB_PREFIX)
+    return int(raw) if raw.isdigit() else None
 
 
 def list_export_jobs(services: Services, limit: int = 100) -> list[dict[str, Any]]:
@@ -2036,7 +2074,7 @@ def list_export_jobs(services: Services, limit: int = 100) -> list[dict[str, Any
     rows = conn.execute(
         """
         SELECT j.id, j.project_id, p.name AS project_name, j.format, j.status, j.stage, j.progress, j.output_path,
-               j.error, j.created_at, j.updated_at
+               j.error, j.origin, j.created_at, j.updated_at
         FROM export_job j JOIN project p ON p.id = j.project_id
         WHERE j.dismissed = 0
         ORDER BY j.created_at DESC, j.id DESC

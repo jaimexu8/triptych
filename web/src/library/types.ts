@@ -255,7 +255,7 @@ export interface ListColumns {
 
 export interface BatchJob {
   id: string;
-  kind: "tag" | "important" | "move" | "copy" | "trash" | "batch_rename" | "archive" | "extract";
+  kind: "tag" | "important" | "move" | "copy" | "trash" | "batch_rename" | "archive" | "extract" | "export";
   label: string;
   status: "queued" | "running" | "completed" | "cancelled" | "failed";
   done: number;
@@ -263,6 +263,7 @@ export interface BatchJob {
   batch_id: string;
   error: string | null;
   result: ExtractResult | null;
+  origin: string | null;
   created_at: number;
   updated_at: number;
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import stat
 import time
 import zipfile
 from collections.abc import Callable
@@ -11,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
-from triptych.catalog.db import Row
+from triptych.catalog.db import Connection, Row
 from triptych.contained import open_contained_dir, open_contained_fd
 from triptych.drive.client import DriveError
 from triptych.drive.downloader import fetch_blob
@@ -331,6 +332,11 @@ def count_extractable(zf: zipfile.ZipFile, media_only: bool) -> int:
     return sum(1 for e in plan_extraction(zf, media_only) if not e.is_dir)
 
 
+@dataclass(frozen=True)
+class ResumePoint:
+    folder_id: int | None
+
+
 def extract_archive(
     services: Services,
     media_id: int,
@@ -340,6 +346,8 @@ def extract_archive(
     batch_id: str | None = None,
     advance: Callable[[int], None] = lambda _: None,
     is_cancelled: Callable[[], bool] = lambda: False,
+    resume: ResumePoint | None = None,
+    on_folder: Callable[[int], None] = lambda _: None,
 ) -> dict[str, Any]:
     _make_local(services, media_id, is_cancelled)
     zf, row = open_zip_archive(services, media_id)
@@ -348,11 +356,27 @@ def extract_archive(
         bid = batch_id or generate_batch_id()
         if row["source"] == "drive":
             created_files, created_bytes = _extract_to_drive(
-                services, zf, row, plan, password=password, bid=bid, advance=advance, is_cancelled=is_cancelled
+                services,
+                zf,
+                row,
+                plan,
+                password=password,
+                bid=bid,
+                advance=advance,
+                is_cancelled=is_cancelled,
+                resume=resume,
+                on_folder=on_folder,
             )
         else:
             created_files, created_bytes = _extract_to_local(
-                services, zf, row, plan, password=password, advance=advance, is_cancelled=is_cancelled
+                services,
+                zf,
+                row,
+                plan,
+                password=password,
+                advance=advance,
+                is_cancelled=is_cancelled,
+                resuming=resume is not None,
             )
     return {
         "batch_id": bid,
@@ -383,12 +407,82 @@ def _extract_to_drive(
     bid: str,
     advance: Callable[[int], None],
     is_cancelled: Callable[[], bool],
+    resume: ResumePoint | None,
+    on_folder: Callable[[int], None],
 ) -> tuple[int, int]:
     blobs = services.blobs
     if services.drive is None or blobs is None:
         raise DriveError("Google Drive is not connected")
     if row["folder_id"] is None:
         raise DriveError("Google Drive is still loading")
+    conn = services.catalog.conn()
+    resumed_top = _existing_folder(conn, resume.folder_id) if resume is not None else None
+    if resumed_top is not None:
+        top = resumed_top
+    else:
+        top = _create_extract_folder(services, row, bid)
+        on_folder(top)
+    folder_map: dict[tuple[str, ...], int] = {(): top}
+
+    def ensure_dir(dir_parts: list[str]) -> int:
+        for depth in range(1, len(dir_parts) + 1):
+            key = tuple(dir_parts[:depth])
+            if key not in folder_map:
+                folder_map[key] = actions.ensure_folder(services, folder_map[key[:-1]], dir_parts[depth - 1])
+        return folder_map[tuple(dir_parts)]
+
+    created: list[int] = []
+    created_bytes = 0
+    try:
+        for entry in plan:
+            if is_cancelled():
+                break
+            if entry.is_dir:
+                with services.edits:
+                    ensure_dir(entry.parts)
+                continue
+            _check_bomb(entry.info, entry.entry_path)
+            with services.edits:
+                folder_id = ensure_dir(entry.parts[:-1])
+            if resumed_top is not None and _drive_file_exists(conn, folder_id, entry.parts[-1]):
+                advance(1)
+                continue
+            with _open_entry(zf, entry.info, password) as src:
+                data = src.read()
+            with services.lanes.disk.slot():
+                blob_id = blobs.put(data, observe=services.lanes.disk.observe)
+            with services.edits:
+                created.append(
+                    actions.stage_drive_file(
+                        conn, folder_id, entry.parts[-1], blob_id=blob_id, data=data, mtime=_zip_mtime_ms(entry.info)
+                    )
+                )
+            created_bytes += len(data)
+            advance(1)
+    finally:
+        if created:
+            with services.edits:
+                tags.recompute_importance(conn, created, services.folder_stores)
+        if services.drive_poller is not None:
+            services.drive_poller.poke()
+    return len(created), created_bytes
+
+
+def _existing_folder(conn: Connection, folder_id: int | None) -> int | None:
+    if folder_id is None:
+        return None
+    found = conn.execute("SELECT id FROM folder WHERE id = ?", (folder_id,)).fetchone()
+    return int(found["id"]) if found is not None else None
+
+
+def _drive_file_exists(conn: Connection, folder_id: int, name: str) -> bool:
+    found = conn.execute(
+        "SELECT 1 FROM media WHERE folder_id = ? AND name = ? AND status != 'missing'", (folder_id, name)
+    ).fetchone()
+    return found is not None
+
+
+def _create_extract_folder(services: Services, row: Row, bid: str) -> int:
     conn = services.catalog.conn()
     parent_folder = int(row["folder_id"])
     with services.edits:
@@ -412,46 +506,7 @@ def _extract_to_drive(
                 "name": name,
             },
         )
-    folder_map: dict[tuple[str, ...], int] = {(): top}
-
-    def ensure_dir(dir_parts: list[str]) -> int:
-        for depth in range(1, len(dir_parts) + 1):
-            key = tuple(dir_parts[:depth])
-            if key not in folder_map:
-                folder_map[key] = actions.ensure_folder(services, folder_map[key[:-1]], dir_parts[depth - 1])
-        return folder_map[tuple(dir_parts)]
-
-    created: list[int] = []
-    created_bytes = 0
-    try:
-        for entry in plan:
-            if is_cancelled():
-                break
-            if entry.is_dir:
-                with services.edits:
-                    ensure_dir(entry.parts)
-                continue
-            _check_bomb(entry.info, entry.entry_path)
-            with _open_entry(zf, entry.info, password) as src:
-                data = src.read()
-            with services.lanes.disk.slot():
-                blob_id = blobs.put(data, observe=services.lanes.disk.observe)
-            with services.edits:
-                folder_id = ensure_dir(entry.parts[:-1])
-                created.append(
-                    actions.stage_drive_file(
-                        conn, folder_id, entry.parts[-1], blob_id=blob_id, data=data, mtime=_zip_mtime_ms(entry.info)
-                    )
-                )
-            created_bytes += len(data)
-            advance(1)
-    finally:
-        if created:
-            with services.edits:
-                tags.recompute_importance(conn, created, services.folder_stores)
-        if services.drive_poller is not None:
-            services.drive_poller.poke()
-    return len(created), created_bytes
+    return top
 
 
 def _zip_mtime_ms(info: zipfile.ZipInfo) -> int:
@@ -470,6 +525,7 @@ def _extract_to_local(
     password: str | None,
     advance: Callable[[int], None],
     is_cancelled: Callable[[], bool],
+    resuming: bool,
 ) -> tuple[int, int]:
     root = services.roots.get(int(row["local_folder_id"]))
     if root is None:
@@ -513,6 +569,9 @@ def _extract_to_local(
             ensure_dir(entry_dir)
             dir_fd = open_contained_dir(root, entry_dir)
             try:
+                if resuming and _same_size_file(dir_fd, entry.parts[-1], entry.info.file_size):
+                    advance(1)
+                    continue
                 file_fd = os.open(
                     entry.parts[-1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd
                 )
@@ -527,6 +586,14 @@ def _extract_to_local(
         advance(1)
 
     return created_files, created_bytes
+
+
+def _same_size_file(dir_fd: int, name: str, size: int) -> bool:
+    try:
+        found = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(found.st_mode) and found.st_size == size
 
 
 def extract_single_entry(

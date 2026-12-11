@@ -4,6 +4,7 @@ import { FilterPanel } from "./FilterPanel";
 import { hasFiles, UPLOAD_ACCEPT } from "./upload";
 import {
   SORT_LABELS,
+  type BatchJob,
   type Crumb,
   type DriveStatus,
   type PinnedTag,
@@ -110,7 +111,7 @@ interface SidebarProps extends DropTarget {
   onSelectTag: (tag: Tag) => void;
   onOpenHistory: () => void;
   onLock: () => void;
-  onQuit: () => void;
+  onQuit: (() => void) | null;
 }
 
 export function Sidebar({
@@ -315,9 +316,15 @@ export function Sidebar({
       <button onClick={onLock} title="Lock (L)">
         Lock
       </button>
-      <button onClick={onQuit}>Quit</button>
+      {onQuit && <button onClick={onQuit}>Quit</button>}
     </nav>
   );
+}
+
+export function jobProgressText(job: BatchJob): string {
+  const started = job.origin ? `, started on ${job.origin}` : "";
+  const progress = job.kind === "export" ? `${String(job.done)}%` : `${formatCount(job.done)} / ${formatCount(job.total)}`;
+  return `${job.label}${started}: ${progress}`;
 }
 
 interface TopBarProps extends DropTarget {
@@ -588,9 +595,7 @@ export function StatusBar({
       <span className="spacer" />
       {activeJobs.map((job) => (
         <span key={job.id} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <span>
-            {job.label}: {formatCount(job.done)} / {formatCount(job.total)}
-          </span>
+          <span>{jobProgressText(job)}</span>
           <progress value={job.done} max={Math.max(1, job.total)} style={{ width: 72, height: 8 }} />
           {onCancelJob && (
             <button

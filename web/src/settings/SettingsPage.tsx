@@ -11,7 +11,8 @@ interface Props {
   anchor: string | null;
   onChange: (changes: Partial<Settings>) => void;
   onLock: () => void;
-  onQuit: () => void;
+  onQuit: (() => void) | null;
+  onEmptyTrash: () => void;
   onTagsChanged: () => void;
 }
 
@@ -136,7 +137,7 @@ function TextRow(props: {
   );
 }
 
-export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onTagsChanged }: Props) {
+export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onEmptyTrash, onTagsChanged }: Props) {
   const [sources, setSources] = useState<Source[]>([]);
   const [errors, setErrors] = useState<IndexError[]>([]);
   const [newPath, setNewPath] = useState("");
@@ -250,10 +251,14 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onTag
           </span>
         </form>
         <div className="setting-row">
-          <span className="label">Lock or quit</span>
+          <span className="label">{onQuit ? "Lock or quit" : "Lock or empty trash"}</span>
           <span style={{ display: "flex", gap: 6 }}>
             <button onClick={onLock}>Lock now</button>
-            <button onClick={onQuit}>Quit Triptych</button>
+            {onQuit ? (
+              <button onClick={onQuit}>Quit Triptych</button>
+            ) : (
+              <button onClick={onEmptyTrash}>Empty trash</button>
+            )}
           </span>
         </div>
       </section>

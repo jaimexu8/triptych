@@ -88,6 +88,23 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 
 Triptych opens at `http://127.0.0.1:8010`, or at the next free port if something else is using 8010; the launcher prints the address it chose.
 
+### Running Triptych as a server for your other devices
+
+One always-on machine can hold the library while your other computers use it from the browser. The server does all the work (extracting, archiving, exporting, previews); the other devices store nothing.
+
+```bash
+./triptych serve --origin https://triptych.example.com   # first run: remember the address devices use
+./triptych serve                                          # later runs, and after pulling updates
+./triptych setup-code                                     # the code the first device needs to create the passphrase
+./triptych stop serve
+```
+
+- The server listens only on `127.0.0.1:8010`. Put an HTTPS proxy in front of it; `docker/proxy` has a Caddy setup that serves the address over a private network such as Tailscale, with a Let's Encrypt certificate from the DNS challenge (see `docs/central-server.md`).
+- The container restarts by itself after a crash or reboot, and starts locked. Unlock it from any device.
+- The passphrase belongs to the server. Every browser signs in with it, even while another device has the server unlocked. Locking from any device, or no input from any device for the auto-lock time, locks the server and signs out every browser.
+- Jobs started from one device show in the status bar on every device, with the device that started them. An extraction cut off by locking continues after the next unlock.
+- Quit is replaced by Lock, and Settings has Empty trash.
+
 Local folders added in Settings must sit inside a mount root. Folders must be real paths, not symbolic links. The blob directory holds encrypted local copies of Google Drive files and must sit inside a mount root too (for example `/mnt/d/Triptych/vault` on WSL).
 
 ### Development

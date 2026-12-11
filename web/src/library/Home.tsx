@@ -143,7 +143,7 @@ export function resolveNextImportant(
 
 const ARROWS: Record<string, Direction> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
 
-export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTrash: boolean) => void }) {
+export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTrash: boolean) => void) | null }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [nav, setNav] = useState<Nav>(remembered?.nav ?? SETTINGS);
   const [seed, setSeed] = useState(1);
@@ -1439,7 +1439,39 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
     navigate,
   ]);
 
+  const emptyTrash = useCallback(() => {
+    void (async () => {
+      let trashInfo: { count: number; bytes: number };
+      try {
+        trashInfo = await getJson<{ count: number; bytes: number }>("/api/trash/local");
+      } catch (err) {
+        addToast(errorText(err, "Couldn't read the trash"));
+        return;
+      }
+      if (trashInfo.count === 0) {
+        addToast("The trash is already empty");
+        return;
+      }
+      setConfirm({
+        title: "Empty local trash?",
+        message: `${plural(trashInfo.count, "trashed local item")} (${formatBytes(trashInfo.bytes)}) will be permanently deleted and undo history will be cleared. This cannot be undone.`,
+        confirmLabel: "Empty trash",
+        danger: true,
+        onConfirm: () => {
+          void send<{ count: number }>("POST", "/api/trash/local/empty")
+            .then((res) => {
+              addToast(`Deleted ${plural(res.count, "item")}`);
+            })
+            .catch((err: unknown) => {
+              addToast(errorText(err, "Couldn't empty the trash"));
+            });
+        },
+      });
+    })();
+  }, [addToast]);
+
   const quit = useCallback(() => {
+    if (!onQuit) return;
     void (async () => {
       let trashInfo: { count: number; bytes: number; host_trash: boolean };
       try {
@@ -1509,7 +1541,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
         settings={settings}
         onChange={updateSettings}
         anchor={settingsAnchor}
-        onQuit={quit}
+        onQuit={onQuit ? quit : null}
+        onEmptyTrash={emptyTrash}
         onLock={lock}
         onTagsChanged={loadTagsAndViews}
       />
@@ -1809,7 +1842,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: (emptyTra
             setHistoryOpen(true);
           }}
           onLock={lock}
-          onQuit={quit}
+          onQuit={onQuit ? quit : null}
         />
       )}
 

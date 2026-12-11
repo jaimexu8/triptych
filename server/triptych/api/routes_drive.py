@@ -200,7 +200,7 @@ def drive_oauth_start(body: OAuthStartBody, request: Request, st: StateDep) -> d
         raw = {"client_id": body.client_id, "client_secret": body.client_secret}
     else:
         raise HTTPException(status_code=400, detail="provide OAuth client JSON or client_id and client_secret")
-    base = str(request.base_url).rstrip("/")
+    base = st.config.public_origin or str(request.base_url).rstrip("/")
     redirect_uri = f"{base}/api/drive/oauth/callback"
     try:
         auth_url = st.start_drive_oauth(raw, redirect_uri)

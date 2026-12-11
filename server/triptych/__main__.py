@@ -3,7 +3,9 @@ from __future__ import annotations
 import logging
 import os
 import signal
+from collections.abc import Callable
 from pathlib import Path
+from types import FrameType
 
 import uvicorn
 from fastapi import FastAPI
@@ -11,6 +13,7 @@ from fastapi import FastAPI
 from triptych.api.app import create_app
 from triptych.config import Config
 from triptych.drive.console_progress import ProgressLogHandler
+from triptych.session import AppState
 
 
 def build_app() -> FastAPI:
@@ -41,7 +44,23 @@ def main() -> None:
             timeout_graceful_shutdown=2,
         )
         return
-    uvicorn.run(build_app(), host=config.host, port=config.port, access_log=False, timeout_graceful_shutdown=2)
+    app = build_app()
+    state: AppState = app.state.triptych
+    server = _Server(
+        uvicorn.Config(app, host=config.host, port=config.port, access_log=False, timeout_graceful_shutdown=2),
+        on_exit=state.changes.close,
+    )
+    server.run()
+
+
+class _Server(uvicorn.Server):
+    def __init__(self, config: uvicorn.Config, on_exit: Callable[[], None]) -> None:
+        super().__init__(config)
+        self._on_exit = on_exit
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        self._on_exit()
+        super().handle_exit(sig, frame)
 
 
 if __name__ == "__main__":

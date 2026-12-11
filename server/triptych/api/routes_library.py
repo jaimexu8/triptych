@@ -15,7 +15,7 @@ from triptych.catalog.db import Row, transaction
 from triptych.contained import OpenedFile, SourceRoot, UnsafePathError, open_contained_fd
 from triptych.drive.client import DriveError
 from triptych.jobs import Priority
-from triptych.library import browse, downloads, tags
+from triptych.library import browse, downloads, exporter, tags
 from triptych.library.assets import AssetKind, NotGeneratedError
 from triptych.library.exporter import open_media_stream
 from triptych.library.indexer import now_ms
@@ -447,7 +447,10 @@ def status(services: ServicesDep, st: StateDep) -> dict[str, object]:
         "indexed": counts.get("ok", 0),
         "scanning": int(scanning),
         "background_jobs": services.work.pending(),
-        "active_jobs": services.batch_jobs.active_jobs() if services.batch_jobs is not None else [],
+        "active_jobs": [
+            *(services.batch_jobs.active_jobs() if services.batch_jobs is not None else []),
+            *exporter.active_export_jobs(conn),
+        ],
         "local_sync": services.drive_downloader.progress() if services.drive_downloader is not None else None,
     }
 

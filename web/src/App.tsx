@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { getJson, onLocked, send } from "./api";
 import { startActivityReporting } from "./activity";
 import { Home } from "./library/Home";
+import { preloader } from "./library/preload";
 import { SetupScreen } from "./session/SetupScreen";
 import { UnlockScreen } from "./session/UnlockScreen";
 
@@ -11,6 +12,11 @@ interface SessionInfo {
   state: "setup" | "locked" | "unlocked";
   retry_after_ms: number;
   mode: "normal" | "dev";
+  serve: boolean;
+}
+
+interface SessionEvent {
+  state: SessionInfo["state"];
 }
 
 const POLL_MS = 5000;
@@ -30,10 +36,12 @@ export function nextStateOnPollError(current: SessionState): SessionState {
 
 export function App() {
   const [state, setState] = useState<SessionState>("loading");
+  const [serve, setServe] = useState(false);
 
   const refresh = useCallback(() => {
     getJson<SessionInfo>("/api/session")
       .then((info) => {
+        setServe(info.serve);
         setState((current) => nextStateOnSession(current, info.state));
       })
       .catch(() => {
@@ -64,6 +72,23 @@ export function App() {
     return startActivityReporting();
   }, [state]);
 
+  useEffect(() => {
+    if (state !== "unlocked") return;
+    const events = new EventSource("/api/events");
+    events.onmessage = (message: MessageEvent<string>) => {
+      const next = (JSON.parse(message.data) as SessionEvent).state;
+      setState((current) => nextStateOnSession(current, next));
+    };
+    events.onerror = refresh;
+    return () => {
+      events.close();
+    };
+  }, [state, refresh]);
+
+  useEffect(() => {
+    if (state === "locked") preloader.clear();
+  }, [state]);
+
   const handleQuit = useCallback((emptyTrash: boolean) => {
     setState("stopped");
     void send("POST", "/api/quit", { empty_trash: emptyTrash })
@@ -74,14 +99,14 @@ export function App() {
   }, []);
 
   if (state === "loading" || state === "unreachable" || state === "stopped") return <div className="blank" />;
-  if (state === "setup") return <SetupScreen onDone={refresh} />;
+  if (state === "setup") return <SetupScreen needsCode={serve} onDone={refresh} />;
   if (state === "locked") return <UnlockScreen onUnlocked={refresh} />;
   return (
     <Home
       onLock={() => {
         setState("locked");
       }}
-      onQuit={handleQuit}
+      onQuit={serve ? null : handleQuit}
     />
   );
 }

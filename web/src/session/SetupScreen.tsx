@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ApiError, send } from "../api";
 
 interface Props {
+  needsCode: boolean;
   onDone: () => void;
 }
 
@@ -15,24 +16,31 @@ export function strength(passphrase: string): number {
 
 const LABELS = ["Too weak", "Weak", "Fair", "Good", "Strong"];
 
-export function SetupScreen({ onDone }: Props) {
+function setupError(error: unknown): string {
+  if (error instanceof ApiError && error.status === 409) return "A vault already exists.";
+  if (error instanceof ApiError && error.status === 403) return "The setup code is wrong.";
+  return "Could not create the vault.";
+}
+
+export function SetupScreen({ needsCode, onDone }: Props) {
+  const [code, setCode] = useState("");
   const [first, setFirst] = useState("");
   const [second, setSecond] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const score = strength(first);
   const mismatch = second.length > 0 && first !== second;
-  const ready = first.length >= 8 && first === second && !busy;
+  const ready = first.length >= 8 && first === second && (!needsCode || code.trim().length > 0) && !busy;
 
   async function submit() {
     if (!ready) return;
     setBusy(true);
     setError(null);
     try {
-      await send("POST", "/api/setup", { passphrase: first });
+      await send("POST", "/api/setup", { passphrase: first, setup_code: code });
       onDone();
     } catch (e) {
-      setError(e instanceof ApiError && e.status === 409 ? "A vault already exists." : "Could not create the vault.");
+      setError(setupError(e));
     } finally {
       setBusy(false);
     }
@@ -49,16 +57,33 @@ export function SetupScreen({ onDone }: Props) {
       >
         <h1>Create a passphrase</h1>
         <p className="muted">
-          Triptych encrypts everything it stores on this computer with this passphrase. It cannot be recovered if you
-          forget it; your media and Drive data stay safe, but the local catalog would have to be rebuilt.
+          Triptych encrypts everything it stores on {needsCode ? "the server" : "this computer"} with this passphrase.
+          It cannot be recovered if you forget it; your media and Drive data stay safe, but the local catalog would have
+          to be rebuilt.
         </p>
+        {needsCode && (
+          <label>
+            Setup code
+            <input
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              value={code}
+              autoFocus
+              onChange={(e) => {
+                setCode(e.target.value);
+              }}
+            />
+            <span className="muted">Printed by ./triptych serve on the server.</span>
+          </label>
+        )}
         <label>
           Passphrase
           <input
             type="password"
             autoComplete="new-password"
             value={first}
-            autoFocus
+            autoFocus={!needsCode}
             onChange={(e) => {
               setFirst(e.target.value);
             }}

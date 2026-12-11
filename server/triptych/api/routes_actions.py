@@ -13,7 +13,7 @@ from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
 from triptych.catalog.db import transaction
 from triptych.contained import UnsafePathError
 from triptych.drive.shared import queue_definitions
-from triptych.library import actions, archiving, batch_jobs, tags
+from triptych.library import actions, archiving, batch_jobs, exporter, tags
 
 router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
 
@@ -219,6 +219,11 @@ def local_trash(services: ServicesDep, st: StateDep) -> dict[str, Any]:
     return {**summary, "host_trash": st.config.launcher_trash}
 
 
+@router.post("/trash/local/empty")
+def empty_local_trash(st: StateDep, _: ServicesDep) -> dict[str, int]:
+    return {"count": st.empty_trash()}
+
+
 @router.get("/jobs")
 def list_jobs(services: ServicesDep) -> dict[str, Any]:
     return {"jobs": services.batch_jobs.list_jobs() if services.batch_jobs is not None else []}
@@ -234,6 +239,13 @@ def get_job(job_id: str, services: ServicesDep) -> dict[str, Any]:
 
 @router.post("/jobs/{job_id}/cancel")
 def cancel_job(job_id: str, services: ServicesDep) -> dict[str, Any]:
+    export_id = exporter.export_job_id(job_id)
+    if export_id is not None:
+        try:
+            exporter.cancel_export_job(services.catalog.conn(), export_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="job not found") from exc
+        return {"id": job_id, "status": "cancelled"}
     job = services.batch_jobs.cancel(job_id) if services.batch_jobs is not None else None
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")

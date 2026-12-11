@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import logging
 import os
+import secrets
 import threading
 import time
 from collections.abc import Callable
@@ -46,6 +47,7 @@ from triptych.drive.sync import DrivePoller, DriveSync, reset_drive_catalog
 from triptych.jobs import Priority, WorkQueue
 from triptych.lanes import Lanes, Performance
 from triptych.library import actions as actions_mod
+from triptych.library import batch_jobs as batch_jobs_mod
 from triptych.library import exporter
 from triptych.library.assets import Assets, ReelSettings
 from triptych.library.batch_jobs import BatchJobManager
@@ -55,6 +57,7 @@ from triptych.library.indexer import Indexer, ScanFolder, now_ms
 from triptych.library.warmer import Warmer
 from triptych.library.watcher import Watcher
 from triptych.lru import LruBytes
+from triptych.notify import Notifier
 from triptych.vault import FIXED_MTIME, SecretKey, VaultFile, WrongPassphraseError
 
 log = logging.getLogger(__name__)
@@ -67,6 +70,12 @@ MAX_AUTO_PREFIX_STEPS = 64
 
 class LockedError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class BrowserSession:
+    label: str
+    created_at: float
 
 
 class ThrottledError(Exception):
@@ -183,7 +192,9 @@ class AppState:
         self._last_activity = clock()
         self._history_started = False
         self._locked_sync: LockedSync | None = None
+        self._browser_sessions: dict[str, BrowserSession] = {}
         self.generation = 0
+        self.changes = Notifier()
 
     @property
     def state(self) -> State:
@@ -219,6 +230,33 @@ class AppState:
             if self._services is not None:
                 return
             self._open(self._check_passphrase(passphrase, auto=auto), passphrase)
+
+    def setup_session(self, passphrase: str, label: str) -> str:
+        with self._lock:
+            self.setup(passphrase)
+            return self._new_session(label)
+
+    def sign_in(self, passphrase: str, label: str, *, auto: bool = False) -> str:
+        with self._lock:
+            key = self._check_passphrase(passphrase, auto=auto)
+            if self._services is None:
+                self._open(key, passphrase)
+            else:
+                key.wipe()
+                self._last_activity = self._clock()
+            return self._new_session(label)
+
+    def _new_session(self, label: str) -> str:
+        session_id = secrets.token_urlsafe(32)
+        self._browser_sessions[session_id] = BrowserSession(label, self._clock())
+        self.changes.notify()
+        return session_id
+
+    def session_label(self, session_id: str | None) -> str | None:
+        if not session_id or self._services is None:
+            return None
+        found = self._browser_sessions.get(session_id)
+        return found.label if found is not None else None
 
     def _clear_auto_prefix(self) -> None:
         self._auto_prefix_hash = None
@@ -369,10 +407,12 @@ class AppState:
                 services.drive_downloader.start()
             warmer.warm_all()
             exporter.resume_export_jobs(services, config)
+            batch_jobs_mod.resume_extractions(services)
         for lf_id in roots:
             indexer.post(ScanFolder(lf_id))
         self._queue_missing_thumbs(services)
         self.bump()
+        self.changes.notify()
 
     def _load_google_drive(self, catalog: Catalog) -> GoogleDriveClient | None:
         record = load_oauth_record(catalog.conn())
@@ -703,14 +743,24 @@ class AppState:
             self.lock(keep_syncing=False)
             return disposed
 
+    def empty_trash(self) -> int:
+        with self._lock:
+            services = self.services()
+            _clear_history(services.catalog)
+            disposed = actions_mod.dispose_local_trash(services, self.config)
+            self.bump()
+            return disposed
+
     def lock(self, *, keep_syncing: bool = True) -> None:
         with self._lock:
             self._pending_oauth = None
             self._clear_auto_prefix()
+            self._browser_sessions.clear()
             services = self._services
             if services is None:
                 if not keep_syncing:
                     self._stop_locked_sync()
+                self.changes.notify()
                 return
             self._services = None
             store_dirs = [store.location.directory for store in services.folder_stores.values()]
@@ -722,6 +772,7 @@ class AppState:
                 if self._start_background:
                     locked_sync.start()
             self.bump()
+            self.changes.notify()
 
     def shutdown(self) -> None:
         self.lock(keep_syncing=False)

@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKTREE="$(basename "$ROOT" | LC_ALL=C tr -c 'a-zA-Z0-9_.\n-' '-')"
 NORMAL_PORT=8010
+SERVE_PORT="${TRIPTYCH_SERVE_PORT:-8010}"
 DEV_FIRST_PORT=8001
 SESSION_COOKIE=triptych_session
 
@@ -12,8 +13,12 @@ usage() {
 Usage:
   ./triptych                       start Triptych on your real data (~/Triptych)
   ./triptych dev [--drive]         start a dev instance (fake Drive by default; --drive uses real Google Drive)
-  ./triptych stop [dev]            stop the running instance
-  ./triptych rebuild [dev]         rebuild the image, then start
+  ./triptych serve [--origin <url>]
+                                   run Triptych as an always-on server for other devices (~/Triptych),
+                                   reachable at <url>; the address is remembered after the first run
+  ./triptych setup-code            show the code the server asks for during first-run setup
+  ./triptych stop [dev|serve]      stop the running instance
+  ./triptych rebuild [dev|serve]   rebuild the image, then start
   ./triptych reset-dev             delete this worktree's dev data (~/Triptych-dev/$WORKTREE)
   ./triptych mount-root list [--dev]
   ./triptych mount-root add <path> [--dev]
@@ -52,6 +57,14 @@ configure() {
     COMPOSE_FILES=(-f "$ROOT/compose.yaml" -f "$ROOT/compose.dev.yaml")
     REPO=triptych-dev
     TARGET_PORT=5173
+  elif [ "$MODE" = serve ]; then
+    DATA_DIR="$HOME/Triptych"
+    FIXTURE_DIR=""
+    CONTAINER="triptych-serve"
+    PROJECT="triptych-serve"
+    COMPOSE_FILES=(-f "$ROOT/compose.yaml" -f "$ROOT/compose.serve.yaml")
+    REPO=triptych
+    TARGET_PORT=8000
   else
     DATA_DIR="$HOME/Triptych"
     FIXTURE_DIR=""
@@ -96,6 +109,7 @@ fingerprint() {
   if [ "$MODE" = dev ]; then
     hash_files "${deps[@]}"
   else
+    deps+=(compose.serve.yaml)
     hash_files "${deps[@]}" server web/src web/index.html web/vite.config.ts web/tsconfig.json
   fi
 }
@@ -122,11 +136,13 @@ read_roots() {
   ROOTS=()
   BLOB_DIR=""
   BLOB_MOVE_FROM=""
+  PUBLIC_ORIGIN=""
   if [ -f "$CONF" ]; then
     local line
     while IFS= read -r line || [ -n "$line" ]; do
       case "$line" in
         mount_root=*) ROOTS+=("$(clean_root "${line#mount_root=}")") ;;
+        public_origin=*) PUBLIC_ORIGIN="${line#public_origin=}" ;;
         blob_dir=*) BLOB_DIR="$(clean_root "${line#blob_dir=}")" ;;
         blob_move_from=default) BLOB_MOVE_FROM="$DATA_DIR/vault" ;;
         blob_move_from=*) BLOB_MOVE_FROM="$(clean_root "${line#blob_move_from=}")" ;;
@@ -143,6 +159,7 @@ write_roots() {
   for root in "${ROOTS[@]}"; do printf 'mount_root=%s\n' "$root" >>"$tmp"; done
   if [ -n "$BLOB_DIR" ]; then printf 'blob_dir=%s\n' "$BLOB_DIR" >>"$tmp"; fi
   if [ -n "$BLOB_MOVE_FROM" ]; then printf 'blob_move_from=%s\n' "$BLOB_MOVE_FROM" >>"$tmp"; fi
+  if [ -n "${PUBLIC_ORIGIN:-}" ]; then printf 'public_origin=%s\n' "$PUBLIC_ORIGIN" >>"$tmp"; fi
   chmod 600 "$tmp"
   mv "$tmp" "$CONF"
 }
@@ -330,6 +347,8 @@ compose() {
     TRIPTYCH_BLOB_BACKING_LABEL="${TRIPTYCH_BLOB_BACKING_LABEL:-}" \
     TRIPTYCH_TOKEN="${TOKEN:-unset}" TRIPTYCH_UID="$(id -u)" TRIPTYCH_GID="$(id -g)" \
     TRIPTYCH_HOSTNAME="$(hostname 2>/dev/null || echo triptych)" \
+    TRIPTYCH_PUBLIC_ORIGIN="${PUBLIC_ORIGIN:-}" TRIPTYCH_SETUP_CODE="${SETUP_CODE:-}" \
+    TRIPTYCH_SERVE_PORT="$SERVE_PORT" \
     docker compose --project-directory "$ROOT" -p "$PROJECT" "${COMPOSE_FILES[@]}" "$@"
 }
 
@@ -478,10 +497,125 @@ request_restart() {
   docker stop -t 20 "$CONTAINER" >/dev/null
 }
 
+yaml_quote() {
+  printf "'%s'" "${1//\'/\'\'}"
+}
+
+write_serve_mounts() {
+  local tmp i=0 arg
+  tmp="$(umask 077 && mktemp "$DATA_DIR/.serve-mounts.yaml.XXXXXX")"
+  {
+    echo "services:"
+    echo "  app:"
+    echo "    volumes:"
+    while [ "$i" -lt ${#MOUNT_ARGS[@]} ]; do
+      arg="${MOUNT_ARGS[$((i + 1))]}"
+      printf '      - %s\n' "$(yaml_quote "$arg")"
+      i=$((i + 2))
+    done
+  } >"$tmp"
+  mv "$tmp" "$DATA_DIR/serve-mounts.yaml"
+}
+
+new_setup_code() {
+  local raw=""
+  while [ ${#raw} -lt 12 ]; do
+    raw="$(head -c 512 /dev/urandom | LC_ALL=C tr -dc 'ABCDEFGHJKMNPQRSTUVWXYZ23456789' | cut -c1-12)"
+  done
+  printf '%s-%s-%s' "${raw:0:4}" "${raw:4:4}" "${raw:8:4}"
+}
+
+valid_origin() {
+  case "$1" in
+    https://*/* | http://*/*) return 1 ;;
+    https://?* | http://localhost* | http://127.0.0.1*) return 0 ;;
+  esac
+  return 1
+}
+
+normal_running() {
+  [ -n "$(docker ps -q --filter "name=^triptych-normal$")" ]
+}
+
+serve_running() {
+  [ -n "$(docker ps -q --filter "name=^triptych-serve$")" ]
+}
+
+serve_start() {
+  local force="${1:-0}" origin="${2:-}"
+  require_docker
+  ensure_data_dir
+  if normal_running; then
+    die "Triptych is running in the foreground on the same data; stop it with ./triptych stop first"
+  fi
+  read_roots
+  if [ -n "$origin" ]; then
+    origin="${origin%/}"
+    valid_origin "$origin" || die "the address must look like https://triptych.example.com (no path)"
+    PUBLIC_ORIGIN="$origin"
+    write_roots
+  fi
+  [ -n "$PUBLIC_ORIGIN" ] || die "give the address devices will use the first time: ./triptych serve --origin https://<host>"
+  if [ -n "$BLOB_MOVE_FROM" ] && running; then
+    echo "Stopping the server to move the local copies…"
+    docker stop -t 20 "$CONTAINER" >/dev/null
+  fi
+  prepare_mounts
+  ensure_image "$force"
+  if running; then
+    echo "Stopping the running server to apply the update…"
+    docker stop -t 20 "$CONTAINER" >/dev/null
+  fi
+  write_serve_mounts
+  SETUP_CODE=""
+  if [ ! -f "$DATA_DIR/vault.json" ]; then SETUP_CODE="$(new_setup_code)"; fi
+  if port_in_use "$SERVE_PORT" && ! running; then
+    die "port $SERVE_PORT is in use; the server needs it because the HTTPS proxy points there"
+  fi
+  COMPOSE_FILES+=(-f "$DATA_DIR/serve-mounts.yaml")
+  compose up -d --force-recreate --no-build app
+  local _attempt
+  for _attempt in $(seq 1 240); do
+    if server_answers "$SERVE_PORT"; then
+      echo "Triptych is running as a server at $PUBLIC_ORIGIN (local port $SERVE_PORT)."
+      echo "It restarts by itself after a crash or reboot, locked; unlock it from any device."
+      if [ -n "$SETUP_CODE" ]; then
+        echo "Setup code for the first device: $SETUP_CODE"
+      fi
+      return 0
+    fi
+    running || break
+    sleep 0.5
+  done
+  docker logs --tail 40 "$CONTAINER" >&2 || true
+  die "the server did not start; the log is above"
+}
+
+serve_setup_code() {
+  require_docker
+  [ ! -f "$DATA_DIR/vault.json" ] || die "the server is already set up; sign in with your passphrase"
+  running || die "the server isn't running; start it with ./triptych serve"
+  local code
+  code="$(docker exec "$CONTAINER" printenv TRIPTYCH_SETUP_CODE || true)"
+  [ -n "$code" ] || die "the server has no setup code; restart it with ./triptych serve"
+  echo "$code"
+}
+
+restart_serve_if_running() {
+  if docker_up && serve_running; then
+    echo "Restarting the Triptych server to apply the change…"
+    configure serve
+    serve_start 0
+  fi
+}
+
 start() {
   local force="${1:-0}"
   require_docker
   ensure_data_dir
+  if [ "$MODE" = normal ] && docker_up && serve_running; then
+    die "Triptych is already running as a server on the same data; use it from the browser, or stop it with ./triptych stop serve"
+  fi
   if running; then
     die "the $MODE instance is already running ($CONTAINER); stop it with ./triptych stop$(mode_suffix)"
   fi
@@ -688,13 +822,15 @@ cmd_mount_root() {
   if docker_up && running; then
     echo "Restarting Triptych to apply the change…"
     request_restart
+  elif [ "$MODE" = normal ]; then
+    restart_serve_if_running
   fi
 }
 
 cmd_blob_dir() {
   local action="$1" path="${2:-}"
   read_roots
-  if [ -n "$BLOB_MOVE_FROM" ] && [ "$action" != show ] && [ -n "$action" ] && ! { docker_up && running; }; then
+  if [ -n "$BLOB_MOVE_FROM" ] && [ "$action" != show ] && [ -n "$action" ] && ! { docker_up && { running || serve_running; }; }; then
     finish_blob_move
   fi
   case "$action" in
@@ -729,6 +865,8 @@ cmd_blob_dir() {
   if docker_up && running; then
     echo "Restarting Triptych to apply the change; the move runs before it starts again…"
     request_restart
+  elif [ "$MODE" = normal ] && docker_up && serve_running; then
+    restart_serve_if_running
   else
     finish_blob_move
   fi
@@ -741,23 +879,37 @@ blob_dir_is_empty() {
 main() {
   local cmd="${1:-start}" dev=0 arg
   USE_REAL_DRIVE=0
-  local positional=()
+  local positional=() origin="" expect_origin=0
   [ $# -gt 0 ] && shift
   for arg in "$@"; do
+    if [ "$expect_origin" = 1 ]; then
+      origin="$arg"
+      expect_origin=0
+      continue
+    fi
     case "$arg" in
       --dev) dev=1 ;;
       --drive) USE_REAL_DRIVE=1 ;;
+      --origin) expect_origin=1 ;;
+      --origin=*) origin="${arg#--origin=}" ;;
       *) positional+=("$arg") ;;
     esac
   done
+  [ "$expect_origin" = 0 ] || die "--origin needs an address, like --origin https://triptych.example.com"
   local first="${positional[0]:-}" second="${positional[1]:-}"
   local mode=normal
   if [ "$dev" = 1 ] || [ "$first" = dev ]; then mode=dev; fi
+  if [ "$first" = serve ]; then mode=serve; fi
   case "$cmd" in
     start | "") configure normal; start 0 ;;
     dev) configure dev; start 0 ;;
+    serve) configure serve; serve_start 0 "$origin" ;;
+    setup-code) configure serve; serve_setup_code ;;
     stop) configure "$mode"; require_docker; stop_container ;;
-    rebuild) configure "$mode"; start 1 ;;
+    rebuild)
+      configure "$mode"
+      if [ "$mode" = serve ]; then serve_start 1 "$origin"; else start 1; fi
+      ;;
     reset-dev)
       configure dev
       if docker_up; then stop_container; fi

@@ -36,8 +36,9 @@ from triptych.drive.props import IMPORTANT_KEY, encode_tags
 from triptych.drive.shared import uids_for
 from triptych.library import tags
 from triptych.library.indexer import PathEvent
+from triptych.media import convert
 from triptych.media.formats import classify, ext_of
-from triptych.media.probe import ProbeError, probe_image_stream
+from triptych.media.probe import ProbeError, probe_image_stream, probe_pdf_stream
 
 if TYPE_CHECKING:
     from triptych.config import Config
@@ -497,6 +498,17 @@ def ensure_folder(services: Services, parent_folder_id: int, name: str) -> int:
         return _make_folder(services, state)
 
 
+def free_folder_name(services: Services, parent_folder_id: int, name: str) -> str:
+    conn = services.catalog.conn()
+    parent = conn.execute("SELECT * FROM folder WHERE id = ?", (parent_folder_id,)).fetchone()
+    if parent is None:
+        raise ValueError("parent folder not found")
+    if parent["source"] == "drive":
+        return free_drive_name(conn, parent_folder_id, name, True, set())
+    root = _root(services, int(parent["local_folder_id"]))
+    return _free_name(lambda n: exists_contained(root, _child_rel(parent["rel_path"], n)), name, is_dir=True)
+
+
 def free_drive_name(conn: Connection, folder_id: int, name: str, is_dir: bool, also_taken: set[str]) -> str:
     return _free_name(lambda n: n in also_taken or _drive_name_taken(conn, folder_id, n), name, is_dir)
 
@@ -824,10 +836,11 @@ def copy_items(
 
 
 def _image_size(media_type: str, data: bytes) -> tuple[int | None, int | None]:
-    if media_type != "image":
+    if media_type not in ("image", "pdf"):
         return None, None
     try:
-        probed = probe_image_stream(io.BytesIO(data))
+        reader = probe_image_stream if media_type == "image" else probe_pdf_stream
+        probed = reader(io.BytesIO(data))
     except ProbeError:
         return None, None
     return probed.width, probed.height
@@ -865,10 +878,9 @@ def stage_drive_file(conn: Connection, folder_id: int, name: str, *, blob_id: st
     return int(cur.lastrowid or 0)
 
 
-_UPLOADABLE = ("image", "video", "zip")
+_UPLOADABLE = ("image", "video", "zip", "pdf")
 
 
-@_serialized
 def upload_file(
     services: Services,
     folder_id: int,
@@ -880,7 +892,21 @@ def upload_file(
 ) -> dict[str, Any]:
     clean = _clean_name(name)
     if classify(clean) not in _UPLOADABLE:
-        raise ValueError(f"{clean} is not an image, video, or zip file")
+        raise ValueError(f"{clean} is not an image, video, zip or pdf file")
+    clean, data = convert.browser_ready(clean, data)
+    return _store_upload(services, folder_id, clean, data, mtime=mtime, batch_id=batch_id)
+
+
+@_serialized
+def _store_upload(
+    services: Services,
+    folder_id: int,
+    clean: str,
+    data: bytes,
+    *,
+    mtime: int | None,
+    batch_id: str | None,
+) -> dict[str, Any]:
     bid = batch_id or generate_batch_id()
     conn = services.catalog.conn()
     target = conn.execute("SELECT * FROM folder WHERE id = ?", (folder_id,)).fetchone()

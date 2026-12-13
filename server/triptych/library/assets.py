@@ -18,7 +18,7 @@ from triptych.drive.reader import DriveReader
 from triptych.jobs import ExpectedJobError, Priority, WorkQueue
 from triptych.lanes import Lane
 from triptych.library.media_range import MediaRangeServer, MediaSource
-from triptych.media import imaging, video
+from triptych.media import imaging, pdf, video
 
 log = logging.getLogger(__name__)
 
@@ -187,6 +187,8 @@ class Assets:
                 return True
             if kind == "thumb" and self._drive_video_thumb(media_id):
                 return True
+            if kind == "thumb" and self._drive_pdf_thumb(media_id):
+                return True
             if kind == "proxy" and self._drive_video_proxy(media_id):
                 return True
             if kind == "reel" and self._drive_video_reel(media_id):
@@ -207,6 +209,9 @@ class Assets:
                         data = imaging.thumbnail(src)
                 elif row["type"] == "video":
                     data = video.poster(opener, duration_ms)
+                elif row["type"] == "pdf":
+                    with open_contained(root, rel) as opened, opened.reader() as src:
+                        data = pdf.thumbnail(src)
                 else:
                     raise NotGeneratedError("no thumbnail for this type")
             elif kind == "display":
@@ -222,7 +227,7 @@ class Assets:
                 data = video.reel(opener, clips)
         except (UnsafePathError, OSError) as exc:
             raise NotGeneratedError(f"source refused ({type(exc).__name__})") from exc
-        except (imaging.ImageUnreadableError, video.VideoError) as exc:
+        except (imaging.ImageUnreadableError, video.VideoError, pdf.PdfError) as exc:
             if kind == "thumb":
                 self._mark_unreadable(media_id, exc)
             raise NotGeneratedError(str(exc)) from exc
@@ -288,6 +293,28 @@ class Assets:
                 self._mark_unreadable(media_id, exc)
             raise NotGeneratedError(str(exc)) from exc
         self._store(media_id, kind, rendered, {}, (int(row["mtime"]), int(row["size_bytes"])))
+        return True
+
+    def _drive_pdf_thumb(self, media_id: int) -> bool:
+        row = (
+            self._catalog.conn()
+            .execute(
+                "SELECT drive_file_id, blob_id, type, mtime, size_bytes FROM media WHERE id = ? AND source = 'drive'",
+                (media_id,),
+            )
+            .fetchone()
+        )
+        if row is None or row["type"] != "pdf":
+            return False
+        data = self._drive_bytes(row)
+        if data is None:
+            return False
+        try:
+            rendered = pdf.thumbnail(data)
+        except pdf.PdfError as exc:
+            self._mark_unreadable(media_id, exc)
+            raise NotGeneratedError(str(exc)) from exc
+        self._store(media_id, "thumb", rendered, {}, (int(row["mtime"]), int(row["size_bytes"])))
         return True
 
     def _drive_video_row(self, media_id: int) -> Row | None:

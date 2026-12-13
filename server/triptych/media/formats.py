@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from typing import Literal
 
-MediaType = Literal["image", "video", "zip", "other"]
+MediaType = Literal["image", "video", "zip", "pdf", "other"]
 
 IMAGE_EXTS = frozenset({"jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "avif"})
 VIDEO_EXTS = frozenset({"mp4", "m4v", "mov", "webm", "mkv", "avi"})
 ZIP_EXTS = frozenset({"zip"})
+PDF_EXTS = frozenset({"pdf"})
 
 BROWSER_IMAGE_EXTS = frozenset({"jpg", "jpeg", "png", "webp", "gif", "avif"})
 BROWSER_VIDEO_EXTS = frozenset({"mp4", "m4v", "mov", "webm"})
@@ -27,6 +28,7 @@ MIME = {
     "mkv": "video/x-matroska",
     "avi": "video/x-msvideo",
     "zip": "application/zip",
+    "pdf": "application/pdf",
     "txt": "text/plain",
 }
 
@@ -44,10 +46,12 @@ def classify(name: str) -> MediaType | None:
         return "video"
     if ext in ZIP_EXTS:
         return "zip"
+    if ext in PDF_EXTS:
+        return "pdf"
     return None
 
 
-_TYPES: dict[str, MediaType] = {"image": "image", "video": "video", "zip": "zip", "other": "other"}
+_TYPES: dict[str, MediaType] = {"image": "image", "video": "video", "zip": "zip", "pdf": "pdf", "other": "other"}
 
 
 def as_media_type(value: str) -> MediaType:

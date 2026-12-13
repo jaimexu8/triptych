@@ -27,7 +27,7 @@ export interface MediaItem {
   key: string;
   id: number;
   name: string;
-  type: "image" | "video" | "zip" | "other";
+  type: "image" | "video" | "zip" | "pdf" | "other";
   ext: string;
   width: number | null;
   height: number | null;
@@ -120,13 +120,19 @@ export interface MediaInfo {
   important_via_folder?: boolean;
   important_via_tag?: boolean;
   importance_reason: string | null;
-  view: "image" | "display" | "video" | "stream" | "none";
+  view: "image" | "display" | "video" | "stream" | "pdf" | "none";
+  pages?: PdfPage[] | null;
+}
+
+export interface PdfPage {
+  w: number;
+  h: number;
 }
 
 export interface FolderPreview {
   samples: MediaItem[];
   more: number;
-  counts: Record<"image" | "video" | "zip" | "other", number>;
+  counts: Record<"image" | "video" | "zip" | "pdf" | "other", number>;
   folders: number;
   bytes: number;
   total: number;
@@ -255,17 +261,22 @@ export interface ListColumns {
 
 export interface BatchJob {
   id: string;
-  kind: "tag" | "important" | "move" | "copy" | "trash" | "batch_rename" | "archive" | "extract" | "export";
+  kind: "tag" | "important" | "move" | "copy" | "trash" | "batch_rename" | "archive" | "extract" | "pdf_pages" | "export";
   label: string;
   status: "queued" | "running" | "completed" | "cancelled" | "failed";
   done: number;
   total: number;
   batch_id: string;
   error: string | null;
-  result: ExtractResult | null;
+  result: ExtractResult | PdfPagesResult | null;
   origin: string | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface PdfPagesResult {
+  converted: { media_id: number; folder_name: string; pages: number }[];
+  failed: string[];
 }
 
 export interface ExtractResult {

@@ -243,6 +243,8 @@ class Compiler:
                 return "m.type = 'video'"
             case "zip":
                 return "m.type = 'zip'"
+            case "pdf":
+                return "m.type = 'pdf'"
             case "folder":
                 return "0=1"  # Folders are not returned by media search query
             case "duplicate":

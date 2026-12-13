@@ -113,13 +113,13 @@ interface TrackedJob {
   onFinish: ((job: BatchJob) => void) | undefined;
 }
 
-export function zipsOnly(items: Iterable<Item | undefined>): MediaItem[] {
-  const zips: MediaItem[] = [];
+export function onlyOfType(items: Iterable<Item | undefined>, type: MediaItem["type"]): MediaItem[] {
+  const picked: MediaItem[] = [];
   for (const item of items) {
-    if (item?.kind !== "media" || item.type !== "zip") return [];
-    zips.push(item);
+    if (item?.kind !== "media" || item.type !== type) return [];
+    picked.push(item);
   }
-  return zips;
+  return picked;
 }
 
 export function resolveNextImportant(
@@ -1092,14 +1092,21 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
 
   const lookupKey = (key: string) =>
     list.item(list.indexOfKey(key) ?? -1) ?? (focusItem?.key === key ? focusItem : undefined);
-  const extractZips = activeSelection.all
-    ? zipsOnly(function* () {
-        for (let i = 0; i < list.total; i++) yield list.item(i);
-      }())
-    : activeSelection.keys.size > 0
-      ? zipsOnly(Array.from(activeSelection.keys, lookupKey))
-      : zipsOnly(focusItem ? [focusItem] : []);
+  const selectedOfType = (type: MediaItem["type"]) =>
+    activeSelection.all
+      ? onlyOfType(
+          (function* () {
+            for (let i = 0; i < list.total; i++) yield list.item(i);
+          })(),
+          type,
+        )
+      : activeSelection.keys.size > 0
+        ? onlyOfType(Array.from(activeSelection.keys, lookupKey), type)
+        : onlyOfType(focusItem ? [focusItem] : [], type);
+  const extractZips = selectedOfType("zip");
   const canExtract = extractZips.length > 0;
+  const selectedPdfs = selectedOfType("pdf");
+  const canSplitPdfs = selectedPdfs.length > 0;
 
   const finishExtract = useCallback(
     (job: BatchJob, zips: MediaItem[], archive: boolean) => {
@@ -1107,7 +1114,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
         addToast(`${job.label} failed: ${job.error ?? "error"}`);
         return;
       }
-      const result = job.result ?? { extracted: [], failed: [], archive_failed: [] };
+      const result =
+        job.result && "extracted" in job.result ? job.result : { extracted: [], failed: [], archive_failed: [] };
       const files = result.extracted.reduce((sum, e) => sum + e.files, 0);
       const [first] = result.extracted;
       const archivedNote = archive && result.archive_failed.length === 0 ? " and archived the zip" : "";
@@ -1158,6 +1166,31 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
     },
     [extractZips, canArchive, run, trackJob, finishExtract, addToast],
   );
+
+  const onSplitPdfs = useCallback(async () => {
+    const pdfs = selectedPdfs;
+    if (pdfs.length === 0) return;
+    await run(async () => {
+      const res = await send<{ job: BatchJob }>("POST", "/api/pdf/pages-to-images", { media_ids: pdfs.map((p) => p.id) });
+      trackJob(res.job.id, (job) => {
+        if (job.status === "failed") {
+          addToast(`${job.label} failed: ${job.error ?? "error"}`);
+          return;
+        }
+        const result = job.result && "converted" in job.result ? job.result : { converted: [], failed: [] };
+        const [only] = result.converted;
+        if (only && result.converted.length === 1) {
+          addToast(`Saved ${plural(only.pages, "page")} as images in ${only.folder_name}`, job.batch_id);
+        } else if (only) {
+          const pages = result.converted.reduce((sum, c) => sum + c.pages, 0);
+          addToast(`Saved ${plural(pages, "page")} from ${plural(result.converted.length, "pdf")} as images`, job.batch_id);
+        }
+        if (job.status === "cancelled") addToast(`${job.label} cancelled`);
+        for (const failure of result.failed) addToast(failure);
+      });
+      addToast(`${res.job.label}…`);
+    }, "Converting the pdf failed");
+  }, [selectedPdfs, run, trackJob, addToast]);
 
   const handleUndo = useCallback(async () => {
     await run(async () => {
@@ -1895,6 +1928,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
           {canArchive && menuAction("Archive", () => void archiveSelected())}
           {canExtract && menuAction("Extract", () => void onExtract(false))}
           {canExtract && canArchive && menuAction("Extract and archive", () => void onExtract(true))}
+          {canSplitPdfs && menuAction("Pages to images", () => void onSplitPdfs())}
           <hr />
           {menuAction("Cut", () => void toClipboard("cut"))}
           {menuAction("Copy", () => void toClipboard("copy"))}
@@ -1952,6 +1986,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
               canExtract={canExtract}
               onExtract={() => void onExtract(false)}
               onExtractArchive={() => void onExtract(true)}
+              canSplitPdfs={canSplitPdfs}
+              onSplitPdfs={() => void onSplitPdfs()}
               onTrash={() => void trashSelected()}
               canArchive={canArchive}
               onArchive={() => void archiveSelected()}

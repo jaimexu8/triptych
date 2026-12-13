@@ -11,7 +11,7 @@ from typing import BinaryIO
 from PIL import Image
 
 from triptych.contained import OpenedFile
-from triptych.media import imaging
+from triptych.media import imaging, pdf
 from triptych.media.formats import MediaType
 from triptych.media.video import fd_input
 
@@ -129,9 +129,22 @@ def probe_video(opened: OpenedFile) -> Probe:
     )
 
 
+def probe_pdf_stream(src: BinaryIO) -> Probe:
+    try:
+        sizes = pdf.page_sizes(src)
+    except pdf.PdfError as exc:
+        raise ProbeError(str(exc)) from exc
+    if not sizes:
+        raise ProbeError("pdf has no pages")
+    return Probe(width=round(sizes[0].width), height=round(sizes[0].height))
+
+
 def probe(opened: OpenedFile, media_type: MediaType) -> Probe:
     if media_type == "image":
         return probe_image(opened)
     if media_type == "video":
         return probe_video(opened)
+    if media_type == "pdf":
+        with opened.reader() as src:
+            return probe_pdf_stream(src)
     return Probe()

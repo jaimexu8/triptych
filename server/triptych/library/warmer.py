@@ -32,6 +32,8 @@ def _missing(r: Row) -> list[AssetKind]:
         if ext in ("heic", "heif") and not r["display"]:
             kinds.append("display")
         return kinds
+    if r["type"] != "video":
+        return kinds
     if (r["duration_ms"] or 0) >= SHORT_VIDEO_MS and not r["reel"]:
         kinds.append("reel")
     if ext not in BROWSER_VIDEO_EXTS and not r["proxy"]:
@@ -130,7 +132,7 @@ class Warmer:
                        {_fresh("thumb")} AS thumb, {_fresh("reel")} AS reel,
                        {_fresh("display")} AS display, {_fresh("proxy")} AS proxy
                 FROM media m
-                WHERE m.status = 'ok' AND m.type IN ('image', 'video') AND NOT {deferred_media()}
+                WHERE m.status = 'ok' AND m.type IN ('image', 'video', 'pdf') AND NOT {deferred_media()}
                   AND ({_KEEP_LOCAL_M} OR {local_copy()}) {only}
                 ORDER BY m.id DESC
                 """,

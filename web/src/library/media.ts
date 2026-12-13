@@ -8,6 +8,14 @@ export function thumbUrl(item: MediaItem): string {
   return `/api/media/${String(item.id)}/thumb`;
 }
 
+export const PDF_PAGE_WIDTHS = [480, 960, 1440, 1920, 2560];
+
+export function pdfPageUrl(id: number, page: number, cssWidth: number, pixelRatio: number): string {
+  const wanted = cssWidth * pixelRatio;
+  const width = PDF_PAGE_WIDTHS.find((w) => w >= wanted) ?? PDF_PAGE_WIDTHS[PDF_PAGE_WIDTHS.length - 1] ?? 960;
+  return `/api/media/${String(id)}/pages/${String(page)}?width=${String(width)}`;
+}
+
 export function fileUrl(id: number): string {
   return `/api/media/${String(id)}/file`;
 }
@@ -22,7 +30,7 @@ let queued: number[] = [];
 let flushTimer: number | null = null;
 
 function canHaveThumb(item: MediaItem): boolean {
-  return !item.has_thumb && item.status === "ok" && (item.type === "image" || item.type === "video");
+  return !item.has_thumb && item.status === "ok" && (item.type === "image" || item.type === "video" || item.type === "pdf");
 }
 
 export function wantsThumb(item: MediaItem): boolean {

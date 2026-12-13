@@ -131,7 +131,8 @@ export const Tile = memo(TileImpl);
 function Thumb({ item }: { item: MediaItem }) {
   if (item.has_thumb) return <img src={thumbUrl(item)} alt="" draggable={false} loading="lazy" />;
   const coming =
-    item.status === "pending" || (item.status === "ok" && !item.defer_load && (item.type === "image" || item.type === "video"));
+    item.status === "pending" ||
+    (item.status === "ok" && !item.defer_load && (item.type === "image" || item.type === "video" || item.type === "pdf"));
   if (coming) return <div className="placeholder skeleton" aria-label="Loading preview" />;
   return <div className="placeholder">{item.ext}</div>;
 }

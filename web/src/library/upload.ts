@@ -39,6 +39,6 @@ export function hasFiles(dt: DataTransfer): boolean {
   return dt.types.includes("Files");
 }
 
-const UPLOAD_EXTS = ["jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "avif", "mp4", "m4v", "mov", "webm", "mkv", "avi", "zip"];
+const UPLOAD_EXTS = ["jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "avif", "mp4", "m4v", "mov", "webm", "mkv", "avi", "zip", "pdf"];
 
 export const UPLOAD_ACCEPT = UPLOAD_EXTS.map((ext) => `.${ext}`).join(",");

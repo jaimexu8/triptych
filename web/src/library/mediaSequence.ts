@@ -2,7 +2,7 @@ import type { Item } from "./types";
 
 export function isFocusableMedia(item: Item | undefined | null): item is Item & { kind: "media" } {
   if (item?.kind !== "media") return false;
-  return item.type === "image" || item.type === "video";
+  return item.type === "image" || item.type === "video" || item.type === "pdf";
 }
 
 /** Collect list indices that focus view can step through (displayable media only). */

@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from triptych.catalog.db import Connection, transaction
 from triptych.jobs import Priority, WorkQueue
-from triptych.library import actions, archives, archiving
+from triptych.library import actions, archives, archiving, pdf_pages
+from triptych.media import pdf
 from triptych.request_origin import current_origin
 
 if TYPE_CHECKING:
@@ -20,7 +21,7 @@ BATCH_BACKGROUND_THRESHOLD = 50
 CHUNK_SIZE = 25
 MAX_FINISHED_HISTORY = 20
 
-BatchJobKind = Literal["tag", "important", "move", "copy", "trash", "batch_rename", "archive", "extract"]
+BatchJobKind = Literal["tag", "important", "move", "copy", "trash", "batch_rename", "archive", "extract", "pdf_pages"]
 BatchJobStatus = Literal["queued", "running", "completed", "cancelled", "failed"]
 
 
@@ -309,6 +310,41 @@ def enqueue_trash(services: Services, media_ids: list[int], folder_ids: list[int
             advance(len(chunk))
 
     return _manager(services).submit("trash", f"Trashing {total} items", total, run)
+
+
+def enqueue_pdf_pages(services: Services, media_ids: list[int]) -> dict[str, Any]:
+    rows = services.catalog.conn().execute(
+        f"SELECT id, name FROM media WHERE type = 'pdf' AND id IN ({','.join('?' for _ in media_ids)})", media_ids
+    )
+    names = {int(r["id"]): str(r["name"]) for r in rows}
+    if not names:
+        raise ValueError("no pdfs selected")
+    counts: dict[int, int] = {}
+    for mid, name in names.items():
+        try:
+            counts[mid] = pdf.page_count(pdf_pages.read_pdf(services, mid))
+        except (pdf.PdfError, OSError) as exc:
+            raise ValueError(f"{name} can't be read ({exc})") from exc
+
+    def run(job: BatchJob, is_cancelled: Callable[[], bool], advance: ChunkFn) -> None:
+        done: list[dict[str, Any]] = []
+        failed: list[str] = []
+        job.result = {"converted": done, "failed": failed}
+        for mid, name in names.items():
+            if is_cancelled():
+                return
+            try:
+                done.append(
+                    pdf_pages.pages_to_images(
+                        services, mid, batch_id=job.batch_id, advance=advance, is_cancelled=is_cancelled
+                    )
+                )
+            except (ValueError, OSError, pdf.PdfError) as exc:
+                failed.append(f"{name}: {exc}")
+
+    only = next(iter(names.values()))
+    label = f"Converting {only} to images" if len(names) == 1 else f"Converting {len(names)} pdfs to images"
+    return _manager(services).submit("pdf_pages", label, sum(counts.values()), run)
 
 
 def enqueue_archive(services: Services, media_ids: list[int], folder_ids: list[int]) -> dict[str, Any]:

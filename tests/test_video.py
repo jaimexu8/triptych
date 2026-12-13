@@ -17,7 +17,7 @@ from triptych.config import Config
 from triptych.contained import OpenedFile, SourceRoot, open_contained, open_contained_fd
 from triptych.devtools import fixtures
 from triptych.drive.fake import FakeDrive
-from triptych.media import video
+from triptych.media import convert, video
 from triptych.media.probe import probe_video
 from triptych.session import AppState
 
@@ -255,3 +255,27 @@ def test_browser_ready_streams_are_copied_and_others_are_reencoded() -> None:
 def test_a_long_video_gets_enough_time_to_make_its_proxy() -> None:
     assert video.proxy_timeout_s(10 * 60 * 1000) > 10 * 60
     assert video.proxy_timeout_s(None) >= 3600
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("name", "codec", "expected"),
+    [
+        ("old.mkv", ["-c:v", "mpeg4", "-pix_fmt", "yuv420p"], "old.mp4"),
+        ("ready.mkv", ["-c:v", "libx264", "-pix_fmt", "yuv420p"], "ready.mp4"),
+        ("ready.mp4", ["-c:v", "libx264", "-pix_fmt", "yuv420p"], "ready.mp4"),
+    ],
+)
+def test_uploads_become_browser_playable_mp4s(tmp_path: Path, name: str, codec: list[str], expected: str) -> None:
+    source = tmp_path / name
+    fixtures.write_video(source, 2, codec, 0)
+    data = source.read_bytes()
+    converted_name, converted = convert.browser_ready(name, data)
+    assert converted_name == expected
+    if name == expected:
+        assert converted == data
+        return
+    out = tmp_path / "out.mp4"
+    out.write_bytes(converted)
+    probed = video.probe_media(f"file:{out}", ())
+    assert video.plays_in_browser("mp4", probed.streams)

@@ -29,10 +29,11 @@ export function loadFolderPreview(folderId: number, now: number = Date.now()): P
 
 export function previewSummary(preview: FolderPreview): string {
   const parts: string[] = [];
-  const { image, video, zip } = preview.counts;
+  const { image, video, zip, pdf } = preview.counts;
   if (image) parts.push(`${formatCount(image)} image${image === 1 ? "" : "s"}`);
   if (video) parts.push(`${formatCount(video)} video${video === 1 ? "" : "s"}`);
   if (zip) parts.push(`${formatCount(zip)} zip${zip === 1 ? "" : "s"}`);
+  if (pdf) parts.push(`${formatCount(pdf)} pdf${pdf === 1 ? "" : "s"}`);
   if (preview.folders) parts.push(`${formatCount(preview.folders)} folder${preview.folders === 1 ? "" : "s"}`);
   if (parts.length === 0) return "Empty";
   return `${parts.join(", ")} · ${formatBytes(preview.bytes)}`;

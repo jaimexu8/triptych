@@ -692,6 +692,8 @@ interface HotbarProps {
   onExtract?: () => void;
   onExtractArchive?: () => void;
   canExtract?: boolean;
+  onSplitPdfs?: () => void;
+  canSplitPdfs?: boolean;
   onTrash: () => void;
   onArchive?: () => void;
   canArchive?: boolean;
@@ -800,6 +802,16 @@ export function Hotbar(props: HotbarProps) {
           title="Extract selected zip archives, then move the zips to the Archive folder (Shift+E)"
         >
           Extract + archive<kbd>⇧E</kbd>
+        </button>
+      )}
+
+      {props.canSplitPdfs && props.onSplitPdfs && (
+        <button
+          onClick={props.onSplitPdfs}
+          disabled={!props.hasSelection}
+          title="Save each page of the selected pdfs as an image in a new folder"
+        >
+          Pages to images
         </button>
       )}
 

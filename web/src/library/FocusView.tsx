@@ -4,13 +4,14 @@ import { markActive } from "../activity";
 import { loadFolderPreview, previewSummary } from "./FolderPopover";
 import { formatBytes, formatDate, formatDuration } from "./format";
 import { Loading } from "./Loading";
+import { PdfPages } from "./PdfPages";
 import { BROWSER_IMAGE, BROWSER_VIDEO, fileUrl, thumbUrl } from "./media";
 import { isFocusableMedia, stepMedia } from "./mediaSequence";
 import { type Box, fitContain, pickNeighbor, type NeighborSlot } from "./neighborLayout";
 import type { PagedList } from "./pagedList";
 import { AHEAD, BEHIND, type Direction, preloadable, preloader, preloadOrder } from "./preload";
 import { matchTagQuery, tagDisplayPath } from "./tagTree";
-import type { BrowsePage, FolderPreview, MediaInfo, MediaItem, Tag } from "./types";
+import type { BrowsePage, FolderPreview, MediaInfo, MediaItem, PdfPage, Tag } from "./types";
 
 interface Props {
   list: PagedList;
@@ -128,9 +129,30 @@ export function FocusView({
   );
 }
 
+const LETTER_PAGE: Box = { w: 612, h: 792 };
+
 function dimensions(item: MediaItem | undefined): Box | null {
-  if (item?.status !== "ok" || (item.type !== "image" && item.type !== "video")) return null;
-  return item.width && item.height ? { w: item.width, h: item.height } : null;
+  if (item?.status !== "ok" || (item.type !== "image" && item.type !== "video" && item.type !== "pdf")) return null;
+  if (item.width && item.height) return { w: item.width, h: item.height };
+  return item.type === "pdf" ? LETTER_PAGE : null;
+}
+
+function usePdfPages(item: MediaItem): PdfPage[] | null {
+  const [pages, setPages] = useState<PdfPage[] | null>(() => preloader.info(item.id)?.pages ?? null);
+  useEffect(() => {
+    if (item.type !== "pdf") return;
+    let cancelled = false;
+    getJson<MediaInfo>(`/api/media/${String(item.id)}`)
+      .then((loaded) => {
+        preloader.remember(loaded);
+        if (!cancelled) setPages(loaded.pages ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [item.id, item.type]);
+  return pages;
 }
 
 function useContentSize(ref: RefObject<HTMLElement | null>): Box | null {
@@ -168,6 +190,31 @@ function NeighborMedia({
   loop: boolean;
   onClick: () => void;
 }) {
+  const pages = usePdfPages(item);
+  if (item.type === "pdf") {
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        className="focus-neighbor pdf"
+        aria-label={`${label}: ${item.name}`}
+        title={item.name}
+        style={{ width: slot.box.w, height: slot.box.h }}
+        onClick={onClick}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") onClick();
+        }}
+      >
+        {pages ? (
+          <PdfPages mediaId={item.id} pages={pages} width={slot.box.w} />
+        ) : item.has_thumb ? (
+          <img src={thumbUrl(item)} alt="" draggable={false} />
+        ) : (
+          <span className="placeholder">{item.ext}</span>
+        )}
+      </div>
+    );
+  }
   const localVideo = item.type === "video" && neighborIsLocal(item) && BROWSER_VIDEO.has(item.ext);
   const full = item.type === "image" && !item.defer_load && BROWSER_IMAGE.has(item.ext);
   const src = preloader.imageUrl(item.id) ?? (full ? fileUrl(item.id) : item.has_thumb ? thumbUrl(item) : null);
@@ -302,6 +349,20 @@ function MediaStage({
         }}
       />
     );
+  } else if (info?.view === "pdf") {
+    const page = dimensions(item);
+    stage = info.pages ? (
+      <PdfPages
+        mediaId={info.id}
+        pages={info.pages}
+        width={stageSize && page ? fitContain(page, stageSize).w : undefined}
+        onFirstPage={() => {
+          setReady(true);
+        }}
+      />
+    ) : (
+      <p className="muted">This pdf can't be shown.</p>
+    );
   } else if (info?.type === "zip") {
     stage = (
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
@@ -328,7 +389,8 @@ function MediaStage({
     );
   }
 
-  const viewable = info !== null && info.view !== "none" && !failed && item.status !== "error";
+  const viewable =
+    info !== null && info.view !== "none" && !(info.view === "pdf" && !info.pages) && !failed && item.status !== "error";
   const loading = !failed && item.status !== "error" && (info === null || (viewable && !ready));
   const current = dimensions(item);
   const shown = stageSize && current ? fitContain(current, stageSize) : null;
@@ -377,7 +439,10 @@ function MediaStage({
                 />
               )}
             </div>
-            <div className="focus-current" style={{ width: shown.w, height: shown.h }}>
+            <div
+              className="focus-current"
+              style={{ width: shown.w, height: item.type === "pdf" && stageSize ? stageSize.h : shown.h }}
+            >
               {stage}
             </div>
             <div className="focus-side next">

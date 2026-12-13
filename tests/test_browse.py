@@ -208,7 +208,7 @@ def test_breadcrumb_and_preview(conn: Connection) -> None:
     assert [c["name"] for c in browse.breadcrumb(conn, 2)] == ["lib", "sub"]
     preview = browse.folder_preview(conn, 1)
     assert preview["total"] == 7
-    assert preview["counts"] == {"image": 5, "video": 2, "zip": 0, "other": 0}
+    assert preview["counts"] == {"image": 5, "video": 2, "zip": 0, "pdf": 0, "other": 0}
     assert len(preview["samples"]) == 7
     assert preview["folders"] == 2
 

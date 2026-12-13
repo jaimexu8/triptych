@@ -53,5 +53,22 @@ def display_copy(src: BinaryIO) -> bytes:
     return render_jpeg(src, DISPLAY_EDGE, 90)
 
 
+def full_jpeg(data: bytes) -> bytes:
+    register_openers()
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            img.load()
+            icc = img.info.get("icc_profile")
+            oriented = ImageOps.exif_transpose(img)
+            exif = oriented.getexif().tobytes()
+            if oriented.mode not in ("RGB", "L"):
+                oriented = oriented.convert("RGB")
+            out = io.BytesIO()
+            oriented.save(out, "JPEG", quality=92, optimize=True, exif=exif, icc_profile=icc)
+            return out.getvalue()
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+        raise ImageUnreadableError(type(exc).__name__) from exc
+
+
 def thumbnail_from_bytes(data: bytes) -> bytes:
     return thumbnail(io.BytesIO(data))

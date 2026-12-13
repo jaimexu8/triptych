@@ -15,11 +15,11 @@ from triptych.catalog.db import Row, transaction
 from triptych.contained import OpenedFile, SourceRoot, UnsafePathError, open_contained_fd
 from triptych.drive.client import DriveError
 from triptych.jobs import Priority
-from triptych.library import browse, downloads, exporter, tags
+from triptych.library import batch_jobs, browse, downloads, exporter, tags
 from triptych.library.assets import AssetKind, NotGeneratedError
 from triptych.library.exporter import open_media_stream
 from triptych.library.indexer import now_ms
-from triptych.media import video
+from triptych.media import pdf, video
 from triptych.media.formats import BROWSER_IMAGE_EXTS, BROWSER_VIDEO_EXTS, MIME
 from triptych.session import Services
 
@@ -159,6 +159,8 @@ def media_info(media_id: int, services: ServicesDep) -> dict[str, object]:
         view = "image" if ext in BROWSER_IMAGE_EXTS else "display"
     elif row["type"] == "video":
         view = "video" if ext in BROWSER_VIDEO_EXTS else "stream"
+    elif row["type"] == "pdf":
+        view = "pdf"
     else:
         view = "none"
     crumbs = browse.breadcrumb(services.catalog.conn(), row["folder_id"]) if row["folder_id"] else []
@@ -200,7 +202,49 @@ def media_info(media_id: int, services: ServicesDep) -> dict[str, object]:
         "important_direct": bool(row["important"]),
         "importance_reason": row["important_reason"],
         "view": view,
+        "pages": _pdf_pages(services, media_id) if view == "pdf" else None,
     }
+
+
+def _pdf_pages(services: Services, media_id: int) -> list[dict[str, float]] | None:
+    try:
+        with open_media_stream(services, media_id) as src:
+            sizes = pdf.page_sizes(src)
+    except (pdf.PdfError, OSError, DriveError, RuntimeError, UnsafePathError):
+        return None
+    return [{"w": size.width, "h": size.height} for size in sizes]
+
+
+class PdfPagesBody(BaseModel):
+    media_ids: list[int] = Field(min_length=1, max_length=1000)
+
+
+@router.post("/pdf/pages-to-images", status_code=202)
+def pdf_pages_to_images(body: PdfPagesBody, services: ServicesDep) -> dict[str, object]:
+    try:
+        job = batch_jobs.enqueue_pdf_pages(services, body.media_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"queued": True, "job": job}
+
+
+PDF_PAGE_WIDTHS = (480, 960, 1440, 1920, 2560)
+
+
+@router.get("/media/{media_id}/pages/{page}")
+def pdf_page(media_id: int, page: int, request: Request, services: ServicesDep, width: int = 960) -> Response:
+    row = _media_row(services, media_id)
+    if row["type"] != "pdf":
+        raise HTTPException(status_code=400, detail="not a pdf")
+    bucket = next((w for w in PDF_PAGE_WIDTHS if w >= width), PDF_PAGE_WIDTHS[-1])
+    try:
+        with open_media_stream(services, media_id) as src:
+            data = pdf.render_page(src, page - 1, bucket)
+    except pdf.PdfError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (OSError, DriveError, RuntimeError, UnsafePathError) as exc:
+        raise HTTPException(status_code=404, detail="pdf is not available") from exc
+    return bytes_response(request, data, "image/jpeg")
 
 
 @router.post("/media/{media_id}/opened", status_code=204)

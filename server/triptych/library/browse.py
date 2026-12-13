@@ -153,15 +153,15 @@ def _media_where(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, .
     active = f"{visible} AND NOT {archived_media()}"
     base: tuple[str, tuple[object, ...]] | None
     if q.search and q.view == "sources":
-        base = (f"{active} AND m.type IN ('image', 'video')", ())
+        base = (f"{active} AND m.type IN ('image', 'video', 'pdf')", ())
     elif q.view in ("sources", "archive"):
         base = None
     elif q.view == "all":
-        base = (f"{active} AND m.type IN ('image', 'video')", ())
+        base = (f"{active} AND m.type IN ('image', 'video', 'pdf')", ())
     elif q.view == "recent":
         base = (f"{active} AND m.last_opened_at IS NOT NULL", ())
     elif q.view == "important":
-        base = (f"{active} AND m.important_effective = 1 AND m.type IN ('image', 'video', 'zip')", ())
+        base = (f"{active} AND m.important_effective = 1 AND m.type IN ('image', 'video', 'zip', 'pdf')", ())
     elif q.folder_id is None:
         raise UnknownFolderError(None)
     else:
@@ -535,7 +535,7 @@ def folder_preview(conn: Connection, folder_id: int, samples: int = 9) -> Folder
     return {
         "samples": picks,
         "more": max(0, total - len(picks)),
-        "counts": {t: by_type.get(t, (0, 0))[0] for t in ("image", "video", "zip", "other")},
+        "counts": {t: by_type.get(t, (0, 0))[0] for t in ("image", "video", "zip", "pdf", "other")},
         "folders": int(subfolders),
         "bytes": sum(b for _, b in by_type.values()),
         "total": total,

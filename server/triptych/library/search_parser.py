@@ -34,6 +34,7 @@ FLAGS = {
     "image",
     "video",
     "zip",
+    "pdf",
     "folder",
     "duplicate",
     "cloud",

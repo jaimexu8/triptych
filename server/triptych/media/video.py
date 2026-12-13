@@ -22,6 +22,8 @@ UNKNOWN_DURATION_TIMEOUT_S = 3600
 COPYABLE_VIDEO = frozenset({"h264"})
 COPYABLE_PIXELS = frozenset({"yuv420p", "yuvj420p"})
 COPYABLE_AUDIO = frozenset({"aac", "mp3"})
+WEBM_VIDEO = frozenset({"vp8", "vp9", "av1"})
+WEBM_AUDIO = frozenset({"opus", "vorbis"})
 PROXY_ENCODE = (
     "-c:v",
     "libx264",
@@ -196,16 +198,32 @@ def _stream(raw: object) -> Stream | None:
     )
 
 
-def probe_streams(input_arg: str, fds: tuple[int, ...]) -> list[Stream]:
+@dataclass(frozen=True)
+class Probed:
+    streams: list[Stream]
+    duration_ms: int | None
+
+
+def _duration_ms(doc: dict[str, Any]) -> int | None:
+    fmt = doc.get("format")
+    raw = cast("dict[str, Any]", fmt).get("duration") if isinstance(fmt, dict) else None
+    try:
+        return int(float(raw) * 1000) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def probe_media(input_arg: str, fds: tuple[int, ...]) -> Probed:
+    nothing = Probed([], None)
     found = shutil.which("ffprobe")
     if found is None:
-        return []
+        return nothing
     cmd = [
         found,
         "-v",
         "error",
         "-show_entries",
-        "stream=index,codec_type,codec_name,pix_fmt:stream_disposition=attached_pic",
+        "format=duration:stream=index,codec_type,codec_name,pix_fmt:stream_disposition=attached_pic",
         "-of",
         "json",
         input_arg,
@@ -214,11 +232,15 @@ def probe_streams(input_arg: str, fds: tuple[int, ...]) -> list[Stream]:
         done = subprocess.run(cmd, capture_output=True, timeout=PROBE_TIMEOUT_S, check=True, pass_fds=fds)
         doc: object = json.loads(done.stdout)
     except (subprocess.SubprocessError, json.JSONDecodeError):
-        return []
-    raw = cast("dict[str, Any]", doc).get("streams") if isinstance(doc, dict) else None
+        return nothing
+    if not isinstance(doc, dict):
+        return nothing
+    fields = cast("dict[str, Any]", doc)
+    raw = fields.get("streams")
     if not isinstance(raw, list):
-        return []
-    return [st for item in cast("list[object]", raw) if (st := _stream(item)) is not None]
+        return nothing
+    streams = [st for item in cast("list[object]", raw) if (st := _stream(item)) is not None]
+    return Probed(streams, _duration_ms(fields))
 
 
 def copy_map(streams: list[Stream]) -> list[str] | None:
@@ -234,8 +256,24 @@ def copy_map(streams: list[Stream]) -> list[str] | None:
     return mapping
 
 
-def _proxy_to_file(input_arg: str, fds: tuple[int, ...], duration_ms: int | None) -> bytes:
-    mapping = copy_map(probe_streams(input_arg, fds))
+def plays_in_browser(ext: str, streams: list[Stream]) -> bool:
+    if ext in ("mp4", "m4v", "mov"):
+        return copy_map(streams) is not None
+    if ext == "webm":
+        video = next((st for st in streams if st.kind == "video" and not st.cover), None)
+        audio = next((st for st in streams if st.kind == "audio"), None)
+        return video is not None and video.codec in WEBM_VIDEO and (audio is None or audio.codec in WEBM_AUDIO)
+    return False
+
+
+def browser_mp4(path: Path, probed: Probed) -> bytes:
+    return _proxy_to_file(f"file:{path}", (), probed.duration_ms, probed)
+
+
+def _proxy_to_file(
+    input_arg: str, fds: tuple[int, ...], duration_ms: int | None, probed: Probed | None = None
+) -> bytes:
+    mapping = copy_map((probed or probe_media(input_arg, fds)).streams)
     if mapping is not None:
         try:
             return _ffmpeg_to_file(input_arg, [*mapping, "-c", "copy"], fds, duration_ms)

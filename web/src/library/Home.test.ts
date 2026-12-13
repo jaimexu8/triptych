@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveNextImportant, zipsOnly } from "./Home";
+import { onlyOfType, resolveNextImportant } from "./Home";
 import type { Item, MediaItem } from "./types";
 
 describe("resolveNextImportant", () => {
@@ -37,18 +37,23 @@ describe("resolveNextImportant", () => {
   });
 });
 
-describe("zipsOnly", () => {
+describe("onlyOfType", () => {
   const media = (id: number, type: MediaItem["type"]) => ({ kind: "media", id, key: `m:${String(id)}`, type }) as MediaItem;
   const folder = { kind: "folder", id: 9, key: "f:9" } as Item;
 
   it("returns every item when all are zip archives", () => {
-    expect(zipsOnly([media(1, "zip"), media(2, "zip")]).map((z) => z.id)).toEqual([1, 2]);
+    expect(onlyOfType([media(1, "zip"), media(2, "zip")], "zip").map((z) => z.id)).toEqual([1, 2]);
   });
 
   it("returns nothing when any item is not a zip, is a folder, or is not loaded", () => {
-    expect(zipsOnly([media(1, "zip"), media(2, "image")])).toEqual([]);
-    expect(zipsOnly([media(1, "zip"), folder])).toEqual([]);
-    expect(zipsOnly([media(1, "zip"), undefined])).toEqual([]);
-    expect(zipsOnly([])).toEqual([]);
+    expect(onlyOfType([media(1, "zip"), media(2, "image")], "zip")).toEqual([]);
+    expect(onlyOfType([media(1, "zip"), folder], "zip")).toEqual([]);
+    expect(onlyOfType([media(1, "zip"), undefined], "zip")).toEqual([]);
+    expect(onlyOfType([], "zip")).toEqual([]);
+  });
+
+  it("picks pdfs the same way", () => {
+    expect(onlyOfType([media(1, "pdf"), media(2, "pdf")], "pdf").map((z) => z.id)).toEqual([1, 2]);
+    expect(onlyOfType([media(1, "pdf"), media(2, "zip")], "pdf")).toEqual([]);
   });
 });

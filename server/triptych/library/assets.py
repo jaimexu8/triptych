@@ -24,6 +24,17 @@ log = logging.getLogger(__name__)
 
 AssetKind = Literal["thumb", "reel", "display", "proxy"]
 
+BACKGROUND: dict[AssetKind, Priority] = {
+    "thumb": Priority.THUMB,
+    "reel": Priority.PREVIEW,
+    "display": Priority.PREVIEW,
+    "proxy": Priority.TRANSCODE,
+}
+
+
+def local_copy(alias: str = "m") -> str:
+    return f"({alias}.source = 'local' OR {alias}.blob_id IS NOT NULL)"
+
 
 @dataclass(frozen=True)
 class ReelSettings:
@@ -49,6 +60,9 @@ class BlobAsset:
     blob_id: str
     size_bytes: int
     meta: dict[str, object]
+
+
+_EVICTABLE = f"m.important_effective = 0 AND m.sync_state != 'pinned' AND NOT {local_copy()}"
 
 
 class NotGeneratedError(ExpectedJobError):
@@ -156,7 +170,11 @@ class Assets:
             return None
 
     def ensure(self, media_id: int, kind: AssetKind, priority: Priority) -> Future[object]:
-        return self._work.submit((kind, media_id), priority, lambda: self._generate(media_id, kind))
+        pool = "transcode" if kind == "proxy" else "general"
+        return self._work.submit((kind, media_id), priority, lambda: self._generate(media_id, kind), pool=pool)
+
+    def queue(self, media_id: int, kind: AssetKind) -> Future[object]:
+        return self.ensure(media_id, kind, BACKGROUND[kind])
 
     def _generate(self, media_id: int, kind: AssetKind) -> bool:
         if self.get_blob(media_id, kind) is not None:
@@ -170,6 +188,8 @@ class Assets:
             if kind == "thumb" and self._drive_video_thumb(media_id):
                 return True
             if kind == "proxy" and self._drive_video_proxy(media_id):
+                return True
+            if kind == "reel" and self._drive_video_reel(media_id):
                 return True
             raise NotGeneratedError("media is not available locally")
         root, rel, row = source
@@ -196,15 +216,10 @@ class Assets:
                 if row["type"] != "video":
                     raise NotGeneratedError("no proxy for this type")
                 with self._transcode.slot():
-                    data = video.transcode_proxy(opener)
+                    data = video.transcode_proxy(opener, duration_ms)
             else:
-                settings = self._reel_settings()
-                clips = video.reel_plan(duration_ms or 0, settings.clip_ms, settings.max_clips)
-                if not clips:
-                    raise NotGeneratedError("video is too short for a reel")
+                clips = self._reel_clips(duration_ms, meta)
                 data = video.reel(opener, clips)
-                meta["clips"] = [{"source_ms": c.source_ms, "clip_ms": c.clip_ms} for c in clips]
-                meta["duration_ms"] = duration_ms
         except (UnsafePathError, OSError) as exc:
             raise NotGeneratedError(f"source refused ({type(exc).__name__})") from exc
         except (imaging.ImageUnreadableError, video.VideoError) as exc:
@@ -213,6 +228,15 @@ class Assets:
             raise NotGeneratedError(str(exc)) from exc
         self._store(media_id, kind, data, meta, (mtime, size))
         return True
+
+    def _reel_clips(self, duration_ms: int | None, meta: dict[str, object]) -> list[video.ReelClip]:
+        settings = self._reel_settings()
+        clips = video.reel_plan(duration_ms or 0, settings.clip_ms, settings.max_clips)
+        if not clips:
+            raise NotGeneratedError("video is too short for a reel")
+        meta["clips"] = [{"source_ms": c.source_ms, "clip_ms": c.clip_ms} for c in clips]
+        meta["duration_ms"] = duration_ms
+        return clips
 
     def _has_file_blob(self, media_id: int) -> bool:
         row = self._catalog.conn().execute("SELECT blob_id FROM media WHERE id = ?", (media_id,)).fetchone()
@@ -304,10 +328,26 @@ class Assets:
                 return False
             try:
                 with self._transcode.slot():
-                    rendered = video.transcode_proxy_from_url(url)
+                    rendered = video.transcode_proxy_from_url(url, row["duration_ms"])
             except video.VideoError as exc:
                 raise NotGeneratedError(str(exc)) from exc
         self._store(media_id, "proxy", rendered, {}, (int(row["mtime"]), int(row["size_bytes"])))
+        return True
+
+    def _drive_video_reel(self, media_id: int) -> bool:
+        row = self._drive_video_row(media_id)
+        if row is None:
+            return False
+        meta = self._fresh_meta("reel")
+        clips = self._reel_clips(row["duration_ms"], meta)
+        with self._drive_video_url(media_id, row) as url:
+            if url is None:
+                return False
+            try:
+                rendered = video.reel_from_url(url, clips)
+            except video.VideoError as exc:
+                raise NotGeneratedError(str(exc)) from exc
+        self._store(media_id, "reel", rendered, meta, (int(row["mtime"]), int(row["size_bytes"])))
         return True
 
     @contextmanager
@@ -360,7 +400,6 @@ class Assets:
         blob_id = self._blobs.put(data)
         conn = self._catalog.conn()
         with transaction(conn):
-            old = conn.execute("SELECT blob_id FROM asset WHERE media_id = ? AND kind = ?", (media_id, kind)).fetchone()
             conn.execute(
                 "INSERT INTO asset (media_id, kind, blob_id, bytes, meta, source_mtime, source_size, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (media_id, kind) DO UPDATE SET "
@@ -369,12 +408,21 @@ class Assets:
                 "created_at = excluded.created_at",
                 (media_id, kind, blob_id, len(data), json.dumps(meta), mtime, size, int(time.time() * 1000)),
             )
-        if old is not None:
-            self._blobs.delete(old["blob_id"])
+        self.collect_removed()
         self._on_change()
         self.evict()
 
+    def collect_removed(self) -> int:
+        conn = self._catalog.conn()
+        removed = [str(r["blob_id"]) for r in conn.execute("SELECT blob_id FROM asset_removed")]
+        for blob_id in removed:
+            self._blobs.delete(blob_id)
+        with transaction(conn):
+            conn.executemany("DELETE FROM asset_removed WHERE blob_id = ?", [(b,) for b in removed])
+        return len(removed)
+
     def sweep_orphans(self) -> int:
+        self.collect_removed()
         referenced = {r[0] for r in self._catalog.conn().execute("SELECT blob_id FROM asset")}
         removed = 0
         for blob_id in self._blobs.all_ids() - referenced:
@@ -385,11 +433,11 @@ class Assets:
     def evict(self, cap_bytes: int = 2 * (1 << 30)) -> int:
         conn = self._catalog.conn()
         total_row = conn.execute(
-            """
+            f"""
             SELECT COALESCE(sum(a.bytes), 0)
             FROM asset a
             JOIN media m ON m.id = a.media_id
-            WHERE m.important_effective = 0 AND m.sync_state != 'pinned'
+            WHERE {_EVICTABLE}
             """
         ).fetchone()
         total = int(total_row[0]) if total_row else 0
@@ -397,11 +445,11 @@ class Assets:
             return 0
         excess = total - cap_bytes
         evict_rows = conn.execute(
-            """
-            SELECT a.id, a.blob_id, a.bytes
+            f"""
+            SELECT a.id, a.bytes
             FROM asset a
             JOIN media m ON m.id = a.media_id
-            WHERE m.important_effective = 0 AND m.sync_state != 'pinned'
+            WHERE {_EVICTABLE}
             ORDER BY a.created_at ASC
             """
         ).fetchall()
@@ -412,10 +460,10 @@ class Assets:
                 if freed >= excess:
                     break
                 conn.execute("DELETE FROM asset WHERE id = ?", (r["id"],))
-                self._blobs.delete(r["blob_id"])
                 freed += int(r["bytes"])
                 removed += 1
         if removed:
+            self.collect_removed()
             self._on_change()
         return removed
 

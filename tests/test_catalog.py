@@ -193,7 +193,7 @@ def test_catalog_with_job_origin_numbered_21_still_gets_nested_tags(tmp_path: Pa
         conn.execute("INSERT INTO tag (id, group_id, name, uid) VALUES (5, 1, 'Ana', 't5')")
         conn.execute("INSERT INTO pending_extract (media_id, media_only, archive, created_at) VALUES (9, 0, 1, 1)")
 
-    assert migrate(conn, key, tmp_path / "backups") == [22]
+    assert migrate(conn, key, tmp_path / "backups") == list(range(22, migrations.latest_version() + 1))
 
     tag_cols = {r[1] for r in conn.execute("PRAGMA table_info(tag)")}
     assert "group_id" not in tag_cols

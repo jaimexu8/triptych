@@ -18,7 +18,7 @@ def test_an_interactive_job_runs_while_every_general_worker_is_busy() -> None:
             release.wait(5)
             return "bulk"
 
-        busy = queue.submit("bulk", Priority.UPKEEP, bulk)
+        busy = queue.submit("bulk", Priority.THUMB, bulk)
         assert started.wait(5)
         queued = queue.submit("more-bulk", Priority.USER_JOB, lambda: "later")
         opened = queue.submit("open", Priority.INTERACTIVE, lambda: "opened")
@@ -37,7 +37,7 @@ def test_interactive_jobs_run_newest_first_and_a_repeat_request_moves_to_the_fro
     ran: list[str] = []
     for name in ("passed-1", "passed-2", "on-screen"):
         queue.submit(name, Priority.INTERACTIVE, lambda name=name: ran.append(name))
-    queue.submit("warm", Priority.WARM, lambda: ran.append("warm"))
+    queue.submit("warm", Priority.PREVIEW, lambda: ran.append("warm"))
     queue.submit("passed-1", Priority.INTERACTIVE, lambda: ran.append("duplicate"))
     queue.drain()
     assert ran == ["passed-1", "on-screen", "passed-2", "warm"]
@@ -156,3 +156,37 @@ def test_a_lane_never_runs_more_than_its_limit_at_once() -> None:
     for t in threads:
         t.join(5)
     assert peak <= 4
+
+
+def test_a_waiting_transcode_never_holds_a_general_worker() -> None:
+    release = threading.Event()
+    started = threading.Event()
+    queue = WorkQueue(1, transcode_workers=1)
+    try:
+
+        def encode() -> None:
+            started.set()
+            release.wait(5)
+
+        first = queue.submit(("proxy", 1), Priority.TRANSCODE, encode, pool="transcode")
+        waiting = queue.submit(("proxy", 2), Priority.TRANSCODE, encode, pool="transcode")
+        assert started.wait(5)
+        assert queue.submit("extract", Priority.USER_JOB, lambda: "extracted").result(timeout=5) == "extracted"
+        assert not waiting.done()
+        release.set()
+        first.result(timeout=5)
+        waiting.result(timeout=5)
+    finally:
+        release.set()
+        queue.stop()
+
+
+def test_user_jobs_run_before_thumbnails_and_thumbnails_before_other_previews() -> None:
+    queue = WorkQueue(0)
+    ran: list[str] = []
+    queue.submit("reel", Priority.PREVIEW, lambda: ran.append("reel"))
+    queue.submit("thumb", Priority.THUMB, lambda: ran.append("thumb"))
+    queue.submit("extract", Priority.USER_JOB, lambda: ran.append("extract"))
+    queue.submit("visible", Priority.INTERACTIVE, lambda: ran.append("visible"))
+    queue.drain()
+    assert ran == ["visible", "extract", "thumb", "reel"]

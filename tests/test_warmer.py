@@ -6,11 +6,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import PASSPHRASE, FakeClock
+from conftest import PASSPHRASE, FakeClock, index_all
 from triptych.api.app import create_app
 from triptych.config import Config
 from triptych.drive.fake import FakeDrive
-from triptych.session import AppState
+from triptych.library import actions
+from triptych.session import AppState, Services
 
 
 @pytest.fixture
@@ -165,3 +166,46 @@ def test_assets_evict_protects_pinned_media(api: tuple[TestClient, AppState]) ->
     services.assets.evict(cap_bytes=0)
     assert services.assets.has(pinned_id, "thumb") is True
     assert services.assets.has(other_id, "thumb") is False
+
+
+def test_every_local_file_gets_its_missing_previews_queued_without_being_important(
+    state: AppState, services: Services
+) -> None:
+    index_all(state)
+    conn = services.catalog.conn()
+    images = [int(r["id"]) for r in conn.execute("SELECT id FROM media WHERE type = 'image' AND status = 'ok'")]
+    assert images
+    conn.execute("DELETE FROM asset")
+    assert services.warmer is not None
+    assert services.warmer.warm_all() >= len(images)
+    services.work.drain()
+    assert all(services.assets.has(mid, "thumb") for mid in images)
+
+
+def test_previews_of_drive_files_with_a_local_copy_are_never_evicted(api: tuple[TestClient, AppState]) -> None:
+    client, state = api
+    root = client.post("/api/drive/sync").json()["root_folder_id"]
+    kept = int(str(drive_media(client, root, "Paris", "eiffel.png")["id"]))
+    cloud = int(str(drive_media(client, root, "square.png")["id"]))
+    services = state.services()
+    client.post("/api/thumbs/request", json={"ids": [kept, cloud]})
+    services.work.drain()
+    services.catalog.conn().execute("UPDATE media SET blob_id = 'local-copy' WHERE id = ?", (kept,))
+    services.assets.evict(cap_bytes=0)
+    assert services.assets.has(kept, "thumb")
+    assert not services.assets.has(cloud, "thumb")
+
+
+def test_emptying_the_trash_deletes_the_preview_files_right_away(state: AppState, services: Services) -> None:
+    index_all(state)
+    conn = services.catalog.conn()
+    row = conn.execute("SELECT a.media_id, a.blob_id FROM asset a WHERE a.kind = 'thumb' LIMIT 1").fetchone()
+    preview = services.thumbs.path_for(str(row["blob_id"]))
+    assert preview.is_file()
+    actions.trash_items(services, [int(row["media_id"])], [])
+    services.indexer.run_until_idle()
+    assert preview.is_file()
+    state.empty_trash()
+    services.indexer.run_until_idle()
+    assert conn.execute("SELECT 1 FROM media WHERE id = ?", (row["media_id"],)).fetchone() is None
+    assert not preview.is_file()

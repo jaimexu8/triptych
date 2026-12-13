@@ -170,6 +170,7 @@ class Lanes:
         self.transcode = Lane("transcode", bounds["transcode"], clock)
         self.cpu_demand: Callable[[], int] = lambda: 0
         self.on_cpu_limit: Callable[[int], None] = lambda _limit: None
+        self.on_transcode_limit: Callable[[int], None] = lambda _limit: None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -179,6 +180,7 @@ class Lanes:
         for lane in (self.cpu, self.network, self.disk, self.export, self.transcode):
             lane.set_bounds(bounds[lane.name])
         self.on_cpu_limit(self.cpu.limit)
+        self.on_transcode_limit(self.transcode.limit)
 
     def export_threads(self) -> int:
         share = self._cpus if self.policy == "throughput" else self._cpus // 2
@@ -209,6 +211,7 @@ class Lanes:
 
     def start(self) -> None:
         self.on_cpu_limit(self.cpu.limit)
+        self.on_transcode_limit(self.transcode.limit)
         self._thread = threading.Thread(target=self._run, name="lanes", daemon=True)
         self._thread.start()
 

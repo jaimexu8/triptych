@@ -44,7 +44,7 @@ from triptych.drive.oauth import (
 from triptych.drive.outbox import Outbox
 from triptych.drive.reader import DriveReader
 from triptych.drive.sync import DrivePoller, DriveSync, reset_drive_catalog
-from triptych.jobs import Priority, WorkQueue
+from triptych.jobs import WorkQueue
 from triptych.lanes import Lanes, Performance
 from triptych.library import actions as actions_mod
 from triptych.library import batch_jobs as batch_jobs_mod
@@ -53,7 +53,7 @@ from triptych.library.assets import Assets, ReelSettings
 from triptych.library.batch_jobs import BatchJobManager
 from triptych.library.downloads import DownloadTickets
 from triptych.library.folder_store import FolderStore, FolderUnavailableError, locate, open_vault, salt_id
-from triptych.library.indexer import Indexer, ScanFolder, now_ms
+from triptych.library.indexer import Indexer, PurgeMissing, ScanFolder, now_ms
 from triptych.library.warmer import Warmer
 from triptych.library.watcher import Watcher
 from triptych.lru import LruBytes
@@ -133,6 +133,9 @@ class Services:
     drive_downloader: SyncDownloader | None = None
     downloads: DownloadTickets = field(default_factory=DownloadTickets)
     stopping: threading.Event = field(default_factory=threading.Event)
+
+    def has_work(self) -> bool:
+        return self.work.pending() > 0 or self.indexer.busy()
 
     def reel_settings(self) -> ReelSettings:
         return ReelSettings(int(self.settings["reel_clip_ms"]), int(self.settings["reel_max_clips"]))
@@ -340,10 +343,15 @@ class AppState:
         roots, stores = self._open_sources(catalog, passphrase)
         lanes = Lanes(_performance(current_settings))
         background = self._start_background
-        work = WorkQueue(lanes.cpu.limit if background else 0, interactive_workers=1 if background else 0)
+        work = WorkQueue(
+            lanes.cpu.limit if background else 0,
+            interactive_workers=1 if background else 0,
+            transcode_workers=lanes.transcode.limit if background else 0,
+        )
         lanes.cpu_demand = work.pending
         if background:
             lanes.on_cpu_limit = work.resize
+            lanes.on_transcode_limit = lambda limit: work.resize_pool("transcode", limit)
         thumbs = BlobStore(config.thumbs_dir, key.derive("thumbs"))
         blobs = BlobStore(config.blobs_dir, key.derive("blobs"))
         self._stop_locked_sync()
@@ -363,15 +371,16 @@ class AppState:
             on_change=self.bump,
         )
         assets.sweep_orphans()
-
-        def on_indexed(media_id: int, media_type: str) -> None:
-            assets.ensure(media_id, "thumb", Priority.UPKEEP)
-            if media_type == "video":
-                assets.ensure(media_id, "reel", Priority.UPKEEP)
-
-        indexer = Indexer(catalog, roots, self.bump, on_indexed, folder_stores=stores)
-        watcher = Watcher({k: r.path for k, r in roots.items()}, indexer.post) if self._start_background else None
         warmer = Warmer(catalog, assets, self.bump)
+        indexer = Indexer(
+            catalog,
+            roots,
+            self.bump,
+            lambda media_id, _media_type: warmer.warm_media(media_id),
+            folder_stores=stores,
+            on_purged=assets.collect_removed,
+        )
+        watcher = Watcher({k: r.path for k, r in roots.items()}, indexer.post) if self._start_background else None
         batch_jobs = BatchJobManager(work, self.bump)
         services = Services(
             key,
@@ -406,12 +415,11 @@ class AppState:
                 services.drive_poller.start()
             if services.drive_downloader is not None:
                 services.drive_downloader.start()
-            warmer.warm_all()
             exporter.resume_export_jobs(services, config)
             batch_jobs_mod.resume_extractions(services)
         for lf_id in roots:
             indexer.post(ScanFolder(lf_id))
-        self._queue_missing_thumbs(services)
+        warmer.warm_all()
         self.bump()
         self.changes.notify()
 
@@ -566,18 +574,6 @@ class AppState:
             self.bump()
         if record is not None:
             revoke_token(record.refresh_token, self._drive_transport)
-
-    def _queue_missing_thumbs(self, services: Services) -> None:
-        rows = (
-            services.catalog.conn()
-            .execute(
-                "SELECT m.id, m.type FROM media m LEFT JOIN asset a ON a.media_id = m.id AND a.kind = 'thumb' "
-                "WHERE m.status = 'ok' AND m.source = 'local' AND m.type IN ('image', 'video') AND a.id IS NULL"
-            )
-            .fetchall()
-        )
-        for row in rows:
-            services.assets.ensure(int(row["id"]), "thumb", Priority.UPKEEP)
 
     def _import_legacy_sources(self, conn: Connection) -> None:
         legacy = self.config.legacy_sources_file
@@ -741,6 +737,7 @@ class AppState:
                 _clear_history(self._services.catalog)
                 if empty_trash:
                     disposed = actions_mod.dispose_local_trash(self._services, self.config)
+                self._services.indexer.post(PurgeMissing())
             self.lock(keep_syncing=False)
             return disposed
 
@@ -749,6 +746,7 @@ class AppState:
             services = self.services()
             _clear_history(services.catalog)
             disposed = actions_mod.dispose_local_trash(services, self.config)
+            services.indexer.post(PurgeMissing())
             self.bump()
             return disposed
 
@@ -838,7 +836,7 @@ class AppState:
         if services is None:
             return False
         limit = float(services.settings["auto_lock_minutes"]) * 60
-        if self._clock() - self._last_activity >= limit:
+        if self._clock() - self._last_activity >= limit and not services.has_work():
             self.lock()
             return True
         return False

@@ -62,7 +62,7 @@ def test_cached_video_proxy_serves_ranges_and_invalidates(
     calls: list[str] = []
     proxy_bytes = b"\x00\x00\x00\x18ftypmp42" + b"0123456789abcdef" * 4
 
-    def fake_transcode_proxy(opener: video.Opener) -> bytes:
+    def fake_transcode_proxy(opener: video.Opener, _duration_ms: int | None) -> bytes:
         with video.closing_all([opener()]):
             calls.append("local")
             return proxy_bytes
@@ -126,7 +126,7 @@ def test_drive_video_proxy_and_warmer(config: Config, monkeypatch: pytest.Monkey
     calls: list[bytes] = []
     proxy_bytes = b"\x00\x00\x00\x18ftypmp42drive-proxy"
 
-    def fake_transcode_from_url(url: str) -> bytes:
+    def fake_transcode_from_url(url: str, _duration_ms: int | None) -> bytes:
         parts = urlsplit(url)
         assert parts.hostname == "127.0.0.1" and parts.port is not None
         conn = http.client.HTTPConnection(parts.hostname, parts.port)
@@ -195,7 +195,7 @@ def test_poster_and_reel_from_real_video(tmp_path: Path) -> None:
 def test_transcode_proxy_from_real_mkv(tmp_path: Path) -> None:
     mkv = tmp_path / "clip.mkv"
     fixtures.write_video(mkv, 2, ["-c:v", "mpeg4", "-pix_fmt", "yuv420p"], 0)
-    proxy = video.transcode_proxy(lambda: open_contained_fd(SourceRoot.at(tmp_path), "clip.mkv"))
+    proxy = video.transcode_proxy(lambda: open_contained_fd(SourceRoot.at(tmp_path), "clip.mkv"), None)
     assert proxy[4:8] == b"ftyp"
     assert len(proxy) > 1000
 
@@ -208,7 +208,7 @@ def test_warming_many_videos_transcodes_one_at_a_time(config: Config, monkeypatc
     most = 0
     guard = threading.Lock()
 
-    def slow_transcode(_url: str) -> bytes:
+    def slow_transcode(_url: str, _duration_ms: int | None) -> bytes:
         nonlocal running, most
         with guard:
             running += 1
@@ -235,3 +235,23 @@ def test_warming_many_videos_transcodes_one_at_a_time(config: Config, monkeypatc
         assert most == srv.lanes.transcode.limit == 1
     finally:
         st.lock()
+
+
+def _stream(index: int, kind: str, codec: str, pixels: str = "", cover: bool = False) -> video.Stream:
+    return video.Stream(index=index, kind=kind, codec=codec, pixels=pixels, cover=cover)
+
+
+def test_browser_ready_streams_are_copied_and_others_are_reencoded() -> None:
+    ready = [_stream(0, "video", "h264", "yuv420p"), _stream(1, "audio", "aac")]
+    assert video.copy_map(ready) == ["-map", "0:0", "-map", "0:1"]
+    with_cover = [_stream(0, "video", "mjpeg", "yuvj420p", cover=True), _stream(1, "video", "h264", "yuv420p")]
+    assert video.copy_map(with_cover) == ["-map", "0:1"]
+    assert video.copy_map([_stream(0, "video", "hevc", "yuv420p")]) is None
+    assert video.copy_map([_stream(0, "video", "h264", "yuv420p10le")]) is None
+    assert video.copy_map([_stream(0, "video", "h264", "yuv420p"), _stream(1, "audio", "opus")]) is None
+    assert video.copy_map([]) is None
+
+
+def test_a_long_video_gets_enough_time_to_make_its_proxy() -> None:
+    assert video.proxy_timeout_s(10 * 60 * 1000) > 10 * 60
+    assert video.proxy_timeout_s(None) >= 3600

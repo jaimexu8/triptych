@@ -96,11 +96,16 @@ class PathEvent:
 
 
 @dataclass(frozen=True)
+class PurgeMissing:
+    pass
+
+
+@dataclass(frozen=True)
 class _Stop:
     pass
 
 
-Command = ScanFolder | PathEvent | _Stop
+Command = ScanFolder | PathEvent | PurgeMissing | _Stop
 
 
 def _reindexes_same_file(a: Command, b: Command) -> bool:
@@ -121,17 +126,22 @@ class Indexer:
         catalog: Catalog,
         roots: dict[int, SourceRoot],
         on_change: Callable[[], None],
-        on_indexed: Callable[[int, str], None],
+        on_indexed: Callable[[int, str], object],
+        *,
         folder_stores: dict[int, FolderStore] | None = None,
+        on_purged: Callable[[], object] = lambda: None,
     ) -> None:
         self._catalog = catalog
         self._roots = roots
         self._on_change = on_change
         self._on_indexed = on_indexed
+        self._on_purged = on_purged
         self._folder_stores = folder_stores
         self._commands: queue.Queue[Command] = queue.Queue()
         self._scan_ids: dict[int, int] = {}
         self._has_pending = True
+        self._outstanding = 0
+        self._count_lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, name="indexer", daemon=True)
 
     def start(self) -> None:
@@ -142,8 +152,17 @@ class Indexer:
             self._commands.put(_Stop())
             self._thread.join(timeout=30)
 
-    def post(self, command: ScanFolder | PathEvent) -> None:
+    def post(self, command: ScanFolder | PathEvent | PurgeMissing) -> None:
+        with self._count_lock:
+            self._outstanding += 1
         self._commands.put(command)
+
+    def busy(self) -> bool:
+        return self._thread.is_alive() and (self._has_pending or self._outstanding > 0)
+
+    def _settle(self, taken: int) -> None:
+        with self._count_lock:
+            self._outstanding -= taken
 
     def run_until_idle(self) -> None:
         conn = self._catalog.conn()
@@ -158,6 +177,7 @@ class Indexer:
             if isinstance(command, _Stop):
                 return
             self._handle(conn, command)
+            self._settle(1)
 
     def _run(self) -> None:
         conn = self._catalog.conn()
@@ -168,17 +188,19 @@ class Indexer:
                 if not self._advance(conn):
                     return
                 continue
-            for queued in self._burst(command):
+            taken, burst = self._burst(command)
+            for queued in burst:
                 if isinstance(queued, _Stop):
                     return
                 try:
                     self._handle(conn, queued)
                 except Exception as exc:
                     log.warning("index command failed: %s", type(exc).__name__)
+            self._settle(taken)
             if not self._advance(conn):
                 return
 
-    def _burst(self, first: Command) -> list[Command]:
+    def _burst(self, first: Command) -> tuple[int, list[Command]]:
         burst = [first]
         while len(burst) < BATCH:
             try:
@@ -191,7 +213,7 @@ class Indexer:
                 coalesced[-1] = command
             else:
                 coalesced.append(command)
-        return coalesced
+        return len(burst), coalesced
 
     def _advance(self, conn: Connection) -> bool:
         try:
@@ -204,7 +226,10 @@ class Indexer:
             log.warning("indexing step failed: %s", type(exc).__name__)
         return True
 
-    def _handle(self, conn: Connection, command: ScanFolder | PathEvent) -> None:
+    def _handle(self, conn: Connection, command: ScanFolder | PathEvent | PurgeMissing) -> None:
+        if isinstance(command, PurgeMissing):
+            self._purge_missing(conn)
+            return
         if isinstance(command, ScanFolder):
             self.scan(conn, command.local_folder_id)
         else:
@@ -419,6 +444,7 @@ class Indexer:
     def _purge_missing(self, conn: Connection) -> None:
         cur = conn.execute(f"DELETE FROM media WHERE status = 'missing' AND id NOT IN ({_RESTORABLE})")
         if cur.rowcount:
+            self._on_purged()
             self._on_change()
 
     def _apply_event(self, conn: Connection, event: PathEvent) -> None:

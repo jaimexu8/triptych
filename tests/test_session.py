@@ -9,6 +9,7 @@ import pytest
 
 from conftest import FAST_KDF, PASSPHRASE, FakeClock, index_all, open_library
 from triptych.config import Config, OutsideMountError, normalize_host_path, parse_mounts
+from triptych.jobs import Priority
 from triptych.library.folder_store import STORE_DIR
 from triptych.session import (
     AlreadySetUpError,
@@ -88,6 +89,17 @@ def test_auto_lock_after_idle(state: AppState, clock: FakeClock) -> None:
     clock.advance(119)
     assert not state.check_idle()
     clock.advance(1)
+    assert state.check_idle()
+    assert state.state == "locked"
+
+
+def test_auto_lock_waits_until_queued_work_is_done(state: AppState, clock: FakeClock) -> None:
+    state.setup(PASSPHRASE)
+    state.update_settings({"auto_lock_minutes": 2})
+    state.services().work.submit("extract", Priority.USER_JOB, lambda: None)
+    clock.advance(600)
+    assert not state.check_idle()
+    state.services().work.drain()
     assert state.check_idle()
     assert state.state == "locked"
 

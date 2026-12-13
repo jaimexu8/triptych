@@ -7,15 +7,36 @@ from dataclasses import dataclass
 from sqlite3 import Row
 
 from triptych.catalog.db import Catalog, transaction
-from triptych.jobs import Priority
 from triptych.library.archive_scope import deferred_media
-from triptych.library.assets import Assets
+from triptych.library.assets import AssetKind, Assets, local_copy
 from triptych.media.formats import BROWSER_VIDEO_EXTS
+from triptych.media.video import SHORT_VIDEO_MS
 
 log = logging.getLogger(__name__)
 
 _KEEP_LOCAL = "(important_effective = 1 OR sync_state = 'pinned')"
 _KEEP_LOCAL_M = "(m.important_effective = 1 OR m.sync_state = 'pinned')"
+
+
+def _fresh(kind: AssetKind) -> str:
+    return (
+        f"EXISTS (SELECT 1 FROM asset a WHERE a.media_id = m.id AND a.kind = '{kind}' "
+        "AND a.source_mtime = m.mtime AND a.source_size = m.size_bytes)"
+    )
+
+
+def _missing(r: Row) -> list[AssetKind]:
+    ext = str(r["ext"]).lower()
+    kinds: list[AssetKind] = [] if r["thumb"] else ["thumb"]
+    if r["type"] == "image":
+        if ext in ("heic", "heif") and not r["display"]:
+            kinds.append("display")
+        return kinds
+    if (r["duration_ms"] or 0) >= SHORT_VIDEO_MS and not r["reel"]:
+        kinds.append("reel")
+    if ext not in BROWSER_VIDEO_EXTS and not r["proxy"]:
+        kinds.append("proxy")
+    return kinds
 
 
 @dataclass(frozen=True)
@@ -43,10 +64,9 @@ class Warmer:
             WHERE {_KEEP_LOCAL_M} AND m.status = 'ok' AND NOT {deferred_media()}
             """
         ).fetchall()
-        queued = 0
         with transaction(conn):
             for r in rows:
-                queued += self._queue_row(r)
+                self._record(r)
             conn.execute(
                 f"""
                 UPDATE warm_state SET protected = 0
@@ -57,7 +77,7 @@ class Warmer:
                 )
                 """
             )
-        return queued
+        return self._queue_missing(None)
 
     def warm_media(self, media_id: int) -> int:
         conn = self._catalog.conn()
@@ -69,12 +89,12 @@ class Warmer:
             """,
             (media_id,),
         ).fetchone()
-        if row is None:
-            return 0
-        with transaction(conn):
-            return self._queue_row(row)
+        if row is not None:
+            with transaction(conn):
+                self._record(row)
+        return self._queue_missing(media_id)
 
-    def _queue_row(self, r: Row) -> int:
+    def _record(self, r: Row) -> None:
         mid = int(r["id"])
         mtype = str(r["type"])
         ext = str(r["ext"]).lower()
@@ -86,8 +106,7 @@ class Warmer:
         proxy_ready = int(self._assets.has(mid, "proxy")) if needs_proxy else 1
         preview_ready = int(bool(display_ready and proxy_ready))
         now = int(time.time() * 1000)
-        conn = self._catalog.conn()
-        conn.execute(
+        self._catalog.conn().execute(
             """
             INSERT INTO warm_state (media_id, thumb_ready, reel_ready, preview_ready, protected, checked_at)
             VALUES (?, ?, ?, ?, 1, ?)
@@ -100,19 +119,30 @@ class Warmer:
             """,
             (mid, thumb_ready, reel_ready, preview_ready, now),
         )
+
+    def _queue_missing(self, media_id: int | None) -> int:
+        only = "" if media_id is None else "AND m.id = ?"
+        rows = (
+            self._catalog.conn()
+            .execute(
+                f"""
+                SELECT m.id, m.type, m.ext, m.duration_ms,
+                       {_fresh("thumb")} AS thumb, {_fresh("reel")} AS reel,
+                       {_fresh("display")} AS display, {_fresh("proxy")} AS proxy
+                FROM media m
+                WHERE m.status = 'ok' AND m.type IN ('image', 'video') AND NOT {deferred_media()}
+                  AND ({_KEEP_LOCAL_M} OR {local_copy()}) {only}
+                ORDER BY m.id DESC
+                """,
+                () if media_id is None else (media_id,),
+            )
+            .fetchall()
+        )
         queued = 0
-        if not thumb_ready:
-            self._assets.ensure(mid, "thumb", Priority.WARM)
-            queued += 1
-        if not reel_ready:
-            self._assets.ensure(mid, "reel", Priority.WARM)
-            queued += 1
-        if not display_ready:
-            self._assets.ensure(mid, "display", Priority.WARM)
-            queued += 1
-        if not proxy_ready:
-            self._assets.ensure(mid, "proxy", Priority.WARM)
-            queued += 1
+        for r in rows:
+            for kind in _missing(r):
+                self._assets.queue(int(r["id"]), kind)
+                queued += 1
         return queued
 
     def stats(self) -> WarmerStats:

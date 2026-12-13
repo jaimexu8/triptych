@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
 from triptych.contained import OpenedFile
 
@@ -15,6 +17,25 @@ REEL_HEIGHT = 180
 POSTER_EDGE = 480
 SHORT_VIDEO_MS = 10_000
 FFMPEG_TIMEOUT_S = 120
+PROBE_TIMEOUT_S = 30
+UNKNOWN_DURATION_TIMEOUT_S = 3600
+COPYABLE_VIDEO = frozenset({"h264"})
+COPYABLE_PIXELS = frozenset({"yuv420p", "yuvj420p"})
+COPYABLE_AUDIO = frozenset({"aac", "mp3"})
+PROXY_ENCODE = (
+    "-c:v",
+    "libx264",
+    "-preset",
+    "veryfast",
+    "-crf",
+    "23",
+    "-pix_fmt",
+    "yuv420p",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "128k",
+)
 
 
 class VideoError(Exception):
@@ -108,6 +129,15 @@ def reel(opener: Opener, clips: list[ReelClip]) -> bytes:
         return _reel_run(cmd, clips, tuple(s.fd for s in sources))
 
 
+def reel_from_url(url: str, clips: list[ReelClip]) -> bytes:
+    if not clips:
+        raise ValueError("a reel needs at least one clip")
+    cmd = [ffmpeg_bin(), "-v", "error", "-nostdin"]
+    for clip in clips:
+        cmd += ["-ss", f"{clip.source_ms / 1000:.3f}", "-t", f"{clip.clip_ms / 1000:.3f}", "-i", url]
+    return _reel_run(cmd, clips, ())
+
+
 def _reel_run(cmd: list[str], clips: list[ReelClip], fds: tuple[int, ...]) -> bytes:
     chains = [f"[{i}:v:0]scale=-2:{REEL_HEIGHT},fps=24,setsar=1,format=yuv420p[v{i}]" for i in range(len(clips))]
     joined = "".join(f"[v{i}]" for i in range(len(clips)))
@@ -133,7 +163,88 @@ def _reel_run(cmd: list[str], clips: list[ReelClip], fds: tuple[int, ...]) -> by
     return _run(cmd, fds)
 
 
-def _transcode_to_file(input_arg: str, fds: tuple[int, ...]) -> bytes:
+def proxy_timeout_s(duration_ms: int | None) -> float:
+    if not duration_ms:
+        return UNKNOWN_DURATION_TIMEOUT_S
+    return FFMPEG_TIMEOUT_S + 3 * duration_ms / 1000
+
+
+@dataclass(frozen=True)
+class Stream:
+    index: int
+    kind: str
+    codec: str
+    pixels: str
+    cover: bool
+
+
+def _stream(raw: object) -> Stream | None:
+    if not isinstance(raw, dict):
+        return None
+    fields: dict[str, Any] = cast("dict[str, Any]", raw)
+    disposition = fields.get("disposition")
+    cover = isinstance(disposition, dict) and cast("dict[str, Any]", disposition).get("attached_pic") == 1
+    index = fields.get("index")
+    if not isinstance(index, int):
+        return None
+    return Stream(
+        index=index,
+        kind=str(fields.get("codec_type", "")),
+        codec=str(fields.get("codec_name", "")),
+        pixels=str(fields.get("pix_fmt", "")),
+        cover=cover,
+    )
+
+
+def probe_streams(input_arg: str, fds: tuple[int, ...]) -> list[Stream]:
+    found = shutil.which("ffprobe")
+    if found is None:
+        return []
+    cmd = [
+        found,
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=index,codec_type,codec_name,pix_fmt:stream_disposition=attached_pic",
+        "-of",
+        "json",
+        input_arg,
+    ]
+    try:
+        done = subprocess.run(cmd, capture_output=True, timeout=PROBE_TIMEOUT_S, check=True, pass_fds=fds)
+        doc: object = json.loads(done.stdout)
+    except (subprocess.SubprocessError, json.JSONDecodeError):
+        return []
+    raw = cast("dict[str, Any]", doc).get("streams") if isinstance(doc, dict) else None
+    if not isinstance(raw, list):
+        return []
+    return [st for item in cast("list[object]", raw) if (st := _stream(item)) is not None]
+
+
+def copy_map(streams: list[Stream]) -> list[str] | None:
+    video = next((st for st in streams if st.kind == "video" and not st.cover), None)
+    if video is None or video.codec not in COPYABLE_VIDEO or video.pixels not in COPYABLE_PIXELS:
+        return None
+    mapping = ["-map", f"0:{video.index}"]
+    audio = next((st for st in streams if st.kind == "audio"), None)
+    if audio is not None:
+        if audio.codec not in COPYABLE_AUDIO:
+            return None
+        mapping += ["-map", f"0:{audio.index}"]
+    return mapping
+
+
+def _proxy_to_file(input_arg: str, fds: tuple[int, ...], duration_ms: int | None) -> bytes:
+    mapping = copy_map(probe_streams(input_arg, fds))
+    if mapping is not None:
+        try:
+            return _ffmpeg_to_file(input_arg, [*mapping, "-c", "copy"], fds, duration_ms)
+        except VideoError:
+            pass
+    return _ffmpeg_to_file(input_arg, PROXY_ENCODE, fds, duration_ms)
+
+
+def _ffmpeg_to_file(input_arg: str, codec_args: Sequence[str], fds: tuple[int, ...], duration_ms: int | None) -> bytes:
     with tempfile.NamedTemporaryFile(prefix="triptych-proxy-", suffix=".mp4", delete=False) as out:
         out_path = Path(out.name)
     try:
@@ -145,18 +256,7 @@ def _transcode_to_file(input_arg: str, fds: tuple[int, ...]) -> bytes:
             "-nostdin",
             "-i",
             input_arg,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "23",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "128k",
+            *codec_args,
             "-movflags",
             "+faststart",
             "-f",
@@ -164,7 +264,9 @@ def _transcode_to_file(input_arg: str, fds: tuple[int, ...]) -> bytes:
             str(out_path),
         ]
         try:
-            done = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT_S, check=False, pass_fds=fds)
+            done = subprocess.run(
+                cmd, capture_output=True, timeout=proxy_timeout_s(duration_ms), check=False, pass_fds=fds
+            )
         except subprocess.TimeoutExpired as exc:
             raise VideoError("ffmpeg timed out") from exc
         if done.returncode != 0 or not out_path.is_file() or out_path.stat().st_size == 0:
@@ -174,10 +276,10 @@ def _transcode_to_file(input_arg: str, fds: tuple[int, ...]) -> bytes:
         out_path.unlink(missing_ok=True)
 
 
-def transcode_proxy(opener: Opener) -> bytes:
+def transcode_proxy(opener: Opener, duration_ms: int | None) -> bytes:
     with closing_all([opener()]) as (source,):
-        return _transcode_to_file(fd_input(source), (source.fd,))
+        return _proxy_to_file(fd_input(source), (source.fd,), duration_ms)
 
 
-def transcode_proxy_from_url(url: str) -> bytes:
-    return _transcode_to_file(url, ())
+def transcode_proxy_from_url(url: str, duration_ms: int | None) -> bytes:
+    return _proxy_to_file(url, (), duration_ms)

@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import http.client
 import os
+import threading
+import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -119,14 +123,21 @@ def test_drive_video_proxy_and_warmer(config: Config, monkeypatch: pytest.Monkey
     drive.add_file("remote.mkv", b"raw-drive-mkv-bytes")
     drive.add_file("native.mp4", b"raw-drive-mp4-bytes")
 
-    calls: list[tuple[bytes, str]] = []
+    calls: list[bytes] = []
     proxy_bytes = b"\x00\x00\x00\x18ftypmp42drive-proxy"
 
-    def fake_transcode_bytes(data: bytes, ext: str = "mkv") -> bytes:
-        calls.append((data, ext))
+    def fake_transcode_from_url(url: str) -> bytes:
+        parts = urlsplit(url)
+        assert parts.hostname == "127.0.0.1" and parts.port is not None
+        conn = http.client.HTTPConnection(parts.hostname, parts.port)
+        try:
+            conn.request("GET", parts.path)
+            calls.append(conn.getresponse().read())
+        finally:
+            conn.close()
         return proxy_bytes
 
-    monkeypatch.setattr(video, "transcode_proxy_bytes", fake_transcode_bytes)
+    monkeypatch.setattr(video, "transcode_proxy_from_url", fake_transcode_from_url)
 
     st = AppState(config, start_background=True, drive=drive)
     st.setup(PASSPHRASE)
@@ -148,7 +159,7 @@ def test_drive_video_proxy_and_warmer(config: Config, monkeypatch: pytest.Monkey
         resp = client.get(f"/api/media/{mkv_id}/stream", headers={"Range": "bytes=0-11"})
         assert resp.status_code == 206
         assert resp.content == proxy_bytes[:12]
-        assert calls == [(b"raw-drive-mkv-bytes", "mkv")]
+        assert calls == [b"raw-drive-mkv-bytes"]
 
         # Cached now: warmer sees 0 missing previews/proxies and second request doesn't re-transcode.
         assert srv.warmer.stats().missing_displays == 0
@@ -174,8 +185,6 @@ def test_poster_and_reel_from_real_video(tmp_path: Path) -> None:
     assert info.duration_ms is not None and 23_000 <= info.duration_ms <= 25_000
     poster = video.poster(opener, info.duration_ms)
     assert poster[:3] == b"\xff\xd8\xff"
-    from_bytes = video.poster_from_bytes(path.read_bytes(), info.duration_ms, "mp4")
-    assert from_bytes[:3] == b"\xff\xd8\xff"
     clips = video.reel_plan(info.duration_ms)
     reel = video.reel(opener, clips)
     assert reel[4:8] == b"ftyp"
@@ -189,5 +198,40 @@ def test_transcode_proxy_from_real_mkv(tmp_path: Path) -> None:
     proxy = video.transcode_proxy(lambda: open_contained_fd(SourceRoot.at(tmp_path), "clip.mkv"))
     assert proxy[4:8] == b"ftyp"
     assert len(proxy) > 1000
-    proxy_from_bytes = video.transcode_proxy_bytes(mkv.read_bytes(), "mkv")
-    assert proxy_from_bytes[4:8] == b"ftyp"
+
+
+def test_warming_many_videos_transcodes_one_at_a_time(config: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    drive = FakeDrive()
+    for i in range(6):
+        drive.add_file(f"clip{i}.mkv", f"raw-{i}".encode())
+    running = 0
+    most = 0
+    guard = threading.Lock()
+
+    def slow_transcode(_url: str) -> bytes:
+        nonlocal running, most
+        with guard:
+            running += 1
+            most = max(most, running)
+        time.sleep(0.05)
+        with guard:
+            running -= 1
+        return b"\x00\x00\x00\x18ftypmp42proxy"
+
+    monkeypatch.setattr(video, "transcode_proxy_from_url", slow_transcode)
+    st = AppState(config, start_background=True, drive=drive)
+    st.setup(PASSPHRASE)
+    try:
+        srv = st.services()
+        assert srv.drive_sync is not None and srv.warmer is not None
+        srv.drive_sync.run_once()
+        conn = srv.catalog.conn()
+        with transaction(conn):
+            conn.execute("UPDATE media SET important = 1, important_effective = 1 WHERE source = 'drive'")
+        srv.warmer.warm_all()
+        srv.work.drain()
+        assert srv.warmer.stats().missing_displays == 0
+        assert srv.work.workers > 1
+        assert most == srv.lanes.transcode.limit == 1
+    finally:
+        st.lock()

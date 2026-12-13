@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import threading
+import tracemalloc
 import zipfile
 from collections.abc import Generator
 from dataclasses import replace
@@ -26,6 +28,7 @@ from triptych.drive.fake import ROOT_ID, FakeDrive
 from triptych.drive.scope import SyncScope, apply_scope, estimate, save_scope
 from triptych.jobs import Priority
 from triptych.library import actions, archives, archiving, exporter, tags
+from triptych.library.assets import AssetKind
 from triptych.session import AppState, Services
 from triptych.vault import SecretKey
 
@@ -235,6 +238,50 @@ def test_a_drive_video_with_a_local_blob_gets_its_thumbnail_locally(
     assert srv.assets.has(mid, "thumb")
     assert "thumbnail" not in drive.calls
     assert "download" not in drive.calls
+
+
+FAKE_FFMPEG = """#!/usr/bin/env python3
+import sys, urllib.request
+args = sys.argv[1:]
+source = args[len(args) - 1 - args[::-1].index("-i") + 1]
+stream = urllib.request.urlopen(source) if source.startswith("http") else open(source.removeprefix("file:"), "rb")
+with stream:
+    while stream.read(1 << 20):
+        pass
+out = b"\\xff\\xd8\\xff fake frame"
+if args[-1] == "pipe:1":
+    sys.stdout.buffer.write(out)
+else:
+    open(args[-1], "wb").write(out)
+"""
+
+
+@pytest.mark.parametrize("kind", ["thumb", "proxy"])
+def test_a_large_drive_video_is_rendered_without_holding_it_in_memory(
+    srv: Services, drive: CountingDrive, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: AssetKind
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    ffmpeg = bin_dir / "ffmpeg"
+    ffmpeg.write_text(FAKE_FFMPEG)
+    ffmpeg.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    size = 48 * 1024 * 1024
+    drive.add_file("big.mkv", os.urandom(size), ROOT_ID)
+    assert srv.drive_sync is not None
+    srv.drive_sync.run_once()
+    set_scope(srv, SyncScope(mode="everything"))
+    download_all(srv)
+    mid = media_id(srv, "big.mkv")
+    tracemalloc.start()
+    try:
+        srv.assets.ensure(mid, kind, Priority.INTERACTIVE)
+        srv.work.drain()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert srv.assets.has(mid, kind)
+    assert peak < size // 4
 
 
 def test_falling_out_of_scope_keeps_the_blob_as_cache_and_drive_untouched(srv: Services, drive: CountingDrive) -> None:

@@ -91,15 +91,8 @@ def poster(opener: Opener, duration_ms: int | None) -> bytes:
         return _poster_cmd(fd_input(source), duration_ms, (source.fd,))
 
 
-def poster_from_bytes(data: bytes, duration_ms: int | None, ext: str = "mp4") -> bytes:
-    suffix = f".{ext.lstrip('.')}" if ext else ".bin"
-    with tempfile.NamedTemporaryFile(prefix="triptych-src-", suffix=suffix, delete=False) as src:
-        src.write(data)
-        src_path = Path(src.name)
-    try:
-        return _poster_cmd(str(src_path), duration_ms, ())
-    finally:
-        src_path.unlink(missing_ok=True)
+def poster_from_url(url: str, duration_ms: int | None) -> bytes:
+    return _poster_cmd(url, duration_ms, ())
 
 
 def reel(opener: Opener, clips: list[ReelClip]) -> bytes:
@@ -186,12 +179,5 @@ def transcode_proxy(opener: Opener) -> bytes:
         return _transcode_to_file(fd_input(source), (source.fd,))
 
 
-def transcode_proxy_bytes(data: bytes, ext: str = "mkv") -> bytes:
-    suffix = f".{ext.lstrip('.')}" if ext else ".bin"
-    with tempfile.NamedTemporaryFile(prefix="triptych-src-", suffix=suffix, delete=False) as src:
-        src.write(data)
-        src_path = Path(src.name)
-    try:
-        return _transcode_to_file(str(src_path), ())
-    finally:
-        src_path.unlink(missing_ok=True)
+def transcode_proxy_from_url(url: str) -> bytes:
+    return _transcode_to_file(url, ())

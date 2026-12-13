@@ -2,14 +2,12 @@ from __future__ import annotations
 
 import contextlib
 import functools
-import http.server
 import io
 import itertools
 import json
 import logging
 import os
 import re
-import secrets
 import shutil
 import socket
 import subprocess
@@ -35,6 +33,7 @@ from triptych.drive.downloader import FetchCancelledError, fetch_blob
 from triptych.drive.outbox import enqueue
 from triptych.jobs import Priority
 from triptych.library import projects
+from triptych.library.media_range import MediaRangeServer, MediaSource
 from triptych.media import imaging
 from triptych.request_origin import current_origin
 
@@ -47,9 +46,7 @@ log = logging.getLogger(__name__)
 DEFAULT_DRIVE_EXPORT_FOLDER = "Triptych Exports"
 DRIVE_OUTPUT_PREFIX = "drive:"
 EXPORT_JOB_PREFIX = "export-"
-_STREAM_CHUNK_BYTES = 256 * 1024
 _IMAGE_BUFFER_BYTES = 128 * 1024
-_RANGE_HEADER_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -83,18 +80,6 @@ class AudioPanelSpec:
 
 
 @dataclass(frozen=True)
-class _MediaSource:
-    media_id: int
-    source: str
-    size_bytes: int
-    ext: str
-    blob_id: str | None
-    drive_file_id: str | None
-    local_folder_id: int | None
-    rel_path: str | None
-
-
-@dataclass(frozen=True)
 class _FFmpegInput:
     spec: str
     fd: int | None
@@ -111,7 +96,7 @@ class _VideoPanelPlan:
     panel_id: int
     panel_index: int
     rect: PanelRect
-    source: _MediaSource
+    source: MediaSource
     fit: str
     focal_x: float
     focal_y: float
@@ -281,7 +266,7 @@ class _RangeRawIO(io.RawIOBase):
         return actual
 
 
-def _lookup_media_source(services: Services, media_id: int) -> _MediaSource:
+def _lookup_media_source(services: Services, media_id: int) -> MediaSource:
     row = (
         services.catalog.conn()
         .execute(
@@ -293,7 +278,7 @@ def _lookup_media_source(services: Services, media_id: int) -> _MediaSource:
     )
     if row is None:
         raise FileNotFoundError(f"Media {media_id} not found")
-    return _MediaSource(
+    return MediaSource(
         media_id=int(row["id"]),
         source=str(row["source"]),
         size_bytes=int(row["size_bytes"] or 0),
@@ -346,193 +331,11 @@ def open_media_stream(services: Services, media_id: int) -> Generator[BinaryIO]:
         yield fh
 
 
-def _parse_byte_range(header: str | None, size: int) -> tuple[int, int] | None:
-    if not header:
-        return None
-    m = _RANGE_HEADER_RE.match(header.strip())
-    if not m:
-        raise ValueError("Invalid range header")
-    raw_start, raw_end = m.group(1), m.group(2)
-    if not raw_start and not raw_end:
-        raise ValueError("Empty range header")
-    if not raw_start:
-        suffix = int(raw_end)
-        if suffix <= 0 or size <= 0:
-            raise ValueError("Unsatisfiable suffix range")
-        start = max(0, size - suffix)
-        end = size - 1
-        return start, end
-    start = int(raw_start)
-    end = int(raw_end) if raw_end else size - 1
-    if start >= size or start > end:
-        raise ValueError("Range out of bounds")
-    return start, min(end, size - 1)
-
-
-class _MediaRangeServer:
-    """Ephemeral localhost HTTP server streaming Drive/blob media ranges directly to ffmpeg/ffprobe."""
-
-    def __init__(self, services: Services) -> None:
-        self._services = services
-        self._token = secrets.token_urlsafe(24)
-        self._sources: dict[int, _MediaSource] = {}
-        self._lock = threading.Lock()
-        self._server: http.server.ThreadingHTTPServer | None = None
-        self._thread: threading.Thread | None = None
-
-    def _ensure_started(self) -> int:
-        if self._server is not None:
-            return int(self._server.server_address[1])
-
-        parent = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def log_message(self, format: str, *args: object) -> None:
-                return None
-
-            def _resolve(self) -> _MediaSource | None:
-                parts = self.path.lstrip("/").split("/")
-                if len(parts) != 2 or not secrets.compare_digest(parts[0], parent._token):
-                    self.send_error(403)
-                    return None
-                try:
-                    mid = int(parts[1])
-                except ValueError:
-                    self.send_error(404)
-                    return None
-                with parent._lock:
-                    src = parent._sources.get(mid)
-                if src is None:
-                    self.send_error(404)
-                    return None
-                return src
-
-            def _serve(self, *, send_body: bool) -> None:
-                src = self._resolve()
-                if src is None:
-                    return
-                size = src.size_bytes
-                range_header = self.headers.get("Range")
-                try:
-                    byte_range = _parse_byte_range(range_header, size)
-                except ValueError:
-                    self.send_response(416)
-                    self.send_header("Content-Range", f"bytes */{size}")
-                    self.send_header("Content-Length", "0")
-                    self.send_header("Connection", "close")
-                    self.end_headers()
-                    return
-
-                if byte_range is not None:
-                    start, end = byte_range
-                    length = end - start + 1
-                    self.send_response(206)
-                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-                else:
-                    start = 0
-                    end = size - 1
-                    length = size
-                    self.send_response(200)
-
-                self.send_header("Accept-Ranges", "bytes")
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(length))
-                self.send_header("Connection", "close")
-                self.end_headers()
-
-                if not send_body or length <= 0:
-                    return
-
-                try:
-                    parent._stream_range(src, start, end, self.wfile)
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    return
-
-            def do_HEAD(self) -> None:
-                self._serve(send_body=False)
-
-            def do_GET(self) -> None:
-                self._serve(send_body=True)
-
-        class _Server(http.server.ThreadingHTTPServer):
-            allow_reuse_address = True
-            daemon_threads = True
-
-        server = _Server(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, name="export-media-range", daemon=True)
-        thread.start()
-        self._server = server
-        self._thread = thread
-        return int(server.server_address[1])
-
-    def _stream_range(self, src: _MediaSource, start: int, end: int, out: io.BufferedIOBase | BinaryIO) -> None:
-        if src.source == "drive":
-            if src.blob_id is not None and self._services.blobs is not None:
-                offset = start
-                while offset <= end:
-                    chunk_len = min(_STREAM_CHUNK_BYTES, end - offset + 1)
-                    chunk = self._services.blobs.read_range(src.blob_id, offset, chunk_len)
-                    if not chunk:
-                        break
-                    out.write(chunk)
-                    offset += len(chunk)
-                return
-
-            if self._services.drive_reader is not None and src.drive_file_id is not None:
-                for piece in self._services.drive_reader.read(src.drive_file_id, start, end):
-                    if not piece:
-                        continue
-                    out.write(piece)
-                return
-
-            raise RuntimeError("Drive reader not available")
-
-        if src.local_folder_id is None or src.rel_path is None:
-            raise FileNotFoundError("Local media path not available")
-        root = self._services.roots.get(src.local_folder_id)
-        if root is None:
-            raise FileNotFoundError("Local root not available")
-        with open_contained(root, src.rel_path) as opened:
-            offset = start
-            while offset <= end:
-                chunk_len = min(_STREAM_CHUNK_BYTES, end - offset + 1)
-                chunk = opened.pread(chunk_len, offset)
-                if not chunk:
-                    break
-                out.write(chunk)
-                offset += len(chunk)
-
-    def register(self, src: _MediaSource) -> str:
-        port = self._ensure_started()
-        with self._lock:
-            self._sources[src.media_id] = src
-        return f"http://127.0.0.1:{port}/{self._token}/{src.media_id}"
-
-    def close(self) -> None:
-        server = self._server
-        thread = self._thread
-        self._server = None
-        self._thread = None
-        if server is not None:
-            server.shutdown()
-            server.server_close()
-        if thread is not None:
-            thread.join(timeout=5)
-
-    def __enter__(self) -> _MediaRangeServer:
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        self.close()
-
-
 @contextmanager
 def _open_ffmpeg_input(
     services: Services,
-    src: _MediaSource,
-    range_server: _MediaRangeServer,
+    src: MediaSource,
+    range_server: MediaRangeServer,
 ) -> Generator[_FFmpegInput]:
     if src.source == "drive":
         if src.blob_id is not None and services.blobs is not None:
@@ -620,8 +423,8 @@ def _run_subprocess(
 
 def _probe_video_source(
     services: Services,
-    src: _MediaSource,
-    range_server: _MediaRangeServer,
+    src: MediaSource,
+    range_server: MediaRangeServer,
 ) -> _VideoProbe:
     try:
         with _open_ffmpeg_input(services, src, range_server) as inp:
@@ -665,9 +468,9 @@ def _probe_video_source(
 
 def _extract_video_frame_from_source(
     services: Services,
-    src: _MediaSource,
+    src: MediaSource,
     time_s: float,
-    range_server: _MediaRangeServer,
+    range_server: MediaRangeServer,
 ) -> bytes | None:
     tail = ["-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"]
     try:
@@ -760,7 +563,7 @@ def render_slide_image(
     *,
     canvas_size: tuple[int, int] | None = None,
     include_videos: bool = True,
-    range_server: _MediaRangeServer | None = None,
+    range_server: MediaRangeServer | None = None,
 ) -> Image.Image:
     imaging.register_openers()
     orig_w = int(project["width"])
@@ -782,7 +585,7 @@ def render_slide_image(
     slide_img = Image.new("RGB", (canvas_w, canvas_h), bg_rgb)
 
     owned_server = range_server is None
-    server = _MediaRangeServer(services) if range_server is None else range_server
+    server = MediaRangeServer(services) if range_server is None else range_server
     try:
         for pa in slide.get("panels", []):
             geom = pa.get("geometry", {})
@@ -948,7 +751,7 @@ def export_pdf(
 
     images: list[Image.Image] = []
     total = len(slides)
-    with _MediaRangeServer(services) as server:
+    with MediaRangeServer(services) as server:
         for i, s in enumerate(slides):
             if progress_cb:
                 progress_cb(i / total * 0.9)
@@ -992,7 +795,7 @@ def export_zip(
     total = len(slides)
 
     with (
-        _MediaRangeServer(services) as server,
+        MediaRangeServer(services) as server,
         zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf,
     ):
         for i, s in enumerate(slides):
@@ -1087,7 +890,7 @@ def _extract_loop_subclip(
     bg_hex: str,
     fps: int,
     crf: str,
-    range_server: _MediaRangeServer,
+    range_server: MediaRangeServer,
     check_cancelled: Callable[[], None] | None,
 ) -> Path:
     even_w = plan.rect.width + (plan.rect.width % 2)
@@ -1158,7 +961,7 @@ def _render_video_slide_clip(
     fps: int,
     crf: str,
     temp_dir: Path,
-    range_server: _MediaRangeServer,
+    range_server: MediaRangeServer,
     check_cancelled: Callable[[], None] | None,
 ) -> tuple[Path, float]:
     gap = max(0, round(int(project["gap"]) * scale))
@@ -1516,13 +1319,13 @@ def _render_clip_segment(
     bg_rgb: tuple[int, int, int],
     fps: int,
     crf: str,
-    range_server: _MediaRangeServer,
+    range_server: MediaRangeServer,
     check_cancelled: Callable[[], None] | None,
 ) -> Path:
     duration = max(0.1, float(clip["duration"]))
     dur = f"{duration:.6f}"
     media = clip.get("media")
-    src: _MediaSource | None = None
+    src: MediaSource | None = None
     if media is not None and media.get("type") == "video" and clip.get("media_id") is not None:
         with contextlib.suppress(FileNotFoundError):
             src = _lookup_media_source(services, int(clip["media_id"]))
@@ -1604,7 +1407,7 @@ def _render_track_scene_clip(
     fps: int,
     crf: str,
     temp_dir: Path,
-    range_server: _MediaRangeServer,
+    range_server: MediaRangeServer,
     check_cancelled: Callable[[], None] | None,
 ) -> tuple[Path, float]:
     gap = max(0, round(int(project["gap"]) * scale))
@@ -1761,7 +1564,7 @@ def export_video_slideshow(
 
     with (
         tempfile.TemporaryDirectory(prefix="triptych_render_") as tmp_name,
-        _MediaRangeServer(services) as range_server,
+        MediaRangeServer(services) as range_server,
     ):
         temp_dir = Path(tmp_name)
         slide_clips: list[tuple[Path, float]] = []

@@ -354,6 +354,7 @@ class AppState:
             catalog,
             thumbs,
             work=work,
+            transcode=lanes.transcode,
             roots=roots,
             drive=active_drive,
             drive_reader=reader,

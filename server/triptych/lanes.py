@@ -37,12 +37,14 @@ def lane_bounds(policy: Performance, cpus: int) -> dict[str, Bounds]:
             "network": Bounds(2, 12),
             "disk": Bounds(1, 6),
             "export": Bounds(1, 2),
+            "transcode": Bounds(1, 2),
         }
     return {
         "cpu": Bounds(1, max(1, cpus // 2)),
         "network": Bounds(1, 4),
         "disk": Bounds(1, 2),
         "export": Bounds(1, 1),
+        "transcode": Bounds(1, 1),
     }
 
 
@@ -165,6 +167,7 @@ class Lanes:
         self.network = Lane("network", bounds["network"], clock)
         self.disk = Lane("disk", bounds["disk"], clock)
         self.export = Lane("export", bounds["export"], clock)
+        self.transcode = Lane("transcode", bounds["transcode"], clock)
         self.cpu_demand: Callable[[], int] = lambda: 0
         self.on_cpu_limit: Callable[[int], None] = lambda _limit: None
         self._stop = threading.Event()
@@ -173,7 +176,7 @@ class Lanes:
     def set_policy(self, policy: Performance) -> None:
         self.policy = policy
         bounds = lane_bounds(policy, self._cpus)
-        for lane in (self.cpu, self.network, self.disk, self.export):
+        for lane in (self.cpu, self.network, self.disk, self.export, self.transcode):
             lane.set_bounds(bounds[lane.name])
         self.on_cpu_limit(self.cpu.limit)
 
@@ -224,6 +227,8 @@ class Lanes:
     def snapshot(self) -> dict[str, object]:
         return {
             "policy": self.policy,
-            "lanes": {lane.name: lane.snapshot() for lane in (self.cpu, self.network, self.disk, self.export)},
+            "lanes": {
+                lane.name: lane.snapshot() for lane in (self.cpu, self.network, self.disk, self.export, self.transcode)
+            },
             "export_threads": self.export_threads(),
         }

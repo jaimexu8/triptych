@@ -4,8 +4,9 @@ import io
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from concurrent.futures import Future
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Literal
 
@@ -15,6 +16,8 @@ from triptych.contained import OpenedFile, SourceRoot, UnsafePathError, open_con
 from triptych.drive.client import DriveClient, DriveError
 from triptych.drive.reader import DriveReader
 from triptych.jobs import ExpectedJobError, Priority, WorkQueue
+from triptych.lanes import Lane
+from triptych.library.media_range import MediaRangeServer, MediaSource
 from triptych.media import imaging, video
 
 log = logging.getLogger(__name__)
@@ -35,6 +38,13 @@ class Asset:
 
 
 @dataclass(frozen=True)
+class _VideoReaders:
+    blobs: BlobStore | None
+    drive_reader: DriveReader | None
+    roots: dict[int, SourceRoot]
+
+
+@dataclass(frozen=True)
 class BlobAsset:
     blob_id: str
     size_bytes: int
@@ -52,6 +62,7 @@ class Assets:
         blobs: BlobStore,
         *,
         work: WorkQueue,
+        transcode: Lane,
         roots: dict[int, SourceRoot],
         reel_settings: Callable[[], ReelSettings],
         on_change: Callable[[], None],
@@ -65,6 +76,7 @@ class Assets:
         self._catalog = catalog
         self._blobs = blobs
         self._work = work
+        self._transcode = transcode
         self._roots = roots
         self._reel_settings = reel_settings
         self._on_change = on_change
@@ -183,7 +195,8 @@ class Assets:
             elif kind == "proxy":
                 if row["type"] != "video":
                     raise NotGeneratedError("no proxy for this type")
-                data = video.transcode_proxy(opener)
+                with self._transcode.slot():
+                    data = video.transcode_proxy(opener)
             else:
                 settings = self._reel_settings()
                 clips = video.reel_plan(duration_ms or 0, settings.clip_ms, settings.max_clips)
@@ -271,14 +284,14 @@ class Assets:
         row = self._drive_video_row(media_id)
         if row is None:
             return False
-        raw = self._drive_bytes(row)
-        if raw is None:
-            return False
-        try:
-            rendered = video.poster_from_bytes(raw, row["duration_ms"], str(row["ext"] or "mp4"))
-        except video.VideoError as exc:
-            self._mark_unreadable(media_id, exc)
-            raise NotGeneratedError(str(exc)) from exc
+        with self._drive_video_url(media_id, row) as url:
+            if url is None:
+                return False
+            try:
+                rendered = video.poster_from_url(url, row["duration_ms"])
+            except video.VideoError as exc:
+                self._mark_unreadable(media_id, exc)
+                raise NotGeneratedError(str(exc)) from exc
         self._store(media_id, "thumb", rendered, {}, (int(row["mtime"]), int(row["size_bytes"])))
         return True
 
@@ -286,15 +299,38 @@ class Assets:
         row = self._drive_video_row(media_id)
         if row is None:
             return False
-        raw = self._drive_bytes(row)
-        if raw is None:
-            return False
-        try:
-            rendered = video.transcode_proxy_bytes(raw, str(row["ext"] or "mkv"))
-        except video.VideoError as exc:
-            raise NotGeneratedError(str(exc)) from exc
+        with self._drive_video_url(media_id, row) as url:
+            if url is None:
+                return False
+            try:
+                with self._transcode.slot():
+                    rendered = video.transcode_proxy_from_url(url)
+            except video.VideoError as exc:
+                raise NotGeneratedError(str(exc)) from exc
         self._store(media_id, "proxy", rendered, {}, (int(row["mtime"]), int(row["size_bytes"])))
         return True
+
+    @contextmanager
+    def _drive_video_url(self, media_id: int, row: Row) -> Generator[str | None]:
+        blob_id = str(row["blob_id"]) if row["blob_id"] is not None else None
+        if blob_id is None or self._file_blobs is None or not self._file_blobs.exists(blob_id):
+            blob_id = None
+        if blob_id is None and self._drive_reader is None:
+            yield None
+            return
+        src = MediaSource(
+            media_id=media_id,
+            source="drive",
+            size_bytes=int(row["size_bytes"]),
+            ext=str(row["ext"] or ""),
+            blob_id=blob_id,
+            drive_file_id=str(row["drive_file_id"]),
+            local_folder_id=None,
+            rel_path=None,
+        )
+        readers = _VideoReaders(self._file_blobs, self._drive_reader, self._roots)
+        with MediaRangeServer(readers) as server:
+            yield server.register(src)
 
     def _drive_bytes(self, row: Row) -> bytes | None:
         if row["blob_id"] is not None and self._file_blobs is not None:

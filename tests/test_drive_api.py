@@ -147,9 +147,7 @@ def test_an_unreadable_drive_image_is_marked_like_a_local_one(api: tuple[TestCli
     assert any(e["path"].endswith("broken.jpg") for e in errors)
 
 
-def test_drive_trash_list_restore_and_delete_forever(
-    api: tuple[TestClient, AppState], drive: FakeDrive
-) -> None:
+def test_drive_trash_list_restore_and_delete_forever(api: tuple[TestClient, AppState], drive: FakeDrive) -> None:
     client, state = api
     srv = state.services()
     assert srv.drive_outbox is not None

@@ -381,9 +381,7 @@ class DriveSync:
                     )
 
     def _content_changed(self, conn: Connection, file: DriveFile) -> bool:
-        row = conn.execute(
-            "SELECT content_hash, size_bytes FROM media WHERE drive_file_id = ?", (file.id,)
-        ).fetchone()
+        row = conn.execute("SELECT content_hash, size_bytes FROM media WHERE drive_file_id = ?", (file.id,)).fetchone()
         if row is None:
             return False
         if file.md5 is not None and row["content_hash"] is not None and row["content_hash"] != file.md5:
@@ -392,9 +390,9 @@ class DriveSync:
 
     def _drop_stale_blob(self, conn: Connection, file: DriveFile) -> None:
         row = conn.execute(
-            "SELECT id, blob_id, content_hash FROM media WHERE drive_file_id = ? AND blob_id IS NOT NULL", (file.id,)
+            "SELECT id, blob_id FROM media WHERE drive_file_id = ? AND blob_id IS NOT NULL", (file.id,)
         ).fetchone()
-        if row is None or row["content_hash"] is None or file.md5 is None or row["content_hash"] == file.md5:
+        if row is None:
             return
         conn.execute(
             "UPDATE media SET blob_id = NULL, sync_state = CASE WHEN sync_state = 'pinned' THEN 'pinned' "

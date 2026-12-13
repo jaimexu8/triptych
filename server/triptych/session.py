@@ -375,7 +375,6 @@ class AppState:
             reel_settings=lambda: self.services().reel_settings(),
             on_change=self.bump,
         )
-        assets.sweep_orphans()
         warmer = Warmer(catalog, assets, self.bump)
         indexer = Indexer(
             catalog,
@@ -424,9 +423,26 @@ class AppState:
             batch_jobs_mod.resume_extractions(services)
         for lf_id in roots:
             indexer.post(ScanFolder(lf_id))
-        warmer.warm_all()
         self.bump()
         self.changes.notify()
+        if self._start_background:
+            threading.Thread(target=self._finish_open, args=(services,), name="unlock-warm", daemon=True).start()
+        else:
+            assets.sweep_orphans()
+            warmer.warm_all()
+
+    def _finish_open(self, services: Services) -> None:
+        try:
+            if self._services is not services:
+                return
+            services.assets.sweep_orphans()
+            if self._services is not services:
+                return
+            services.warmer.warm_all()
+            if self._services is services:
+                self.bump()
+        except Exception:
+            log.exception("post-unlock warm failed")
 
     def _load_google_drive(self, catalog: Catalog) -> GoogleDriveClient | None:
         record = load_oauth_record(catalog.conn())

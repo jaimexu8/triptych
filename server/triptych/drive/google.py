@@ -407,6 +407,11 @@ class GoogleDriveClient:
         )
         if resp.status == 416:
             return b""
+        want = end - start + 1
+        if resp.status == 206:
+            if len(resp.body) < 1:
+                raise DriveError(f"empty ranged body for {file_id}")
+            return resp.body[:want]
         if resp.status == 200:
             return resp.body[start : end + 1]
         return resp.body

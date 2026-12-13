@@ -47,6 +47,33 @@ def test_setup_then_lock_and_unlock(state: AppState) -> None:
     assert state.state == "unlocked"
 
 
+def test_unlock_returns_before_background_warm_finishes(
+    config: Config, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_warm(self: object) -> int:
+        started.set()
+        assert release.wait(5)
+        return 0
+
+    monkeypatch.setattr("triptych.library.warmer.Warmer.warm_all", slow_warm)
+    monkeypatch.setattr("triptych.library.assets.Assets.sweep_orphans", lambda self: 0)
+    state = AppState(config, clock=clock, start_background=True)
+    try:
+        state.setup(PASSPHRASE)
+        state.lock()
+        state.unlock(PASSPHRASE)
+        assert state.state == "unlocked"
+        assert started.wait(2)
+        assert state.state == "unlocked"
+        release.set()
+    finally:
+        release.set()
+        state.lock(keep_syncing=False)
+
+
 def test_wrong_passphrases_are_throttled_after_five(state: AppState, clock: FakeClock) -> None:
     state.setup(PASSPHRASE)
     state.lock()

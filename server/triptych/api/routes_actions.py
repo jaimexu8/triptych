@@ -271,7 +271,7 @@ def drive_trash_restore(body: DriveTrashIdsBody, services: ServicesDep) -> dict[
 @router.post("/trash/drive/delete")
 def drive_trash_delete(body: DriveTrashDeleteBody, services: ServicesDep) -> dict[str, int]:
     if body.confirm != "DELETE":
-        raise HTTPException(status_code=400, detail='Type DELETE to permanently delete')
+        raise HTTPException(status_code=400, detail="Type DELETE to permanently delete")
     if services.drive is None:
         raise HTTPException(status_code=409, detail="Connect Google Drive to delete forever")
     deleted = 0

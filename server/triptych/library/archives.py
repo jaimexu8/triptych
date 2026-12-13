@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 import os
@@ -171,6 +172,9 @@ def open_zip_archive(services: Services, media_id: int) -> tuple[zipfile.ZipFile
                 raise DriveError("Google Drive reader not available")
             file_id = str(row["drive_file_id"])
             reader.invalidate(file_id)
+            if services.drive is not None:
+                with contextlib.suppress(DriveError):
+                    size = int(services.drive.get(file_id).size)
 
             def read_drive(start: int, length: int) -> bytes:
                 return b"".join(reader.read(file_id, int(start), int(start + length - 1)))

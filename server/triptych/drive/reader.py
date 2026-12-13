@@ -20,6 +20,7 @@ class DriveReader:
         self._cache: OrderedDict[tuple[str, int], bytes] = OrderedDict()
         self._lock = threading.Lock()
         self._fetching: dict[tuple[str, int], threading.Lock] = {}
+        self._generation: dict[str, int] = {}
 
     @property
     def cached_bytes(self) -> int:
@@ -40,6 +41,7 @@ class DriveReader:
             return found
         with self._lock:
             gate = self._fetching.setdefault(key, threading.Lock())
+            gen = self._generation.get(file_id, 0)
         with gate:
             found = self._cached(key)
             if found is not None:
@@ -47,13 +49,18 @@ class DriveReader:
             start = index * self._chunk
             data = self._client.download(file_id, start, start + self._chunk - 1)
             with self._lock:
-                self._cache[key] = data
-                total = sum(len(v) for v in self._cache.values())
-                while total > self._budget and len(self._cache) > 1:
-                    _, evicted = self._cache.popitem(last=False)
-                    total -= len(evicted)
-                self._fetching.pop(key, None)
-            return data
+                if self._generation.get(file_id, 0) == gen:
+                    self._cache[key] = data
+                    total = sum(len(v) for v in self._cache.values())
+                    while total > self._budget and len(self._cache) > 1:
+                        _, evicted = self._cache.popitem(last=False)
+                        total -= len(evicted)
+                    if self._fetching.get(key) is gate:
+                        self._fetching.pop(key, None)
+                    return data
+                if self._fetching.get(key) is gate:
+                    self._fetching.pop(key, None)
+            return self._chunk_at(file_id, index)
 
     def read(self, file_id: str, start: int, end: int) -> Iterator[bytes]:
         offset = start
@@ -72,12 +79,13 @@ class DriveReader:
 
     def invalidate(self, file_id: str) -> None:
         with self._lock:
+            self._generation[file_id] = self._generation.get(file_id, 0) + 1
             for key in [k for k in self._cache if k[0] == file_id]:
                 del self._cache[key]
-            for key in [k for k in self._fetching if k[0] == file_id]:
-                self._fetching.pop(key, None)
 
     def invalidate_all(self) -> None:
         with self._lock:
+            ids = {k[0] for k in self._cache} | set(self._generation)
+            for file_id in ids:
+                self._generation[file_id] = self._generation.get(file_id, 0) + 1
             self._cache.clear()
-            self._fetching.clear()

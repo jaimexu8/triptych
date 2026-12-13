@@ -59,10 +59,12 @@ def test_stale_chunk_cache_breaks_zip_until_invalidated() -> None:
     def read_range(start: int, length: int) -> bytes:
         return b"".join(reader.read(file.id, start, start + length - 1))
 
-    with zipfile.ZipFile(RangeSeekableFile(len(second), read_range)) as zf:
-        with pytest.raises(zipfile.BadZipFile, match="Bad magic number|File name"):
-            for info in zf.infolist():
-                zf.read(info)
+    with (
+        zipfile.ZipFile(RangeSeekableFile(len(second), read_range)) as zf,
+        pytest.raises(zipfile.BadZipFile, match=r"Bad magic number|File name"),
+    ):
+        for info in zf.infolist():
+            zf.read(info)
 
     reader.invalidate(file.id)
     with zipfile.ZipFile(RangeSeekableFile(len(second), read_range)) as zf:
@@ -82,3 +84,60 @@ def test_invalidate_drops_only_that_file() -> None:
     b"".join(reader.read(a.id, 0, 999))
     b"".join(reader.read(b.id, 0, 999))
     assert drive.calls.count("download") == before + 1
+
+
+def test_in_flight_download_cannot_poison_cache_after_invalidate() -> None:
+    import threading
+
+    from triptych.drive.client import DriveError
+
+    class HoldDrive(FakeDrive):
+        def __init__(self) -> None:
+            super().__init__()
+            self.hold = threading.Event()
+            self.started = threading.Event()
+            self.snapshot: bytes | None = None
+
+        def download(self, file_id: str, start: int, end: int) -> bytes:
+            with self._lock:
+                self.calls.append("download")
+                if file_id not in self._content:
+                    raise DriveError(f"no content for {file_id}")
+                data = self._content[file_id][start : end + 1]
+            if start == 0 and self.snapshot is None:
+                self.snapshot = data
+                self.started.set()
+                self.hold.wait(timeout=5)
+                return self.snapshot
+            return data
+
+    drive = HoldDrive()
+    first = _zip_bytes("small.bin")
+    file = drive.add_file("pack.zip", first)
+    reader = DriveReader(drive, chunk_size=64, cache_bytes=64 * 1024)
+
+    def warm_old() -> None:
+        b"".join(reader.read(file.id, 0, 63))
+
+    thread = threading.Thread(target=warm_old)
+    thread.start()
+    assert drive.started.wait(timeout=5)
+
+    second = _zip_bytes(*(f"f{i}.bin" for i in range(40)))
+    assert len(second) > len(first)
+    drive.update(file.id, content=second)
+    reader.invalidate(file.id)
+    fresh = b"".join(reader.read(file.id, 0, 63))
+    assert fresh == second[:64]
+
+    drive.hold.set()
+    thread.join(timeout=5)
+
+    after = b"".join(reader.read(file.id, 0, 63))
+    assert after == second[:64]
+
+    def read_range(start: int, length: int) -> bytes:
+        return b"".join(reader.read(file.id, start, start + length - 1))
+
+    with zipfile.ZipFile(RangeSeekableFile(len(second), read_range)) as zf:
+        assert zf.read("f0.bin") == b"payload-f0.bin"

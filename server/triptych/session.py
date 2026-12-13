@@ -135,7 +135,12 @@ class Services:
     stopping: threading.Event = field(default_factory=threading.Event)
 
     def has_work(self) -> bool:
-        return self.work.pending() > 0 or self.indexer.busy()
+        return (
+            self.work.pending() > 0
+            or self.indexer.busy()
+            or (self.drive_poller is not None and self.drive_poller.busy())
+            or (self.drive_downloader is not None and self.drive_downloader.busy())
+        )
 
     def reel_settings(self) -> ReelSettings:
         return ReelSettings(int(self.settings["reel_clip_ms"]), int(self.settings["reel_max_clips"]))

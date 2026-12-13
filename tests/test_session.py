@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -9,6 +10,9 @@ import pytest
 
 from conftest import FAST_KDF, PASSPHRASE, FakeClock, index_all, open_library
 from triptych.config import Config, OutsideMountError, normalize_host_path, parse_mounts
+from triptych.drive.fake import FakeDrive
+from triptych.drive.model import FilesPage
+from triptych.drive.sync import DrivePoller
 from triptych.jobs import Priority
 from triptych.library.folder_store import STORE_DIR
 from triptych.session import (
@@ -100,6 +104,41 @@ def test_auto_lock_waits_until_queued_work_is_done(state: AppState, clock: FakeC
     clock.advance(600)
     assert not state.check_idle()
     state.services().work.drain()
+    assert state.check_idle()
+    assert state.state == "locked"
+
+
+class ListingDrive(FakeDrive):
+    def __init__(self) -> None:
+        super().__init__()
+        self.listing = threading.Event()
+        self.release = threading.Event()
+
+    def list_files(self, page_token: str | None) -> FilesPage:
+        self.listing.set()
+        assert self.release.wait(10)
+        return super().list_files(page_token)
+
+
+def test_auto_lock_waits_for_a_drive_index_in_progress(config: Config, clock: FakeClock) -> None:
+    drive = ListingDrive()
+    state = AppState(config, clock=clock, start_background=False, drive=drive)
+    state.setup(PASSPHRASE)
+    state.update_settings({"auto_lock_minutes": 2})
+    services = state.services()
+    assert services.drive_sync is not None
+    assert services.drive_outbox is not None
+    poller = DrivePoller(services.drive_sync, services.drive_outbox, lambda: 3600.0)
+    services.drive_poller = poller
+    poller.start()
+    try:
+        assert drive.listing.wait(10)
+        clock.advance(600)
+        assert not state.check_idle()
+    finally:
+        drive.release.set()
+    poller.stop()
+    assert not poller.busy()
     assert state.check_idle()
     assert state.state == "locked"
 

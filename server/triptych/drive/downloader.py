@@ -179,6 +179,10 @@ class SyncDownloader:
             self._thread.join(timeout=30)
         self._pool.shutdown(wait=True, cancel_futures=True)
 
+    def busy(self) -> bool:
+        with self._lock:
+            return bool(self._inflight)
+
     def paused(self) -> bool:
         row = self._catalog.conn().execute("SELECT sync_paused FROM drive_state WHERE id = 1").fetchone()
         return bool(row and row["sync_paused"])

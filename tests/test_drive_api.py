@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import io
 from collections.abc import Generator
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from conftest import PASSPHRASE, FakeClock
+from test_pdf import make_pdf
 from triptych.api.app import create_app
 from triptych.config import Config
-from triptych.drive.fake import FakeDrive
+from triptych.drive.fake import ROOT_ID, FakeDrive
 from triptych.jobs import Priority
 from triptych.library.assets import NotGeneratedError
 from triptych.session import AppState
@@ -162,3 +165,21 @@ def test_archive_endpoint_moves_drive_items_and_reports_the_archive_folder(api: 
     assert [(i["name"], i["defer_load"]) for i in inside["items"]] == [("square.png", True)]
     everything = client.get("/api/browse", params={"view": "all", "search": "square"}).json()
     assert square["id"] not in [i["id"] for i in everything["items"]]
+
+
+def test_a_drive_pdf_shows_its_thumbnail_and_pages(api: tuple[TestClient, AppState], drive: FakeDrive) -> None:
+    client, state = api
+    root = client.post("/api/drive/sync").json()["root_folder_id"]
+    drive.add_file("guide.pdf", make_pdf([(600, 800), (800, 600)]), ROOT_ID)
+    client.post("/api/drive/sync")
+    top = client.get("/api/browse", params={"view": "folder", "folder_id": root}).json()
+    guide = next(i for i in top["items"] if i["name"] == "guide.pdf")
+    assert guide["type"] == "pdf"
+    client.post("/api/thumbs/request", json={"ids": [guide["id"]]})
+    state.services().work.drain()
+    assert client.get(f"/api/media/{guide['id']}/thumb").status_code == 200
+    info = client.get(f"/api/media/{guide['id']}").json()
+    assert (info["view"], info["pages"]) == ("pdf", [{"w": 600, "h": 800}, {"w": 800, "h": 600}])
+    page = client.get(f"/api/media/{guide['id']}/pages/2", params={"width": 960})
+    assert page.status_code == 200
+    assert Image.open(io.BytesIO(page.content)).size == (960, 720)

@@ -470,6 +470,7 @@ class DrivePoller:
         self._after_sync = after_sync
         self._stop = threading.Event()
         self._wake = threading.Event()
+        self._syncing = threading.Event()
         self._thread = threading.Thread(target=self._run, name="drive-sync", daemon=True)
 
     def start(self) -> None:
@@ -477,6 +478,9 @@ class DrivePoller:
 
     def poke(self) -> None:
         self._wake.set()
+
+    def busy(self) -> bool:
+        return self._syncing.is_set()
 
     def stop(self) -> None:
         self._stop.set()
@@ -486,6 +490,7 @@ class DrivePoller:
 
     def _run(self) -> None:
         while not self._stop.is_set():
+            self._syncing.set()
             try:
                 self._outbox.flush()
                 self._sync.run_once()
@@ -500,6 +505,8 @@ class DrivePoller:
             except Exception:
                 log.exception("drive sync failed")
                 retry = None
+            finally:
+                self._syncing.clear()
             interval = self._interval_s()
             self._wake.wait(interval if retry is None else min(interval, retry))
             self._wake.clear()

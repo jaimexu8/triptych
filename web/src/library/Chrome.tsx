@@ -23,6 +23,7 @@ export type Place =
   | "recent"
   | "important"
   | "archive"
+  | "trash"
   | "settings"
   | "duplicates"
   | "projects"
@@ -228,6 +229,17 @@ export function Sidebar({
           Archive
         </button>
       )}
+      {drive?.connected && (
+        <button
+          aria-current={current("trash")}
+          title="Items in Google Drive trash"
+          onClick={() => {
+            onNavigate({ view: "trash", folderId: null, flat: false });
+          }}
+        >
+          Drive trash
+        </button>
+      )}
       <button
         aria-current={current("duplicates")}
         onClick={() => {
@@ -348,6 +360,7 @@ const TITLES: Record<Place, string> = {
   recent: "Recent",
   important: "Favorites",
   archive: "Archive",
+  trash: "Drive trash",
   settings: "Settings",
   duplicates: "Duplicates",
   projects: "Projects",

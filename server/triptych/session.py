@@ -466,6 +466,7 @@ class AppState:
             folder_stores=services.folder_stores,
             blobs=services.blobs,
             thumbs=services.thumbs,
+            reader=drive_reader,
         )
         if services.drive_outbox is not None:
             services.drive_outbox.close()

@@ -14,6 +14,7 @@ from triptych.drive.outbox import PENDING_PREFIX, Outbox, pending_targets
 from triptych.drive.projects_shared import PREFIX as PROJECT_PREFIX
 from triptych.drive.projects_shared import queue_project, sync_projects_from_drive
 from triptych.drive.props import decode_important, decode_tags
+from triptych.drive.reader import DriveReader
 from triptych.drive.shared import DEFINITIONS, import_definitions, queue_definitions, tag_ids_by_uid
 from triptych.library import tags
 from triptych.library.folder_store import FolderStore
@@ -84,6 +85,7 @@ class DriveSync:
         *,
         blobs: BlobStore | None = None,
         thumbs: BlobStore | None = None,
+        reader: DriveReader | None = None,
     ) -> None:
         self._catalog = catalog
         self._client = client
@@ -91,6 +93,7 @@ class DriveSync:
         self._folder_stores = folder_stores
         self._blobs = blobs
         self._thumbs = thumbs
+        self._reader = reader
         self._lock = threading.Lock()
 
     def _state(self, conn: Connection) -> tuple[str | None, str | None]:
@@ -315,7 +318,10 @@ class DriveSync:
         if media_type is None:
             self._remove(conn, file.id)
             return
-        self._drop_stale_blob(conn, file)
+        if self._content_changed(conn, file):
+            if self._reader is not None:
+                self._reader.invalidate(file.id)
+            self._drop_stale_blob(conn, file)
         conn.execute(
             f"""
             INSERT INTO media (source, drive_file_id, drive_parent_id, sync_state, rel_path, name, name_key,
@@ -373,6 +379,16 @@ class DriveSync:
                     conn.executemany(
                         "INSERT INTO media_tag (media_id, tag_id) VALUES (?, ?)", [(media_id, tid) for tid in to_add]
                     )
+
+    def _content_changed(self, conn: Connection, file: DriveFile) -> bool:
+        row = conn.execute(
+            "SELECT content_hash, size_bytes FROM media WHERE drive_file_id = ?", (file.id,)
+        ).fetchone()
+        if row is None:
+            return False
+        if file.md5 is not None and row["content_hash"] is not None and row["content_hash"] != file.md5:
+            return True
+        return int(row["size_bytes"] or 0) != int(file.size or 0)
 
     def _drop_stale_blob(self, conn: Connection, file: DriveFile) -> None:
         row = conn.execute(

@@ -1393,8 +1393,14 @@ a {
   position: relative;
   display: flex;
   align-items: center;
-  flex: 1;
+  flex: 1 1 200px;
+  min-width: 160px;
   max-width: 480px;
+}
+
+.search-container .tag-query-input {
+  flex: 1;
+  min-width: 0;
 }
 
 .search-input {

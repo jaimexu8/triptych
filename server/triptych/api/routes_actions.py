@@ -224,6 +224,65 @@ def empty_local_trash(st: StateDep, _: ServicesDep) -> dict[str, int]:
     return {"count": st.empty_trash()}
 
 
+class DriveTrashIdsBody(BaseModel):
+    drive_ids: list[str] = Field(default_factory=list[str])
+
+
+class DriveTrashDeleteBody(DriveTrashIdsBody):
+    confirm: str
+
+
+@router.get("/trash/drive")
+def drive_trash(
+    services: ServicesDep,
+    page_token: Annotated[str | None, Query()] = None,
+) -> dict[str, Any]:
+    if services.drive is None:
+        raise HTTPException(status_code=409, detail="Connect Google Drive to browse trash")
+    page = services.drive.list_trashed(page_token)
+    return {
+        "items": [
+            {
+                "drive_id": f.id,
+                "name": f.name,
+                "is_folder": f.is_folder,
+                "size_bytes": f.size,
+                "mtime": f.modified_ms,
+            }
+            for f in page.files
+        ],
+        "next_page_token": page.next_page_token,
+    }
+
+
+@router.post("/trash/drive/restore")
+def drive_trash_restore(body: DriveTrashIdsBody, services: ServicesDep) -> dict[str, int]:
+    if services.drive is None:
+        raise HTTPException(status_code=409, detail="Connect Google Drive to restore from trash")
+    restored = 0
+    for drive_id in body.drive_ids:
+        services.drive.set_trashed(drive_id, False)
+        if services.drive_sync is not None:
+            services.drive_sync.refresh_one(drive_id)
+        restored += 1
+    return {"restored": restored}
+
+
+@router.post("/trash/drive/delete")
+def drive_trash_delete(body: DriveTrashDeleteBody, services: ServicesDep) -> dict[str, int]:
+    if body.confirm != "DELETE":
+        raise HTTPException(status_code=400, detail='Type DELETE to permanently delete')
+    if services.drive is None:
+        raise HTTPException(status_code=409, detail="Connect Google Drive to delete forever")
+    deleted = 0
+    for drive_id in body.drive_ids:
+        services.drive.delete(drive_id)
+        if services.drive_sync is not None:
+            services.drive_sync.refresh_one(drive_id)
+        deleted += 1
+    return {"deleted": deleted}
+
+
 @router.get("/jobs")
 def list_jobs(services: ServicesDep) -> dict[str, Any]:
     return {"jobs": services.batch_jobs.list_jobs() if services.batch_jobs is not None else []}

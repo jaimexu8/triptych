@@ -63,6 +63,7 @@ interface Props extends ItemHandlers {
   columns: ListColumns;
   onColumns: (columns: ListColumns) => void;
   onBackground: () => void;
+  onBackgroundMenu: (event: React.MouseEvent) => void;
 }
 
 function ListRow({
@@ -167,6 +168,10 @@ export function ListView(props: Props) {
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) props.onBackground();
         setMenu(null);
+      }}
+      onContextMenu={(e) => {
+        if (e.target !== e.currentTarget) return;
+        props.onBackgroundMenu(e);
       }}
     >
       <div

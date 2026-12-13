@@ -21,6 +21,7 @@ describe("isLibraryView", () => {
     const nonLibraryViews: Place[] = [
       "settings",
       "duplicates",
+      "trash",
       "projects",
       "project_editor",
       "zip",

@@ -69,3 +69,15 @@ class DriveReader:
 
     def read_all(self, file_id: str, size: int) -> bytes:
         return b"".join(self.read(file_id, 0, size - 1)) if size > 0 else b""
+
+    def invalidate(self, file_id: str) -> None:
+        with self._lock:
+            for key in [k for k in self._cache if k[0] == file_id]:
+                del self._cache[key]
+            for key in [k for k in self._fetching if k[0] == file_id]:
+                self._fetching.pop(key, None)
+
+    def invalidate_all(self) -> None:
+        with self._lock:
+            self._cache.clear()
+            self._fetching.clear()

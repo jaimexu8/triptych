@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type InputHTMLAttributes } from "react";
+import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type Ref } from "react";
 import { getJson } from "../api";
 import { activeTagToken, insertTagSuggestion, matchTagQuery, tagDisplayPath } from "./tagTree";
 import type { Tag } from "./types";
@@ -7,9 +7,10 @@ type Props = Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange"> &
   value: string;
   onChange: (value: string) => void;
   tags?: Tag[];
+  inputRef?: Ref<HTMLInputElement | null>;
 };
 
-export function TagQueryInput({ value, onChange, tags: tagsProp, ...rest }: Props) {
+export function TagQueryInput({ value, onChange, tags: tagsProp, inputRef, ...rest }: Props) {
   const [fetched, setFetched] = useState<Tag[]>([]);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -54,6 +55,7 @@ export function TagQueryInput({ value, onChange, tags: tagsProp, ...rest }: Prop
     <div className="tag-query-input" ref={wrapRef}>
       <input
         {...rest}
+        ref={inputRef}
         value={value}
         aria-autocomplete="list"
         aria-controls={show ? listId : undefined}
@@ -67,7 +69,10 @@ export function TagQueryInput({ value, onChange, tags: tagsProp, ...rest }: Prop
           setOpen(true);
         }}
         onKeyDown={(e) => {
-          if (!show) return;
+          if (!show) {
+            rest.onKeyDown?.(e);
+            return;
+          }
           if (e.key === "ArrowDown") {
             e.preventDefault();
             setActive((i) => Math.min(i + 1, suggestions.length - 1));
@@ -79,9 +84,13 @@ export function TagQueryInput({ value, onChange, tags: tagsProp, ...rest }: Prop
             if (choice) {
               e.preventDefault();
               pick(choice);
+              return;
             }
+            rest.onKeyDown?.(e);
           } else if (e.key === "Escape") {
             setOpen(false);
+          } else {
+            rest.onKeyDown?.(e);
           }
         }}
       />

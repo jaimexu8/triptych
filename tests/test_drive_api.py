@@ -147,6 +147,43 @@ def test_an_unreadable_drive_image_is_marked_like_a_local_one(api: tuple[TestCli
     assert any(e["path"].endswith("broken.jpg") for e in errors)
 
 
+def test_drive_trash_list_restore_and_delete_forever(
+    api: tuple[TestClient, AppState], drive: FakeDrive
+) -> None:
+    client, state = api
+    srv = state.services()
+    assert srv.drive_outbox is not None
+    status = client.post("/api/drive/sync").json()
+    top = client.get("/api/browse", params={"view": "folder", "folder_id": status["root_folder_id"]}).json()
+    square = next(i for i in top["items"] if i["name"] == "square.png")
+    assert client.post("/api/actions/trash", json={"media_ids": [square["id"]], "folder_ids": []}).status_code == 200
+    srv.drive_outbox.flush()
+
+    listed = client.get("/api/trash/drive").json()
+    assert any(i["name"] == "square.png" for i in listed["items"])
+    drive_id = next(i["drive_id"] for i in listed["items"] if i["name"] == "square.png")
+
+    bad = client.post("/api/trash/drive/delete", json={"drive_ids": [drive_id], "confirm": "nope"})
+    assert bad.status_code == 400
+
+    restored = client.post("/api/trash/drive/restore", json={"drive_ids": [drive_id]})
+    assert restored.status_code == 200
+    assert restored.json()["restored"] == 1
+    assert client.get("/api/trash/drive").json()["items"] == []
+    again = client.get("/api/browse", params={"view": "folder", "folder_id": status["root_folder_id"]}).json()
+    assert any(i["name"] == "square.png" for i in again["items"])
+
+    square2 = next(i for i in again["items"] if i["name"] == "square.png")
+    assert client.post("/api/actions/trash", json={"media_ids": [square2["id"]], "folder_ids": []}).status_code == 200
+    srv.drive_outbox.flush()
+    drive_id = next(i["drive_id"] for i in client.get("/api/trash/drive").json()["items"] if i["name"] == "square.png")
+    deleted = client.post("/api/trash/drive/delete", json={"drive_ids": [drive_id], "confirm": "DELETE"})
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] == 1
+    assert client.get("/api/trash/drive").json()["items"] == []
+    assert drive_id not in {f.id for f in drive.list_all()}
+
+
 def test_archive_endpoint_moves_drive_items_and_reports_the_archive_folder(api: tuple[TestClient, AppState]) -> None:
     client, _ = api
     status = client.post("/api/drive/sync").json()

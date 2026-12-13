@@ -5,6 +5,7 @@ import { Hotbar, HotbarTab, isLibraryView, ViewerBar, type Nav, Sidebar, StatusB
 import { isFocusableMedia, mediaIndices, mediaPosition, stepMedia } from "./mediaSequence";
 import { DRAG_TYPE } from "./drag";
 import { DuplicatesPage } from "./DuplicatesPage";
+import { TrashPage } from "./TrashPage";
 import { ProjectEditor } from "./ProjectEditor";
 import { ProjectsPage } from "./ProjectsPage";
 import {
@@ -170,7 +171,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [clipboard, setClipboard] = useState<{ mode: "cut" | "copy"; targets: Targets } | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; kind: "item" | "background" } | null>(null);
 
   const [singleRename, setSingleRename] = useState<{ id: number; name: string; kind: "media" | "folder" } | null>(null);
   const [batchRename, setBatchRename] = useState<number[] | null>(null);
@@ -567,11 +568,12 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
   const onItemMenu = useCallback(
     (index: number, item: Item, event: React.MouseEvent) => {
       event.preventDefault();
+      event.stopPropagation();
       if (!isSelected(activeSelection, item.key)) {
         setFocusIndex(index);
         setSelection(selectOnly(item.key, index));
       }
-      setMenu({ x: event.clientX, y: event.clientY });
+      setMenu({ x: event.clientX, y: event.clientY, kind: "item" });
     },
     [activeSelection],
   );
@@ -713,6 +715,15 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
     setFocusIndex(null);
     setPendingKey(key);
   }, []);
+
+  const onBackgroundMenu = useCallback(
+    (event: React.MouseEvent) => {
+      event.preventDefault();
+      advanceTo(null);
+      setMenu({ x: event.clientX, y: event.clientY, kind: "background" });
+    },
+    [advanceTo],
+  );
 
   const run = useCallback(
     async (work: () => Promise<void>, failure: string) => {
@@ -1566,7 +1577,10 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
   const showFocus = focusOpen && activeFocus !== null && inLibrary;
   const appClass = settings.sidebar_visible ? "app" : "app no-sidebar";
   const empty = list.loaded && total === 0;
-  const canPaste = clipboard !== null && nav.view === "folder";
+  const canPaste = clipboard !== null && (nav.view === "folder" || nav.view === "archive");
+  const canNewFolder =
+    (nav.view === "folder" || nav.view === "archive") && (nav.folderId != null || list.breadcrumb.length > 0);
+  const newFolderParentId = nav.folderId ?? list.breadcrumb.at(-1)?.id ?? null;
   const dropProps = { onDragItem, onDropOnFolder, onDropFiles, dragType: DRAG_TYPE };
   const uploadFolderId = nav.view === "folder" ? nav.folderId : null;
 
@@ -1594,6 +1608,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
         }}
       />
     );
+  } else if (nav.view === "trash") {
+    main = <TrashPage onToast={addToast} />;
   } else if (nav.view === "projects") {
     main = (
       <ProjectsPage
@@ -1744,6 +1760,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
           advanceTo(null);
           setMenu(null);
         }}
+        onBackgroundMenu={onBackgroundMenu}
         {...dropProps}
       />
     );
@@ -1764,6 +1781,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
           advanceTo(null);
           setMenu(null);
         }}
+        onBackgroundMenu={onBackgroundMenu}
         onRubberBand={onRubberBand}
         {...dropProps}
       />
@@ -1911,7 +1929,20 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
         )}
       </main>
 
-      {inLibrary && menu && (
+      {inLibrary && menu?.kind === "background" && (
+        <FloatingMenu x={menu.x} y={menu.y}>
+          {canNewFolder &&
+            menuAction("New folder", () => {
+              setNewFolderOpen(true);
+            })}
+          {menuAction("Paste", () => void paste(), !canPaste)}
+          {menuAction("Select all", () => {
+            setSelection((sel) => selectAll(sel));
+          })}
+        </FloatingMenu>
+      )}
+
+      {inLibrary && menu?.kind === "item" && (
         <FloatingMenu x={menu.x} y={menu.y}>
           {menuAction("Open", () => {
             if (activeFocus !== null) openIndex(activeFocus);
@@ -1919,6 +1950,10 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
           {menuAction("Select all", () => {
             setSelection((sel) => selectAll(sel));
           })}
+          {canNewFolder &&
+            menuAction("New folder", () => {
+              setNewFolderOpen(true);
+            })}
           <hr />
           {menuAction("Tags…", () => {
             setTagPickerOpen(true);
@@ -2086,7 +2121,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
 
       {newFolderOpen && (
         <NewFolderModal
-          currentFolderId={nav.folderId}
+          currentFolderId={newFolderParentId}
           onClose={() => {
             setNewFolderOpen(false);
           }}

@@ -451,6 +451,32 @@ class GoogleDriveClient:
     def set_trashed(self, file_id: str, trashed: bool) -> DriveFile:
         return self._patch_file(file_id, {"trashed": trashed})
 
+    def list_trashed(self, page_token: str | None) -> FilesPage:
+        params: dict[str, str] = {
+            "q": "trashed = true",
+            "spaces": "drive",
+            "pageSize": str(self._page_size),
+            "fields": f"nextPageToken,files({FILE_FIELDS})",
+        }
+        if page_token is not None:
+            params["pageToken"] = page_token
+        url = f"{DRIVE_API}/files?{urllib.parse.urlencode(params)}"
+        resp = self._request("GET", url, cost=COST_LIST)
+        data = resp.json()
+        files: list[DriveFile] = []
+        for raw in _as_list(data.get("files")):
+            item = _as_map(raw)
+            if not item:
+                continue
+            self._cache_thumb_link(item)
+            files.append(_parse_file(item))
+        next_token = data.get("nextPageToken")
+        return FilesPage(files=files, next_page_token=str(next_token) if next_token else None)
+
+    def delete(self, file_id: str) -> None:
+        url = f"{DRIVE_API}/files/{urllib.parse.quote(file_id, safe='')}"
+        self._request("DELETE", url, cost=COST_EDIT, allow_404=True)
+
     def create_folder(self, name: str, parent: str) -> DriveFile:
         params = urllib.parse.urlencode({"fields": FILE_FIELDS})
         url = f"{DRIVE_API}/files?{params}"

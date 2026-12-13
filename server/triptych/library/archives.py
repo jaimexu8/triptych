@@ -134,6 +134,16 @@ def _decode_filename(info: zipfile.ZipInfo) -> str:
         return info.filename
 
 
+class _OwnedZipFile(zipfile.ZipFile):
+    def close(self) -> None:
+        stream = self.fp
+        try:
+            super().close()
+        finally:
+            if stream is not None and not stream.closed:
+                stream.close()
+
+
 def open_zip_archive(services: Services, media_id: int) -> tuple[zipfile.ZipFile, Row]:
     conn = services.catalog.conn()
     row = conn.execute(
@@ -160,6 +170,7 @@ def open_zip_archive(services: Services, media_id: int) -> tuple[zipfile.ZipFile
             if reader is None:
                 raise DriveError("Google Drive reader not available")
             file_id = str(row["drive_file_id"])
+            reader.invalidate(file_id)
 
             def read_drive(start: int, length: int) -> bytes:
                 return b"".join(reader.read(file_id, int(start), int(start + length - 1)))
@@ -170,6 +181,7 @@ def open_zip_archive(services: Services, media_id: int) -> tuple[zipfile.ZipFile
         if root is None:
             raise FileNotFoundError(f"Local folder for media {media_id} not available")
         opened = open_contained_fd(root, str(row["rel_path"]))
+        size = int(opened.size)
 
         def read_local(start: int, length: int) -> bytes:
             return opened.pread(int(length), int(start))
@@ -182,7 +194,7 @@ def open_zip_archive(services: Services, media_id: int) -> tuple[zipfile.ZipFile
 
     stream = RangeSeekableFile(size, read_fn, on_close=on_close)
     try:
-        zf = zipfile.ZipFile(stream)
+        zf = _OwnedZipFile(stream)
     except BaseException:
         stream.close()
         raise

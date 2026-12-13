@@ -125,6 +125,15 @@ class FakeDrive:
             self._call("set_trashed")
             return self._record(replace(self._live(file_id), trashed=trashed))
 
+    def list_trashed(self, page_token: str | None) -> FilesPage:
+        with self._lock:
+            self._call("list_trashed")
+            live = sorted((f for f in self._files.values() if f.trashed), key=lambda f: f.id)
+            start = int(page_token or 0)
+            chunk = live[start : start + self.page_size]
+            more = start + self.page_size < len(live)
+            return FilesPage(chunk, str(start + self.page_size) if more else None)
+
     def create_folder(self, name: str, parent: str) -> DriveFile:
         with self._lock:
             self._call("create_folder")

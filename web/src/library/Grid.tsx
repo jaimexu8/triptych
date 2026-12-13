@@ -30,6 +30,7 @@ interface Props extends ItemHandlers {
   hoverPreviews: boolean;
   onLayout: (layout: GridLayout) => void;
   onBackground: () => void;
+  onBackgroundMenu: (event: React.MouseEvent) => void;
   onRubberBand: (band: RubberBand) => void;
 }
 
@@ -129,6 +130,12 @@ export function Grid(props: Props) {
       role="grid"
       aria-label="Files"
       aria-rowcount={rows}
+      onContextMenu={(e) => {
+        if (e.target !== e.currentTarget && !(e.target instanceof Element && e.target === e.currentTarget.firstElementChild)) {
+          return;
+        }
+        props.onBackgroundMenu(e);
+      }}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         const p = toContent(e);

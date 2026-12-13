@@ -2,6 +2,7 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 import { send } from "../api";
 import { appendClause, hasClause, toggleClause } from "./filterQuery";
 import { tagClause, tagDisplayPath } from "./tagTree";
+import { TagQueryInput } from "./TagQueryInput";
 import type { Tag } from "./types";
 
 interface Props {
@@ -11,6 +12,8 @@ interface Props {
   tags: Tag[];
   onSavedViewCreated?: () => void;
 }
+
+const SEARCH_DEBOUNCE_MS = 180;
 
 export function FilterPanel({ inputRef, search, onSearch, tags, onSavedViewCreated }: Props) {
   const [open, setOpen] = useState(false);
@@ -29,6 +32,7 @@ export function FilterPanel({ inputRef, search, onSearch, tags, onSavedViewCreat
   const [selectedTagId, setSelectedTagId] = useState<number | "">(tags[0]?.id ?? "");
 
   const panelRef = useRef<HTMLDivElement>(null);
+  const debounceRef = useRef<number | null>(null);
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -44,9 +48,26 @@ export function FilterPanel({ inputRef, search, onSearch, tags, onSavedViewCreat
     };
   }, [open]);
 
-  const commitDraft = (val: string) => {
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
+    };
+  }, []);
+
+  const commitDraft = (val: string, immediate = true) => {
     setDraft(val);
-    onSearch(val.trim());
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    if (immediate) {
+      onSearch(val.trim());
+      return;
+    }
+    debounceRef.current = window.setTimeout(() => {
+      debounceRef.current = null;
+      onSearch(val.trim());
+    }, SEARCH_DEBOUNCE_MS);
   };
 
   const addClause = (clause: string) => {
@@ -89,14 +110,15 @@ export function FilterPanel({ inputRef, search, onSearch, tags, onSavedViewCreat
   return (
     <div className="search-container" ref={panelRef}>
       <span className="search-icon">🔍</span>
-      <input
-        ref={inputRef}
+      <TagQueryInput
+        inputRef={inputRef}
         type="text"
         className="search-input"
         placeholder="Search or filter (e.g. tag:portrait size>10MB)…"
         value={draft}
-        onChange={(e) => {
-          setDraft(e.target.value);
+        tags={tags}
+        onChange={(val) => {
+          commitDraft(val, false);
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter") {

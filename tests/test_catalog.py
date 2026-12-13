@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from triptych.catalog import migrations
-from triptych.catalog.db import WrongKeyError, connect, natural_key, transaction
+from triptych.catalog.db import Catalog, WrongKeyError, connect, natural_key, transaction
 from triptych.catalog.files import catalog_path
 from triptych.catalog.migrations import Migration, SchemaTooNewError, migrate, schema_version
 from triptych.vault import SecretKey
@@ -204,3 +204,19 @@ def test_catalog_with_job_origin_numbered_21_still_gets_nested_tags(tmp_path: Pa
     assert "origin" in {r[1] for r in conn.execute("PRAGMA table_info(export_job)")}
     assert conn.execute("SELECT media_id FROM pending_extract").fetchone()[0] == 9
     conn.close()
+
+
+def test_catalog_closes_connections_of_finished_threads(tmp_path: Path) -> None:
+    key = SecretKey.generate()
+    catalog = Catalog(tmp_path / "catalog.db", key)
+
+    def use() -> None:
+        catalog.conn().execute("SELECT 1")
+
+    for _ in range(20):
+        worker = threading.Thread(target=use)
+        worker.start()
+        worker.join()
+    use()
+    assert catalog.open_connections <= 2
+    catalog.close()

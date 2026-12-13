@@ -54,6 +54,8 @@ def connect(path: Path, key: SecretKey) -> Connection:
         conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
     except DatabaseError as exc:
         conn.close()
+        if isinstance(exc, OperationalError):
+            raise
         raise WrongKeyError from exc
     conn.execute("PRAGMA temp_store = MEMORY")
     conn.execute("PRAGMA journal_mode = WAL")
@@ -92,7 +94,7 @@ class Catalog:
         self.path = path
         self._key = key
         self._local = threading.local()
-        self._all: list[Connection] = []
+        self._all: list[tuple[threading.Thread, Connection]] = []
         self._lock = threading.Lock()
         self._closed = False
 
@@ -102,16 +104,29 @@ class Catalog:
         existing: Connection | None = getattr(self._local, "conn", None)
         if existing is not None:
             return existing
+        self._close_dead_threads()
         new = connect(self.path, self._key)
         self._local.conn = new
         with self._lock:
-            self._all.append(new)
+            self._all.append((threading.current_thread(), new))
         return new
+
+    @property
+    def open_connections(self) -> int:
+        with self._lock:
+            return len(self._all)
+
+    def _close_dead_threads(self) -> None:
+        with self._lock:
+            dead = [c for t, c in self._all if not t.is_alive()]
+            self._all = [(t, c) for t, c in self._all if t.is_alive()]
+        for c in dead:
+            c.close()
 
     def close(self) -> None:
         self._closed = True
         with self._lock:
-            for c in self._all:
+            for _, c in self._all:
                 with contextlib.suppress(DatabaseError):
                     c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                 c.close()

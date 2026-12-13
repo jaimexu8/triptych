@@ -202,3 +202,28 @@ def test_background_file_actions_move_copy_rename_importance_trash(
     st.lock()
     st.unlock(PASSPHRASE)
     st.lock()
+
+
+def test_an_extraction_runs_on_its_own_database_connection(config: Config, tmp_path: Path) -> None:
+    folder = tmp_path / "lib"
+    for name in ("one.zip", "two.zip"):
+        fixtures.write_zip(folder / name)
+    st = AppState(config, start_background=False)
+    open_library(st, folder)
+    index_all(st)
+    srv = st.services()
+    conn = srv.catalog.conn()
+    zips = [int(r["id"]) for r in conn.execute("SELECT id FROM media WHERE type = 'zip' ORDER BY id")]
+    job = batch_jobs.enqueue_extract(srv, zips, media_only=True, archive=False, password=None)
+    conn.execute("BEGIN")
+    try:
+        worker = threading.Thread(target=srv.work.drain)
+        worker.start()
+        worker.join(30)
+    finally:
+        conn.execute("ROLLBACK")
+    assert srv.batch_jobs is not None
+    done = srv.batch_jobs.get(job["id"])
+    assert done is not None
+    assert done["status"] == "completed", done["error"]
+    assert conn.execute("SELECT count(*) FROM pending_extract").fetchone()[0] == 0

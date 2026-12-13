@@ -435,7 +435,7 @@ def enqueue_extract(
 
         def settle(record: PendingExtract) -> None:
             if not services.stopping.is_set():
-                _forget_pending(conn, record.id)
+                _forget_pending(services.catalog.conn(), record.id)
 
         def one(mid: int) -> None:
             record = pending[mid]
@@ -453,7 +453,7 @@ def enqueue_extract(
                     advance=advance,
                     is_cancelled=is_cancelled,
                     resume=archives.ResumePoint(record.folder_id) if resume is not None else None,
-                    on_folder=lambda folder_id: _remember_folder(conn, record.id, folder_id),
+                    on_folder=lambda folder_id: _remember_folder(services.catalog.conn(), record.id, folder_id),
                 )
             except Exception as exc:
                 outcomes[mid] = (None, f"{name}: {exc}", False)
@@ -494,7 +494,7 @@ def enqueue_extract(
 
     def forget_all() -> None:
         for record in pending.values():
-            _forget_pending(conn, record.id)
+            _forget_pending(services.catalog.conn(), record.id)
 
     return _manager(services).submit("extract", label, total, run, origin=job_origin, on_user_cancel=forget_all)
 

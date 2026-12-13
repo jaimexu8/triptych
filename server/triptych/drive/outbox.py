@@ -107,11 +107,12 @@ class Outbox:
             return None
         return max(0.0, (int(row["next_attempt_at"]) - _now_ms()) / 1000)
 
-    def flush(self) -> int:
+    def flush(self, limit: int | None = None) -> int:
         with self._lock:
             conn = self._catalog.conn()
             done = 0
-            while True:
+            sent = 0
+            while limit is None or sent < limit:
                 rows = self._due(conn)
                 if not rows:
                     break
@@ -123,6 +124,7 @@ class Outbox:
                         outcomes = [self._send(conn, rows[0]["op"], payload)]
                     except DriveError as exc:
                         outcomes = [exc]
+                sent += len(rows)
                 settled = [self._settle(conn, row, outcome) for row, outcome in zip(rows, outcomes, strict=True)]
                 if "done" in settled:
                     done += settled.count("done")

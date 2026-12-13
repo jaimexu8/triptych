@@ -456,6 +456,9 @@ class DriveSync:
         )
 
 
+FLUSH_PER_PASS = 200
+
+
 class DrivePoller:
     def __init__(
         self,
@@ -463,8 +466,10 @@ class DrivePoller:
         outbox: Outbox,
         interval_s: Callable[[], float],
         after_sync: Callable[[], None] | None = None,
+        flush_per_pass: int = FLUSH_PER_PASS,
     ) -> None:
         self._sync = sync
+        self._flush_per_pass = flush_per_pass
         self._outbox = outbox
         self._interval_s = interval_s
         self._after_sync = after_sync
@@ -492,7 +497,7 @@ class DrivePoller:
         while not self._stop.is_set():
             self._syncing.set()
             try:
-                self._outbox.flush()
+                self._outbox.flush(self._flush_per_pass)
                 self._sync.run_once()
                 if self._after_sync is not None:
                     self._after_sync()

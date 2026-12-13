@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import os
 import shutil
 import threading
@@ -7,19 +8,22 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from conftest import FAST_KDF, PASSPHRASE, FakeClock, index_all, open_library
 from triptych.config import Config, OutsideMountError, normalize_host_path, parse_mounts
 from triptych.drive.fake import FakeDrive
-from triptych.drive.model import FilesPage
+from triptych.drive.model import ChangesPage, FilesPage
 from triptych.drive.sync import DrivePoller
 from triptych.jobs import Priority
+from triptych.library import actions
 from triptych.library.folder_store import STORE_DIR
 from triptych.session import (
     AlreadySetUpError,
     AppState,
     FolderPassphraseError,
     LockedError,
+    Services,
     SourceNotFoundError,
     SourceOverlapError,
     ThrottledError,
@@ -108,6 +112,12 @@ def test_auto_lock_waits_until_queued_work_is_done(state: AppState, clock: FakeC
     assert state.state == "locked"
 
 
+def _png_bytes() -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (8, 8), (200, 40, 40)).save(out, "PNG")
+    return out.getvalue()
+
+
 class ListingDrive(FakeDrive):
     def __init__(self) -> None:
         super().__init__()
@@ -141,6 +151,54 @@ def test_auto_lock_waits_for_a_drive_index_in_progress(config: Config, clock: Fa
     assert not poller.busy()
     assert state.check_idle()
     assert state.state == "locked"
+
+
+PNG = _png_bytes()
+
+
+class CountingDrive(FakeDrive):
+    def __init__(self, outbox_pending: Callable[[], int]) -> None:
+        super().__init__()
+        self.outbox_pending = outbox_pending
+        self.pending_at_check: int | None = None
+        self.checked = threading.Event()
+
+    def changes(self, page_token: str) -> ChangesPage:
+        if not self.checked.is_set():
+            self.pending_at_check = self.outbox_pending()
+            self.checked.set()
+        return super().changes(page_token)
+
+
+def test_drive_changes_are_read_between_batches_of_a_long_upload_backlog(config: Config, clock: FakeClock) -> None:
+    holder: list[Services] = []
+    drive = CountingDrive(lambda: holder[0].drive_outbox.counts()[0] if holder[0].drive_outbox else 0)
+    state = AppState(config, clock=clock, start_background=False, drive=drive)
+    state.setup(PASSPHRASE)
+    services = state.services()
+    holder.append(services)
+    assert services.drive_sync is not None
+    assert services.drive_outbox is not None
+    services.drive_sync.run_once()
+    root = (
+        services.catalog.conn()
+        .execute(
+            "SELECT f.id FROM folder f JOIN drive_state s ON s.id = 1 "
+            "WHERE f.source = 'drive' AND f.drive_folder_id = s.root_folder_id"
+        )
+        .fetchone()
+    )
+    for i in range(12):
+        actions.upload_file(services, int(root["id"]), f"photo_{i}.png", PNG)
+    poller = DrivePoller(services.drive_sync, services.drive_outbox, lambda: 3600.0, flush_per_pass=4)
+    poller.start()
+    try:
+        assert drive.checked.wait(10)
+    finally:
+        poller.stop()
+    assert drive.pending_at_check is not None
+    assert drive.pending_at_check > 0
+    state.lock()
 
 
 def test_folder_store_is_created_and_travels_with_folder(state: AppState, library: Path, tmp_path: Path) -> None:

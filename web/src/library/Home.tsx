@@ -41,6 +41,7 @@ import {
   type Direction,
 } from "./selection";
 import { TagPicker } from "./TagPicker";
+import { TagBrowser } from "./TagBrowser";
 import { tagClause } from "./tagTree";
 import { ToastContainer, type ToastInfo } from "./Toast";
 import { type UndoResult, undoMessage } from "./undo";
@@ -177,6 +178,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [dropping, setDropping] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [tagBrowserOpen, setTagBrowserOpen] = useState(false);
   const [cheatOpen, setCheatOpen] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [openProject, setOpenProject] = useState<{ id: number; name: string } | null>(null);
@@ -1373,6 +1375,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
     moveTargets !== null ||
     newFolderOpen ||
     historyOpen ||
+    tagBrowserOpen ||
     cheatOpen ||
     confirm !== null;
 
@@ -1867,9 +1870,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
               },
             });
           }}
-          onSelectTag={(tag) => {
-            setSearch(tagClause(tag.name));
-            navigate({ view: "all", folderId: null, flat: true });
+          onOpenTags={() => {
+            setTagBrowserOpen(true);
           }}
           onOpenHistory={() => {
             setHistoryOpen(true);
@@ -2095,6 +2097,19 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
         />
       )}
 
+      {tagBrowserOpen && (
+        <TagBrowser
+          tags={tags}
+          activeTagName={tags.find((t) => tagClause(t.name) === search.trim())?.name ?? null}
+          onSelect={(tag) => {
+            setSearch(tagClause(tag.name));
+            navigate({ view: "all", folderId: null, flat: true });
+          }}
+          onClose={() => {
+            setTagBrowserOpen(false);
+          }}
+        />
+      )}
       {historyOpen && (
         <HistoryModal
           onClose={() => {

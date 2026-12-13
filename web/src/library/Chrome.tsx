@@ -108,7 +108,7 @@ interface SidebarProps extends DropTarget {
   onSelectSavedView: (view: SavedView) => void;
   onToggleSavedViewImportant: (view: SavedView) => void;
   onDeleteSavedView: (view: SavedView) => void;
-  onSelectTag: (tag: Tag) => void;
+  onOpenTags: () => void;
   onOpenHistory: () => void;
   onLock: () => void;
   onQuit: (() => void) | null;
@@ -129,7 +129,7 @@ export function Sidebar({
   onSelectSavedView,
   onToggleSavedViewImportant,
   onDeleteSavedView,
-  onSelectTag,
+  onOpenTags,
   onOpenHistory,
   onLock,
   onQuit,
@@ -285,23 +285,7 @@ export function Sidebar({
         </>
       )}
 
-      {tags.length > 0 && (
-        <>
-          <div className="group">Tags</div>
-          {tags.slice(0, 15).map((t) => (
-            <button
-              key={t.id}
-              className="indent"
-              title={t.path}
-              onClick={() => { onSelectTag(t); }}
-              style={{ display: "flex", alignItems: "center", gap: 6 }}
-            >
-              {t.color && <span className="dot" style={{ background: t.color, width: 6, height: 6, borderRadius: "50%" }} />}
-              <span>{t.name}</span>
-            </button>
-          ))}
-        </>
-      )}
+      {tags.length > 0 && <button onClick={onOpenTags}>Tags</button>}
 
       <div className="spacer" />
       <button onClick={onOpenHistory}>History</button>

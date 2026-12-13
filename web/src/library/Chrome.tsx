@@ -321,6 +321,11 @@ export function Sidebar({
   );
 }
 
+export function currentJob(jobs: readonly BatchJob[]): { job: BatchJob; more: number } | null {
+  const job = jobs.find((j) => j.status === "running") ?? jobs[0];
+  return job ? { job, more: jobs.length - 1 } : null;
+}
+
 export function jobProgressText(job: BatchJob): string {
   const started = job.origin ? `, started on ${job.origin}` : "";
   const progress = job.kind === "export" ? `${String(job.done)}%` : `${formatCount(job.done)} / ${formatCount(job.total)}`;
@@ -575,12 +580,15 @@ export function StatusBar({
 }: StatusBarProps) {
   const localSync = status?.local_sync;
   let work = "";
-  const activeJobs = status?.active_jobs ?? [];
-  if (status && activeJobs.length === 0) {
+  const current = currentJob(status?.active_jobs ?? []);
+  if (status && !current) {
     if (status.scanning > 0) work = "Looking for files…";
     else if (status.pending > 0) work = `Indexing, ${formatCount(status.pending)} waiting`;
     else if (status.background_jobs > 0) work = `Making previews, ${formatCount(status.background_jobs)} waiting`;
   }
+  const syncing = !current && !work && drive?.connected === true && !drive.last_error && drive.waiting > 0;
+  const showLocalSync =
+    !current && !work && !syncing && localSync !== undefined && localSync !== null && (localSync.paused || localSync.remaining_files > 0);
   return (
     <footer className="statusbar" aria-live="polite">
       <span>
@@ -593,22 +601,25 @@ export function StatusBar({
         </span>
       )}
       <span className="spacer" />
-      {activeJobs.map((job) => (
-        <span key={job.id} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <span>{jobProgressText(job)}</span>
-          <progress value={job.done} max={Math.max(1, job.total)} style={{ width: 72, height: 8 }} />
+      {current && (
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <span>
+            {jobProgressText(current.job)}
+            {current.more > 0 ? ` · ${formatCount(current.more)} more queued` : ""}
+          </span>
+          <progress value={current.job.done} max={Math.max(1, current.job.total)} style={{ width: 72, height: 8 }} />
           {onCancelJob && (
             <button
               type="button"
               onClick={() => {
-                onCancelJob(job.id);
+                onCancelJob(current.job.id);
               }}
             >
               Cancel
             </button>
           )}
         </span>
-      ))}
+      )}
       {status && status.errors > 0 && (
         <button onClick={onShowErrors}>
           {formatCount(status.errors)} file{status.errors === 1 ? "" : "s"} couldn't be read
@@ -620,10 +631,8 @@ export function StatusBar({
           Google Drive offline{drive.waiting > 0 ? `, ${formatCount(drive.waiting)} waiting` : ""}
         </span>
       )}
-      {drive?.connected && !drive.last_error && drive.waiting > 0 && (
-        <span>Syncing, {formatCount(drive.waiting)} waiting</span>
-      )}
-      {localSync && (localSync.paused || localSync.remaining_files > 0) && (
+      {syncing && <span>Syncing, {formatCount(drive.waiting)} waiting</span>}
+      {showLocalSync && (
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
           <span>
             {localSync.paused
@@ -649,7 +658,9 @@ export function StatusBar({
           {formatCount(drive.failed)} change{drive.failed === 1 ? "" : "s"} not applied on Drive
         </span>
       )}
-      {drive?.connected && !drive.indexed && !drive.last_error && <span>Reading Google Drive…</span>}
+      {!current && !work && !syncing && !showLocalSync && drive?.connected && !drive.indexed && !drive.last_error && (
+        <span>Reading Google Drive…</span>
+      )}
       {autoAdvance !== undefined && onToggleAutoAdvance && (
         <button
           className="status-toggle"

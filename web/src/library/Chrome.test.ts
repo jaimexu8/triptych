@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isLibraryView, jobProgressText, type Place } from "./Chrome";
+import { currentJob, isLibraryView, jobProgressText, type Place } from "./Chrome";
 import type { BatchJob } from "./types";
 
 describe("isLibraryView", () => {
@@ -72,5 +72,15 @@ describe("jobProgressText", () => {
         }),
       ),
     ).toBe("Exporting Trip, started on Windows: 40%");
+  });
+});
+
+describe("currentJob", () => {
+  it("shows one job: the running one, with how many more are queued", () => {
+    const queued = job({ id: "a", status: "queued" });
+    const running = job({ id: "b", status: "running" });
+    expect(currentJob([queued, running, job({ id: "c", status: "queued" })])).toEqual({ job: running, more: 2 });
+    expect(currentJob([queued])).toEqual({ job: queued, more: 0 });
+    expect(currentJob([])).toBeNull();
   });
 });

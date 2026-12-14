@@ -638,3 +638,29 @@ def test_upload_stream_sends_chunks_and_resumes_from_the_confirmed_range(monkeyp
     assert uploaded.id == "up-9"
     assert bytes(received) == data
     assert dropped[0]
+
+
+def test_upload_stream_sends_app_properties() -> None:
+    seen_meta: list[dict[str, object]] = []
+    session = "https://www.googleapis.com/upload/drive/v3/files?upload_id=prop"
+
+    def handler(method: str, url: str, headers: Mapping[str, str], body: bytes | None) -> HttpResponse:
+        if method == "POST":
+            seen_meta.append(json.loads((body or b"").decode()))
+            return HttpResponse(200, {"location": session}, b"")
+        return _json_resp(_sample_file("up-10", "big.mp4", parents=["parent-1"], size="5"))
+
+    client = GoogleDriveClient(
+        oauth_config=OAuthClientConfig("cid", "sec"),
+        access_token="tok",
+        refresh_token="ref-1",
+        expires_at=9_999_999_999,
+        account_email="user@example.com",
+        root_folder_id="root-id",
+        transport=StubTransport(handler),
+    )
+    uploaded = client.upload_stream("big.mp4", io.BytesIO(b"hello"), 5, "parent-1", {"triptych_upload": "pending:1"})
+    assert uploaded.id == "up-10"
+    assert seen_meta == [
+        {"name": "big.mp4", "parents": ["parent-1"], "appProperties": {"triptych_upload": "pending:1"}}
+    ]

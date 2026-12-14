@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import io
 import os
 import secrets
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import BinaryIO
+from types import TracebackType
+from typing import BinaryIO, Self
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
@@ -196,6 +198,84 @@ class SealedWriter:
         _write_chunks(path, header, cipher, pieces, None)
 
 
+class BlobStream:
+    def __init__(self, key: SecretKey, path: Path) -> None:
+        step = CHUNK + TAG
+        fh = path.open("rb")
+        try:
+            cipher, header = _reader(key, fh.read(SEALED_HEADER))
+            size = os.fstat(fh.fileno()).st_size - header
+            count = max(1, -(-size // step))
+            plain = size - count * TAG
+            if size < TAG or plain < 0:
+                raise BlobCorruptError("blob too short")
+            fh.seek(header + (count - 1) * step)
+            try:
+                cipher.decrypt(_nonce(count - 1, True), fh.read(step), None)
+            except Exception as exc:
+                raise BlobCorruptError("blob is truncated") from exc
+        except BaseException:
+            fh.close()
+            raise
+        self._fh = fh
+        self._cipher = cipher
+        self._header = header
+        self._count = count
+        self.size = plain
+        self._pos = 0
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._fh.close()
+
+    def tell(self) -> int:
+        return self._pos
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        if whence == io.SEEK_SET:
+            target = offset
+        elif whence == io.SEEK_CUR:
+            target = self._pos + offset
+        elif whence == io.SEEK_END:
+            target = self.size + offset
+        else:
+            raise ValueError(f"invalid whence: {whence}")
+        if target < 0:
+            raise ValueError(f"negative seek position: {target}")
+        self._pos = target
+        return self._pos
+
+    def read(self, size: int = -1, /) -> bytes:
+        if self._pos >= self.size or size == 0:
+            return b""
+        want = self.size - self._pos if size < 0 else min(size, self.size - self._pos)
+        start = self._pos
+        end = start + want
+        step = CHUNK + TAG
+        first, last = start // CHUNK, (end - 1) // CHUNK
+        out: list[bytes] = []
+        for i in range(first, last + 1):
+            self._fh.seek(self._header + i * step)
+            try:
+                out.append(self._cipher.decrypt(_nonce(i, i == self._count - 1), self._fh.read(step), None))
+            except Exception as exc:
+                raise BlobCorruptError("blob failed authentication") from exc
+        joined = b"".join(out)
+        offset = start - first * CHUNK
+        self._pos = end
+        return joined[offset : offset + want]
+
+
 class BlobStore:
     def __init__(self, root: Path, key: SecretKey) -> None:
         self.root = root
@@ -261,6 +341,9 @@ class BlobStore:
 
     def get(self, blob_id: str) -> bytes:
         return decrypt(self._key, self.path_for(blob_id).read_bytes())
+
+    def open_plain(self, blob_id: str) -> BlobStream:
+        return BlobStream(self._key, self.path_for(blob_id))
 
     def copy_plain(self, blob_id: str, dest: BinaryIO) -> int:
         path = self.path_for(blob_id)

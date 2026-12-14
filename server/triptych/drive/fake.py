@@ -7,11 +7,16 @@ import threading
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import BinaryIO
 
 from PIL import Image
 
-from triptych.drive.client import ChangesTokenExpiredError, DriveError, DriveNotFoundError, DriveOfflineError
+from triptych.drive.client import (
+    ByteStream,
+    ChangesTokenExpiredError,
+    DriveError,
+    DriveNotFoundError,
+    DriveOfflineError,
+)
 from triptych.drive.model import FOLDER_MIME, Change, ChangesPage, DriveFile, FilesPage
 from triptych.media import imaging
 from triptych.media.formats import MIME, ext_of
@@ -162,14 +167,25 @@ class FakeDrive:
                 None,
             )
 
-    def upload_stream(self, name: str, stream: BinaryIO, size: int, parent: str) -> DriveFile:
+    def upload_stream(
+        self,
+        name: str,
+        stream: ByteStream,
+        size: int,
+        parent: str,
+        app_properties: Mapping[str, str] | None = None,
+    ) -> DriveFile:
         with self._lock:
             self._call("upload")
             self._live(parent)
         data = stream.read()
         if len(data) != size:
             raise DriveError("file changed during upload")
-        return self.add_file(name, data, parent)
+        file = self.add_file(name, data, parent)
+        if not app_properties:
+            return file
+        with self._lock:
+            return self._record(replace(file, app_properties=dict(app_properties)))
 
     def copy(self, file_id: str, parent: str, name: str) -> DriveFile:
         with self._lock:

@@ -19,6 +19,7 @@ from conftest import PASSPHRASE, FakeClock
 from triptych.catalog.db import transaction
 from triptych.config import Config
 from triptych.drive.cache import evict_cached_files
+from triptych.drive.client import ByteStream
 from triptych.drive.fake import ROOT_ID, FakeDrive
 from triptych.drive.model import DriveFile
 from triptych.drive.oauth import UrllibTransport
@@ -213,12 +214,12 @@ def _entry_offsets(raw: bytes) -> list[int]:
 
 def test_extract_and_archive_zip_with_gap_before_central_directory(state: AppState, drive: SlowDrive) -> None:
     srv = state.services()
-    entries = {f"pack/img_{i}.png": _png((i * 40 % 256, i * 20 % 256, 100)) for i in range(6)}
+    entries = {f"pack/写真_{i}.png": _png((i * 40 % 256, i * 20 % 256, 100)) for i in range(6)}
     base = _zip_with_dir(entries)
     padded = _insert_gap_before_cd(base, b"\x1d\x82\xd1\xd6" * 64)
 
     with zipfile.ZipFile(io.BytesIO(padded)) as raw_zf, pytest.raises(zipfile.BadZipFile, match="Bad magic number"):
-        raw_zf.read("pack/img_0.png")
+        raw_zf.read("pack/写真_0.png")
 
     drive.add_file("pack.zip", padded, ROOT_ID)
     _sync(srv)
@@ -533,5 +534,98 @@ def test_extracted_images_know_their_size_before_and_after_drive_reports_it(
 
         assert drive.uploads == 3
         assert tuple(conn.execute(query).fetchone()) == (24, 16)
+    finally:
+        app_state.lock()
+
+
+def test_rolling_outbox_does_not_wait_for_slow_upload_before_starting_later_ones(
+    config: Config, clock: FakeClock, library: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("triptych.drive.outbox.UPLOAD_WORKERS", 2)
+    release_slow = threading.Event()
+    fast_done = 0
+    fast_lock = threading.Lock()
+
+    class BlockingDrive(FakeDrive):
+        def upload(
+            self, name: str, data: bytes, parent: str, app_properties: Mapping[str, str] | None = None
+        ) -> DriveFile:
+            nonlocal fast_done
+            if name == "slow.png":
+                assert release_slow.wait(timeout=5.0), "later fast uploads should finish while slow.png is in flight"
+            file = super().upload(name, data, parent, app_properties)
+            if name != "slow.png":
+                with fast_lock:
+                    fast_done += 1
+                    if fast_done == 3:
+                        release_slow.set()
+            return file
+
+    drive = BlockingDrive()
+    app_state = AppState(config, clock=clock, start_background=False, drive=drive)
+    app_state.setup(PASSPHRASE)
+    app_state.add_source(str(library), PASSPHRASE)
+    try:
+        srv = app_state.services()
+        assert srv.blobs is not None and srv.drive_outbox is not None
+        conn = srv.catalog.conn()
+        for name in ("slow.png", "fast_1.png", "fast_2.png", "fast_3.png"):
+            blob = srv.blobs.put(b"img")
+            payload = {"created": f"pending:{name}", "parent": ROOT_ID, "name": name, "blob": blob}
+            conn.execute(
+                "INSERT INTO sync_queue (op, payload, created_at) VALUES ('upload', ?, 0)", (json.dumps(payload),)
+            )
+        conn.commit()
+
+        assert srv.drive_outbox.flush() == 4
+        assert fast_done == 3
+        assert release_slow.is_set()
+    finally:
+        app_state.lock()
+
+
+def test_large_outbox_upload_streams_with_marker(
+    config: Config, clock: FakeClock, library: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("triptych.drive.outbox.STREAM_UPLOAD_THRESHOLD", 16)
+    streamed: list[tuple[str, int, dict[str, str]]] = []
+
+    class TrackingDrive(FakeDrive):
+        def upload_stream(
+            self,
+            name: str,
+            stream: ByteStream,
+            size: int,
+            parent: str,
+            app_properties: Mapping[str, str] | None = None,
+        ) -> DriveFile:
+            streamed.append((name, size, dict(app_properties or {})))
+            return super().upload_stream(name, stream, size, parent, app_properties)
+
+    drive = TrackingDrive()
+    app_state = AppState(config, clock=clock, start_background=False, drive=drive)
+    app_state.setup(PASSPHRASE)
+    app_state.add_source(str(library), PASSPHRASE)
+    try:
+        srv = app_state.services()
+        assert srv.blobs is not None and srv.drive_outbox is not None
+        data = b"0123456789abcdef" * 10
+        blob = srv.blobs.put(data)
+        with srv.blobs.open_plain(blob) as reader:
+            assert reader.size == len(data)
+            assert reader.read(5) == b"01234"
+            assert reader.seek(10) == 10
+            assert reader.read(6) == b"abcdef"
+        conn = srv.catalog.conn()
+        payload = {"created": "pending:big", "parent": ROOT_ID, "name": "big.mp4", "blob": blob}
+        conn.execute("INSERT INTO sync_queue (op, payload, created_at) VALUES ('upload', ?, 0)", (json.dumps(payload),))
+        conn.commit()
+
+        assert srv.drive_outbox.flush() == 1
+        assert streamed == [("big.mp4", len(data), {UPLOAD_MARKER_KEY: "pending:big"})]
+        uploaded = [f for f in drive.list_all() if f.name == "big.mp4"]
+        assert len(uploaded) == 1
+        assert uploaded[0].app_properties.get(UPLOAD_MARKER_KEY) == "pending:big"
+        assert drive.download(uploaded[0].id, 0, len(data) - 1) == data
     finally:
         app_state.lock()

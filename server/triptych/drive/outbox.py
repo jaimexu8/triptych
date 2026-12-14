@@ -7,7 +7,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -22,7 +22,8 @@ log = logging.getLogger(__name__)
 Op = Literal["rename", "move", "trash", "untrash", "new_folder", "copy", "props", "appdata", "upload", "log"]
 PENDING_PREFIX = "pending:"
 MAX_BACKOFF_S = 64
-UPLOAD_WORKERS = 8
+UPLOAD_WORKERS = 12
+STREAM_UPLOAD_THRESHOLD = 5 * 1024 * 1024
 UPLOAD_MARKER_KEY = "triptych_upload"
 FOLDER_MARKER_KEY = "triptych_folder"
 
@@ -113,41 +114,36 @@ class Outbox:
             done = 0
             sent = 0
             while limit is None or sent < limit:
-                rows = self._due(conn)
-                if not rows:
+                head = self._next_due(conn)
+                if head is None:
                     break
-                if rows[0]["op"] == "upload":
-                    outcomes = self._run_uploads(conn, rows)
-                else:
-                    payload: dict[str, Any] = json.loads(rows[0]["payload"])
-                    try:
-                        outcomes = [self._send(conn, rows[0]["op"], payload)]
-                    except DriveError as exc:
-                        outcomes = [exc]
-                sent += len(rows)
-                settled = [self._settle(conn, row, outcome) for row, outcome in zip(rows, outcomes, strict=True)]
-                if "done" in settled:
-                    done += settled.count("done")
+                if head["op"] == "upload":
+                    remaining = None if limit is None else limit - sent
+                    finished, dispatched, retry = self._flush_uploads(conn, remaining)
+                    done += finished
+                    sent += dispatched
+                    if retry:
+                        break
+                    continue
+                payload: dict[str, Any] = json.loads(head["payload"])
+                try:
+                    outcome: DriveFile | DriveError | None = self._send(conn, head["op"], payload)
+                except DriveError as exc:
+                    outcome = exc
+                sent += 1
+                status = self._settle(conn, head, outcome)
+                if status == "done":
+                    done += 1
                     self._on_change()
-                if "retry" in settled:
+                if status == "retry":
                     break
             return done
 
-    def _due(self, conn: Connection) -> list[Row]:
-        rows = conn.execute(
-            "SELECT * FROM sync_queue WHERE status = 'pending' ORDER BY id LIMIT ?", (UPLOAD_WORKERS,)
-        ).fetchall()
-        now = _now_ms()
-        if not rows or int(rows[0]["next_attempt_at"]) > now:
-            return []
-        if rows[0]["op"] != "upload":
-            return rows[:1]
-        batch: list[Row] = []
-        for row in rows:
-            if row["op"] != "upload" or int(row["next_attempt_at"]) > now:
-                break
-            batch.append(row)
-        return batch
+    def _next_due(self, conn: Connection) -> Row | None:
+        row = conn.execute("SELECT * FROM sync_queue WHERE status = 'pending' ORDER BY id LIMIT 1").fetchone()
+        if row is None or int(row["next_attempt_at"]) > _now_ms():
+            return None
+        return row
 
     def _settle(self, conn: Connection, row: Row, outcome: DriveFile | DriveError | None) -> str:
         payload: dict[str, Any] = json.loads(row["payload"])
@@ -184,24 +180,74 @@ class Outbox:
             conn.execute("DELETE FROM sync_queue WHERE id = ?", (row["id"],))
         return "done"
 
-    def _run_uploads(self, conn: Connection, rows: list[Row]) -> list[DriveFile | DriveError]:
-        jobs: list[_Upload] = []
-        with transaction(conn):
+    def _flush_uploads(self, conn: Connection, limit: int | None) -> tuple[int, int, bool]:
+        in_flight: dict[Future[DriveFile | DriveError], Row] = {}
+        last_id = 0
+        done = 0
+        dispatched = 0
+        retry = False
+        queue_blocked = False
+
+        def fill() -> None:
+            nonlocal last_id, dispatched, queue_blocked
+            if retry or queue_blocked:
+                return
+            slots = UPLOAD_WORKERS - len(in_flight)
+            if limit is not None:
+                slots = min(slots, limit - dispatched)
+            if slots <= 0:
+                return
+            rows = conn.execute(
+                "SELECT * FROM sync_queue WHERE status = 'pending' AND id > ? ORDER BY id LIMIT ?",
+                (last_id, slots),
+            ).fetchall()
+            if not rows:
+                return
+            now = _now_ms()
+            ready: list[Row] = []
             for row in rows:
-                payload: dict[str, Any] = json.loads(row["payload"])
-                jobs.append(
-                    _Upload(
+                if row["op"] != "upload" or int(row["next_attempt_at"]) > now:
+                    queue_blocked = True
+                    break
+                ready.append(row)
+            if not ready:
+                return
+            jobs: list[tuple[Row, _Upload]] = []
+            with transaction(conn):
+                for row in ready:
+                    payload: dict[str, Any] = json.loads(row["payload"])
+                    job = _Upload(
                         marker=str(payload["created"]),
                         parent=_resolve(conn, str(payload["parent"])),
                         name=str(payload["name"]),
                         blob=str(payload["blob"]),
                         resumed=bool(payload.get("sent")) or int(row["attempts"]) > 0,
                     )
-                )
-                if not payload.get("sent"):
-                    payload["sent"] = True
-                    conn.execute("UPDATE sync_queue SET payload = ? WHERE id = ?", (json.dumps(payload), row["id"]))
-        return list(self._uploads.map(self._upload, jobs))
+                    if not payload.get("sent"):
+                        payload["sent"] = True
+                        conn.execute("UPDATE sync_queue SET payload = ? WHERE id = ?", (json.dumps(payload), row["id"]))
+                    jobs.append((row, job))
+            for row, job in jobs:
+                in_flight[self._uploads.submit(self._upload, job)] = row
+                last_id = int(row["id"])
+                dispatched += 1
+
+        fill()
+        while in_flight:
+            completed, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+            changed = False
+            for fut in completed:
+                row = in_flight.pop(fut)
+                status = self._settle(conn, row, fut.result())
+                if status == "done":
+                    done += 1
+                    changed = True
+                elif status == "retry":
+                    retry = True
+            if changed:
+                self._on_change()
+            fill()
+        return done, dispatched, retry
 
     def _upload(self, job: _Upload) -> DriveFile | DriveError:
         if self._lanes is None:
@@ -221,7 +267,12 @@ class Outbox:
             if self._blobs is None:
                 return DriveError("the staged file store is locked")
             try:
-                data = self._blobs.get(job.blob)
+                with self._blobs.open_plain(job.blob) as stream:
+                    if stream.size > STREAM_UPLOAD_THRESHOLD:
+                        return self._client.upload_stream(
+                            job.name, stream, stream.size, job.parent, {UPLOAD_MARKER_KEY: job.marker}
+                        )
+                    data = stream.read()
             except (FileNotFoundError, BlobCorruptError):
                 return DriveError("the staged file is missing or damaged")
             return self._client.upload(job.name, data, job.parent, {UPLOAD_MARKER_KEY: job.marker})

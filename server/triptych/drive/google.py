@@ -7,9 +7,10 @@ import time
 import urllib.parse
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import Any, BinaryIO, cast
+from typing import Any, cast
 
 from triptych.drive.client import (
+    ByteStream,
     ChangesTokenExpiredError,
     DriveError,
     DriveNotFoundError,
@@ -545,8 +546,18 @@ class GoogleDriveClient:
         self._cache_thumb_link(raw)
         return _parse_file(raw)
 
-    def upload_stream(self, name: str, stream: BinaryIO, size: int, parent: str) -> DriveFile:
+    def upload_stream(
+        self,
+        name: str,
+        stream: ByteStream,
+        size: int,
+        parent: str,
+        app_properties: Mapping[str, str] | None = None,
+    ) -> DriveFile:
         mime = MIME.get(ext_of(name), "application/octet-stream")
+        metadata: dict[str, Any] = {"name": name, "parents": [parent]}
+        if app_properties:
+            metadata["appProperties"] = dict(app_properties)
         params = urllib.parse.urlencode({"uploadType": "resumable", "fields": FILE_FIELDS})
         started = self._request(
             "POST",
@@ -557,7 +568,7 @@ class GoogleDriveClient:
                 "X-Upload-Content-Type": mime,
                 "X-Upload-Content-Length": str(size),
             },
-            body=json.dumps({"name": name, "parents": [parent]}).encode("utf-8"),
+            body=json.dumps(metadata).encode("utf-8"),
         )
         session = started.headers.get("location")
         if not session:

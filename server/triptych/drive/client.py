@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import BinaryIO, Protocol
+from typing import Protocol
 
 from triptych.drive.model import ChangesPage, DriveFile, FilesPage
 
@@ -27,6 +27,12 @@ class DriveNotFoundError(DriveError):
 
 
 RETRYABLE: tuple[type[DriveError], ...] = (DriveOfflineError, DriveRateLimitedError)
+
+
+class ByteStream(Protocol):
+    def read(self, size: int = -1, /) -> bytes: ...
+
+    def seek(self, offset: int, whence: int = 0, /) -> int: ...
 
 
 class DriveClient(Protocol):
@@ -64,7 +70,14 @@ class DriveClient(Protocol):
 
     def find_by_property(self, parent: str, key: str, value: str) -> DriveFile | None: ...
 
-    def upload_stream(self, name: str, stream: BinaryIO, size: int, parent: str) -> DriveFile: ...
+    def upload_stream(
+        self,
+        name: str,
+        stream: ByteStream,
+        size: int,
+        parent: str,
+        app_properties: Mapping[str, str] | None = None,
+    ) -> DriveFile: ...
 
     def copy(self, file_id: str, parent: str, name: str) -> DriveFile: ...
 

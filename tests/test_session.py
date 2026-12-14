@@ -58,8 +58,11 @@ def test_unlock_returns_before_background_warm_finishes(
         assert release.wait(5)
         return 0
 
+    def no_sweep(self: object) -> int:
+        return 0
+
     monkeypatch.setattr("triptych.library.warmer.Warmer.warm_all", slow_warm)
-    monkeypatch.setattr("triptych.library.assets.Assets.sweep_orphans", lambda self: 0)
+    monkeypatch.setattr("triptych.library.assets.Assets.sweep_orphans", no_sweep)
     state = AppState(config, clock=clock, start_background=True)
     try:
         state.setup(PASSPHRASE)

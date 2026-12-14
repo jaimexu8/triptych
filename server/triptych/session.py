@@ -438,7 +438,8 @@ class AppState:
             services.assets.sweep_orphans()
             if self._services is not services:
                 return
-            services.warmer.warm_all()
+            if services.warmer is not None:
+                services.warmer.warm_all()
             if self._services is services:
                 self.bump()
         except Exception:

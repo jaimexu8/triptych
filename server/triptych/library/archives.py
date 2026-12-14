@@ -202,9 +202,7 @@ def _matches_local_header(
     raw = fp.read(_LOCAL_HEADER_SIZE)
     if len(raw) != _LOCAL_HEADER_SIZE or raw[:4] != _LOCAL_HEADER_SIG:
         return False
-    hdr = struct.unpack("<4sHHHHHIIIHH", raw)
-    flags = int(hdr[3])
-    name_len = int(hdr[9])
+    _, _, flags, _, _, _, _, _, _, name_len, _ = struct.unpack("<4sHHHHHIIIHH", raw)
     if offset + _LOCAL_HEADER_SIZE + name_len > start_dir:
         return False
     fname = fp.read(name_len)

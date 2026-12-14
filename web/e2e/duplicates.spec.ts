@@ -3,6 +3,7 @@ import { expect, test } from "./fixtures";
 test("Duplicates view displays duplicate groups and bulk cleanup preview", async ({ page, enter }) => {
   await enter();
   const sidebar = page.getByRole("navigation", { name: "Library" });
+  await sidebar.getByRole("button", { name: "Google Drive" }).click();
   const square = page.getByRole("gridcell", { name: "square.png", exact: true });
   await square.click();
   await page.keyboard.press("ControlOrMeta+c");

@@ -3,6 +3,8 @@ import { expect, test } from "./fixtures";
 test("browser back and forward navigation steps through folders and focus view", async ({ page, enter }) => {
   await enter();
   const sidebar = page.getByRole("navigation", { name: "Library" });
+  await expect(sidebar.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+  await sidebar.getByRole("button", { name: "Google Drive" }).click();
   await expect(sidebar.getByRole("button", { name: "Google Drive" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("gridcell", { name: "Trips", exact: true })).toBeVisible();
 
@@ -19,7 +21,7 @@ test("browser back and forward navigation steps through folders and focus view",
   await firstMedia.dblclick();
   await expect(page.locator(".focus")).toBeVisible();
 
-  // Back exits FocusView, then steps up through 2024 -> Trips -> Google Drive
+  // Back exits FocusView, then steps up through 2024 -> Trips -> Google Drive -> Settings
   await page.goBack();
   await expect(page.locator(".focus")).toBeHidden();
   await expect(page.getByLabel("Path").getByRole("button", { name: "2024" })).toBeVisible();
@@ -32,7 +34,13 @@ test("browser back and forward navigation steps through folders and focus view",
   await expect(page.getByRole("gridcell", { name: "Trips", exact: true })).toBeVisible();
   await expect(sidebar.getByRole("button", { name: "Google Drive" })).toHaveAttribute("aria-current", "page");
 
-  // Forward steps back into Trips -> 2024 -> FocusView
+  await page.goBack();
+  await expect(sidebar.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+
+  // Forward steps back into Google Drive -> Trips -> 2024 -> FocusView
+  await page.goForward();
+  await expect(page.getByRole("gridcell", { name: "Trips", exact: true })).toBeVisible();
+
   await page.goForward();
   await expect(page.getByLabel("Path").getByRole("button", { name: "Trips" })).toBeVisible();
 

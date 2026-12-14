@@ -3,7 +3,7 @@ import { expect, test } from "./fixtures";
 test("Google Drive browses without downloading and shows Drive thumbnails", async ({ page, enter }) => {
   await enter();
   const sidebar = page.getByRole("navigation", { name: "Library" });
-  await expect(sidebar.getByRole("button", { name: "Google Drive" })).toHaveAttribute("aria-current", "page");
+  await expect(sidebar.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
   await expect(sidebar.getByText("My Drive")).toHaveCount(0);
   const navButtons = await sidebar.getByRole("button").allInnerTexts();
   expect(navButtons.slice(0, 3)).toEqual(["Google Drive", "All files", "Recent"]);
@@ -151,7 +151,6 @@ test("Drive trash displays image thumbnails and opens a preview modal", async ({
 
 test("Settings hides local folders, keeps Change passphrase closed on refresh, and serves app favicon", async ({ page, enter }) => {
   await enter();
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Local folders" })).toHaveCount(0);
   await expect(page.getByLabel("Current passphrase")).toHaveCount(0);

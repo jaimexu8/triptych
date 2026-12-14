@@ -169,7 +169,7 @@ function initialSnapshot(): { snapshot: NavSnapshot; restored: boolean } {
     };
   }
   return {
-    snapshot: { nav: HOME, focusOpen: false, focusKey: null, openProject: null },
+    snapshot: { nav: SETTINGS, focusOpen: false, focusKey: null, openProject: null },
     restored: false,
   };
 }
@@ -475,25 +475,12 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
     void getJson<DriveStatus>("/api/drive")
       .then((d) => {
         setDrive(d);
-        if (!boot.restored && historyStack.current().index === 0) {
-          const landing: Nav =
-            d.connected && d.root_folder_id !== null
-              ? { view: "folder", folderId: d.root_folder_id, flat: false }
-              : SETTINGS;
-          setNav(landing);
-          replaceHistory({ nav: landing, focusOpen: false, focusKey: null, openProject: null });
-        }
       })
-      .catch(() => {
-        if (!boot.restored && historyStack.current().index === 0) {
-          setNav(SETTINGS);
-          replaceHistory({ nav: SETTINGS, focusOpen: false, focusKey: null, openProject: null });
-        }
-      })
+      .catch(() => undefined)
       .finally(() => {
         setStarted(true);
       });
-  }, [boot.restored, historyStack, replaceHistory]);
+  }, []);
 
   const navigate = useCallback(
     (

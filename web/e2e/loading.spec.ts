@@ -2,10 +2,8 @@ import { expect, test } from "./fixtures";
 
 test("a spinner shows while a folder loads and a skeleton while a preview loads", async ({ page, enter }) => {
   await enter();
-  await expect(page.getByRole("gridcell").first()).toBeVisible();
   const sidebar = page.getByRole("navigation", { name: "Library" });
-  await sidebar.getByRole("button", { name: "All files" }).click();
-  await expect(page.getByRole("gridcell").first()).toBeVisible();
+  await expect(sidebar.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
 
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => {

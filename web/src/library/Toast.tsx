@@ -1,3 +1,5 @@
+import { X } from "lucide-react";
+
 export interface ToastInfo {
   id: string;
   message: string;
@@ -23,8 +25,8 @@ export function ToastContainer({ toasts, onDismiss }: { toasts: ToastInfo[]; onD
               Undo
             </button>
           )}
-          <button className="ghost" onClick={() => { onDismiss(t.id); }} aria-label="Dismiss">
-            ✕
+          <button className="ghost icon-btn" onClick={() => { onDismiss(t.id); }} aria-label="Dismiss">
+            <X size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       ))}

@@ -115,12 +115,12 @@ async function browseTags(page: Page) {
   await expect(dialog.getByRole("button", { name: /^Europe/ })).toHaveCount(0);
 
   await dialog.getByRole("button", { name: /^Places/ }).click();
-  await expect(page.getByRole("textbox", { name: /^Search or filter/ })).toHaveValue(/Places/);
+  await expect(page.getByRole("textbox", { name: "Search", exact: true })).toHaveValue(/Places/);
   await expect(dialog.getByRole("button", { name: /^Europe/ })).toBeVisible();
   await expect(dialog.getByRole("button", { name: /^France/ })).toHaveCount(0);
 
   await dialog.getByRole("button", { name: /^Europe/ }).click();
-  await expect(page.getByRole("textbox", { name: /^Search or filter/ })).toHaveValue(/Europe/);
+  await expect(page.getByRole("textbox", { name: "Search", exact: true })).toHaveValue(/Europe/);
   await expect(dialog.getByRole("button", { name: /^France/ })).toBeVisible();
   await page.screenshot({ path: "test-results/tag-browser.png" });
 

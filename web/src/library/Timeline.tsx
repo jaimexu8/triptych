@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type PointerEvent } from "react";
+import { ChevronLeft, ChevronRight, Minus, Plus } from "lucide-react";
 import { CLIP_DRAG_TYPE, DRAG_TYPE, parseDraggedMediaId } from "./drag";
 import { insertionIndex } from "./timelineModel";
 import { formatTimecode, parseTimecode } from "./timecode";
@@ -165,14 +166,26 @@ export function Timeline({
           {formatTimecode(playhead, 1)} / {formatTimecode(project.total_duration, 1)}
         </span>
         <div className="timeline-group" role="group" aria-label="Zoom">
-          <button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => { setPps(Math.max(MIN_PPS, scale / 1.5)); }}>
-            −
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Zoom out"
+            title="Zoom out"
+            onClick={() => { setPps(Math.max(MIN_PPS, scale / 1.5)); }}
+          >
+            <Minus size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
           <button type="button" title="Fit the whole video" onClick={() => { setPps(null); }}>
             Fit
           </button>
-          <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => { setPps(Math.min(MAX_PPS, scale * 1.5)); }}>
-            +
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Zoom in"
+            title="Zoom in"
+            onClick={() => { setPps(Math.min(MAX_PPS, scale * 1.5)); }}
+          >
+            <Plus size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
         <div className="timeline-group" role="group" aria-label="Clip">
@@ -186,16 +199,23 @@ export function Timeline({
         {scene && (
           <div className="timeline-group" role="group" aria-label={`Scene ${String(sceneIndex + 1)}`}>
             <span className="timeline-label">Scene {sceneIndex + 1}</span>
-            <button type="button" aria-label="Move scene earlier" disabled={sceneIndex === 0} onClick={() => void onMoveScene(scene.id, sceneIndex - 1)}>
-              ←
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Move scene earlier"
+              disabled={sceneIndex === 0}
+              onClick={() => void onMoveScene(scene.id, sceneIndex - 1)}
+            >
+              <ChevronLeft size={14} strokeWidth={1.5} aria-hidden="true" />
             </button>
             <button
               type="button"
+              className="icon-btn"
               aria-label="Move scene later"
               disabled={sceneIndex >= project.slides.length - 1}
               onClick={() => void onMoveScene(scene.id, sceneIndex + 1)}
             >
-              →
+              <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
             </button>
             <label htmlFor={lengthId} className="timeline-label">
               Length
@@ -231,7 +251,8 @@ export function Timeline({
           </div>
         )}
         <button type="button" className="timeline-add-scene" title="Add a scene with its own layout" onClick={() => void onAddScene()}>
-          + Scene
+          <Plus size={14} strokeWidth={1.5} aria-hidden="true" />
+          <span>Scene</span>
         </button>
       </div>
 

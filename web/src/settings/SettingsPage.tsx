@@ -224,7 +224,7 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onEmp
             Change passphrase
             {passMessage && <small>{passMessage}</small>}
           </span>
-          <span style={{ display: "flex", gap: 6 }}>
+          <span className="setting-controls">
             <input
               type="password"
               placeholder="Current"
@@ -252,7 +252,7 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onEmp
         </form>
         <div className="setting-row">
           <span className="label">{onQuit ? "Lock or quit" : "Lock or empty trash"}</span>
-          <span style={{ display: "flex", gap: 6 }}>
+          <span className="setting-controls">
             <button onClick={onLock}>Lock now</button>
             {onQuit ? (
               <button onClick={onQuit}>Quit Triptych</button>

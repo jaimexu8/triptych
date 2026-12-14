@@ -10,7 +10,7 @@ test("Settings composes what Drive keeps local and warns before keeping everythi
   await expect(page.getByText("~/Triptych/vault (default)")).toBeVisible();
 
   await modes.getByRole("button", { name: "Keep selected local" }).click();
-  const favorites = page.getByRole("button", { name: "★ Favorites" });
+  const favorites = page.getByRole("region", { name: "Google Drive" }).getByRole("button", { name: "Favorites" });
   await expect(favorites).toHaveAttribute("aria-pressed", "false");
   await favorites.click();
   await expect(favorites).toHaveAttribute("aria-pressed", "true");

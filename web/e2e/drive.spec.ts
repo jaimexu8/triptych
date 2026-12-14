@@ -72,7 +72,7 @@ test("tagging and starring Drive items syncs and updates the view", async ({ pag
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
   await page.getByRole("gridcell", { name: /eiffel\.png/ }).click();
   await page.keyboard.press("f");
-  const starButton = page.getByRole("button", { name: "★F" });
+  const starButton = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: "Favorite" });
   await expect(starButton).toHaveAttribute("aria-pressed", "true");
   const chip = page.getByRole("toolbar", { name: "Actions" }).getByRole("button", { name: /Postcard/ });
   await page.keyboard.press("2");

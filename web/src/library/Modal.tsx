@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode, type SyntheticEvent } from "react";
+import { X } from "lucide-react";
 
 const FOCUSABLE =
   'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
@@ -88,8 +89,8 @@ export function Modal({
     <>
       <div className="modal-head">
         <h2 id={titleId}>{title}</h2>
-        <button type="button" className="ghost" aria-label="Close" onClick={onClose}>
-          ×
+        <button type="button" className="ghost icon-btn" aria-label="Close" onClick={onClose}>
+          <X size={16} strokeWidth={1.5} aria-hidden="true" />
         </button>
       </div>
       <div className="modal-body">{children}</div>

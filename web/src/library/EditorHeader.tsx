@@ -1,3 +1,4 @@
+import { ArrowLeft, Play, Redo2, Undo2 } from "lucide-react";
 import { LAYOUT_PRESET_OPTIONS } from "./projectGeometry";
 import type { Project, ProjectSlide } from "./types";
 
@@ -54,11 +55,10 @@ export function EditorHeader({
     <header className="editor-header">
       <div className="editor-header-left">
         <button type="button" className="ghost" onClick={onBack}>
-          ← Projects
+          <ArrowLeft size={16} strokeWidth={1.5} aria-hidden="true" />
+          <span>Projects</span>
         </button>
-        <span className="editor-divider" aria-hidden="true">
-          |
-        </span>
+        <span className="editor-divider" aria-hidden="true" />
         <button
           type="button"
           className="editor-title"
@@ -75,11 +75,25 @@ export function EditorHeader({
           Library
         </button>
         <div className="editor-history" role="group" aria-label="History">
-          <button type="button" aria-label="Undo" title={`Undo (${MOD}Z)`} disabled={!canUndo} onClick={onUndo}>
-            ↶ Undo
+          <button
+            type="button"
+            className="ghost icon-btn"
+            aria-label="Undo"
+            title={`Undo (${MOD}Z)`}
+            disabled={!canUndo}
+            onClick={onUndo}
+          >
+            <Undo2 size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
-          <button type="button" aria-label="Redo" title={`Redo (${MOD}Shift+Z)`} disabled={!canRedo} onClick={onRedo}>
-            ↷ Redo
+          <button
+            type="button"
+            className="ghost icon-btn"
+            aria-label="Redo"
+            title={`Redo (${MOD}Shift+Z)`}
+            disabled={!canRedo}
+            onClick={onRedo}
+          >
+            <Redo2 size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -164,7 +178,8 @@ export function EditorHeader({
         </button>
 
         <button type="button" className="primary btn-play" onClick={onPlay}>
-          Play
+          <Play size={14} strokeWidth={1.75} fill="currentColor" aria-hidden="true" />
+          <span>Play</span>
         </button>
       </div>
     </header>

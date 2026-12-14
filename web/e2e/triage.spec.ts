@@ -125,7 +125,7 @@ test("T opens the tag picker, ? shows the hotkeys and / focuses search", async (
   await openFolder(page, enter, "Paris");
   await tile(page, "cafe.gif").click();
   await page.keyboard.press("t");
-  await expect(page.getByPlaceholder("Search or add tag…")).toBeFocused();
+  await expect(page.getByPlaceholder("Search or add tag")).toBeFocused();
   await page.keyboard.press("Escape");
   await page.keyboard.press("?");
   const sheet = page.getByRole("dialog", { name: "Hotkeys" });
@@ -133,7 +133,7 @@ test("T opens the tag picker, ? shows the hotkeys and / focuses search", async (
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   await page.keyboard.press("/");
-  await expect(page.getByPlaceholder(/Search or filter/)).toBeFocused();
+  await expect(page.getByPlaceholder("Search", { exact: true })).toBeFocused();
 });
 
 test("a remapped hotkey runs its action", async ({ page, enter }) => {
@@ -161,7 +161,7 @@ test("marking a folder Favorite lists it and covers the files inside it", async 
   await tile(page, "Family").click();
   await page.keyboard.press("f");
   await expect(toast(page, "Added 1 item to favorites")).toBeVisible();
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "★ Favorites" }).click();
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Favorites" }).click();
   await expect(tile(page, "Family")).toBeVisible();
   await expect(tile(page, "birthday.jpg")).toBeVisible();
   await expect(tile(page, "hike.jpg")).toBeVisible();
@@ -285,7 +285,7 @@ test("sidebar view changes clear search; opening a folder keeps it", async ({ pa
   await enter();
   const sidebar = page.getByRole("navigation", { name: "Library" });
   await sidebar.getByRole("button", { name: "All files" }).click();
-  const search = page.getByPlaceholder(/Search or filter/);
+  const search = page.getByPlaceholder("Search", { exact: true });
   await search.fill("eiffel");
   await page.keyboard.press("Enter");
   await expect(tile(page, "eiffel.png").first()).toBeVisible();
@@ -316,12 +316,12 @@ test("a folder can be tagged, and searching the tag finds the files inside it", 
   await expect(chip).toHaveAttribute("aria-pressed", "true");
 
   await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "All files" }).click();
-  await page.getByPlaceholder(/Search or filter/).fill("tag:Europe");
+  await page.getByPlaceholder("Search", { exact: true }).fill("tag:Europe");
   await page.keyboard.press("Enter");
   await expect(tile(page, "eiffel.png")).toBeVisible();
   await expect(tile(page, "birthday.jpg")).toHaveCount(0);
 
-  await page.getByPlaceholder(/Search or filter/).fill("");
+  await page.getByPlaceholder("Search", { exact: true }).fill("");
   await page.keyboard.press("Enter");
   await openFolder(page, enter);
   await tile(page, "Paris").click();

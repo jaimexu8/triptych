@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useRef, useState } from "react";
+import { Check, Star, X } from "lucide-react";
 import { getJson, send, toQuery } from "../api";
 import { markActive } from "../activity";
 import { loadFolderPreview, previewSummary } from "./FolderPopover";
@@ -534,20 +535,24 @@ function InfoPanel({
 
   return (
     <aside className="focus-info" aria-label="File info">
-      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
-        <h2 style={{ margin: 0 }}>{info.name}</h2>
+      <div className="focus-info-head">
+        <h2>{info.name}</h2>
         <button
           type="button"
+          className="icon-btn accent-toggle"
+          aria-label={info.important ? "Remove from favorites" : "Add to favorites"}
           aria-pressed={info.important}
           onClick={() => { void onToggleImportant(); }}
           title={info.important ? "Remove from favorites" : "Add to favorites"}
-          style={{ fontSize: 16, padding: "2px 6px" }}
         >
-          ★
+          <Star size={16} strokeWidth={1.5} fill={info.important ? "currentColor" : "none"} aria-hidden="true" />
         </button>
       </div>
       {info.important && impReasonText && (
-        <div style={{ fontSize: 11, color: "var(--hl)", marginBottom: 8 }}>★ {impReasonText}</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--hl-text)", marginBottom: 12 }}>
+          <Star size={12} strokeWidth={1.75} fill="currentColor" aria-hidden="true" />
+          <span>{impReasonText}</span>
+        </div>
       )}
 
       <dl>
@@ -559,25 +564,23 @@ function InfoPanel({
         ))}
       </dl>
 
-      <div style={{ marginTop: 16, borderTop: "1px solid var(--border)", paddingTop: 12 }}>
-        <h3 style={{ margin: "0 0 8px", fontSize: 13, textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--muted)" }}>
-          Tags
-        </h3>
+      <div className="focus-info-section">
+        <h3>Tags</h3>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+        <div className="focus-info-tags">
           {info.tag_details && info.tag_details.length > 0 ? (
             info.tag_details.map((t) => (
-              <span key={t.id} className="tag-badge active" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <span key={t.id} className="tag-badge active">
                 {t.color && <span className="dot" style={{ background: t.color }} />}
                 <span>{tagDisplayPath({ name: t.name, path: t.path ?? t.name })}</span>
                 <button
                   type="button"
-                  className="ghost"
-                  style={{ padding: 0, fontSize: 10, color: "var(--muted)" }}
+                  className="tag-badge-remove"
                   onClick={() => { void onToggleTag(t.id); }}
+                  aria-label={`Remove tag ${t.name}`}
                   title="Remove tag"
                 >
-                  ✕
+                  <X size={12} strokeWidth={1.75} aria-hidden="true" />
                 </button>
               </span>
             ))
@@ -592,9 +595,9 @@ function InfoPanel({
             const children = tags.filter((t) => t.parent_id === p.id);
             if (children.length === 0) return null;
             return (
-              <div key={p.id} style={{ marginBottom: 8 }}>
-                <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 4 }}>{p.name} (exclusive)</div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+              <div key={p.id}>
+                <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 6 }}>{p.name} (exclusive)</div>
+                <div className="focus-info-tags">
                   {children.map((t) => {
                     const sel = activeTagIds.has(t.id);
                     return (
@@ -603,7 +606,6 @@ function InfoPanel({
                         type="button"
                         className={`tag-badge ${sel ? "active" : ""}`}
                         onClick={() => { void onToggleTag(t.id); }}
-                        style={{ fontSize: 11, padding: "2px 6px" }}
                       >
                         {t.color && <span className="dot" style={{ background: t.color }} />}
                         <span>{t.name}</span>
@@ -615,11 +617,10 @@ function InfoPanel({
             );
           })}
 
-        {/* Add tag typeahead */}
-        <div style={{ display: "grid", gap: 4, marginTop: 8 }}>
+        <div style={{ display: "grid", gap: 6 }}>
           <input
             type="text"
-            placeholder="Add a tag…"
+            placeholder="Add tag"
             value={tagQuery}
             onChange={(e) => { setTagQuery(e.target.value); }}
             onKeyDown={(e) => {
@@ -635,29 +636,22 @@ function InfoPanel({
                 }
               }
             }}
-            style={{ fontSize: 12 }}
           />
           {tagQuery.trim() && (
-            <div style={{ maxHeight: 120, overflowY: "auto", border: "1px solid var(--border)", borderRadius: "var(--radius)" }}>
+            <div className="focus-info-suggestions">
               {matchingTags.map((t) => (
                 <button
                   key={t.id}
                   type="button"
-                  style={{
-                    width: "100%",
-                    textAlign: "left",
-                    background: activeTagIds.has(t.id) ? "var(--hl-fill)" : "transparent",
-                    border: 0,
-                    padding: "4px 6px",
-                    fontSize: 12,
-                  }}
+                  className={activeTagIds.has(t.id) ? "active" : undefined}
                   onClick={() => {
                     void onToggleTag(t.id);
                     setTagQuery("");
                   }}
                 >
-                  {t.color && <span className="dot" style={{ background: t.color, marginRight: 6 }} />}
-                  {tagDisplayPath(t)} {activeTagIds.has(t.id) ? "✓" : ""}
+                  {t.color && <span className="dot" style={{ background: t.color }} />}
+                  <span>{tagDisplayPath(t)}</span>
+                  {activeTagIds.has(t.id) && <Check size={12} strokeWidth={1.75} style={{ marginLeft: "auto" }} aria-hidden="true" />}
                 </button>
               ))}
               {!exactMatch && (
@@ -668,9 +662,8 @@ function InfoPanel({
                     void handleCreate();
                   }}
                   disabled={creating}
-                  style={{ width: "100%", textAlign: "left", fontSize: 11, padding: "4px 6px" }}
                 >
-                  + Create "{tagQuery.trim()}"
+                  Create "{tagQuery.trim()}"
                 </button>
               )}
             </div>

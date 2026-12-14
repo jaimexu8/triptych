@@ -242,7 +242,7 @@ export function ExportDialog({ project, activeSlideIndex, onClose, onToast }: Pr
                 void handleCancelExport();
               }}
             >
-              Cancel Export
+              Cancel export
             </button>
           ) : (
             <button
@@ -284,7 +284,7 @@ export function ExportDialog({ project, activeSlideIndex, onClose, onToast }: Pr
           </div>
 
           <div className="export-section">
-            <span className="field-group-title">Export Settings</span>
+            <span className="field-group-title">Export settings</span>
 
             {isVideoFormat && (
               <div className="export-settings-grid">
@@ -448,7 +448,7 @@ export function ExportDialog({ project, activeSlideIndex, onClose, onToast }: Pr
 
             {destination === "drive" ? (
               <div className="field">
-                <label htmlFor={`${idPrefix}-drive-folder`}>Drive Folder</label>
+                <label htmlFor={`${idPrefix}-drive-folder`}>Drive folder</label>
                 <input
                   id={`${idPrefix}-drive-folder`}
                   type="text"
@@ -462,7 +462,7 @@ export function ExportDialog({ project, activeSlideIndex, onClose, onToast }: Pr
               </div>
             ) : (
               <div className="field">
-                <label htmlFor={`${idPrefix}-local-dir`}>Local Folder Path</label>
+                <label htmlFor={`${idPrefix}-local-dir`}>Local folder path</label>
                 <input
                   id={`${idPrefix}-local-dir`}
                   type="text"
@@ -501,7 +501,7 @@ export function ExportDialog({ project, activeSlideIndex, onClose, onToast }: Pr
                         ? "export-progress-fill completed"
                         : "export-progress-fill"
                   }
-                  style={{ width: `${String(Math.round(activeJob.progress * 100))}%` }}
+                  style={{ transform: `scaleX(${String(Math.max(0, Math.min(1, activeJob.progress)))})` }}
                 />
               </div>
               {activeJob.status === "failed" && activeJob.error && (
@@ -515,7 +515,7 @@ export function ExportDialog({ project, activeSlideIndex, onClose, onToast }: Pr
                     download
                     className="export-download-link"
                   >
-                    Download Export
+                    Download export
                   </a>
                 </div>
               )}

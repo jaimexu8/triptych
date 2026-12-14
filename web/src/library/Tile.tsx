@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { AlertCircle, CheckCircle2, Cloud, CloudDownload } from "lucide-react";
 import { getJson } from "../api";
 import { FolderPopover, loadFolderPreview } from "./FolderPopover";
 import { ImportantMark } from "./ImportantMark";
@@ -12,8 +13,13 @@ import { ZipPopover } from "./ZipPopover";
 const HOVER_DELAY_MS = 400;
 
 const LOCATION_LABELS = { local: "On this computer", cloud: "Cloud only", cached: "Cached", pinned: "Synced" } as const;
-const LOCATION_ICONS = { local: "", cloud: "☁", cached: "◐", pinned: "●" } as const;
 const REEL_POLL_MS = 700;
+
+function LocationIcon({ location }: { location: "cloud" | "cached" | "pinned" }) {
+  if (location === "cloud") return <Cloud size={12} strokeWidth={1.75} aria-hidden="true" />;
+  if (location === "cached") return <CloudDownload size={12} strokeWidth={1.75} aria-hidden="true" />;
+  return <CheckCircle2 size={12} strokeWidth={1.75} aria-hidden="true" />;
+}
 
 interface TileProps extends ItemHandlers {
   item: Item | undefined;
@@ -105,12 +111,12 @@ function TileImpl(props: TileProps) {
         )}
         {item.kind === "media" && item.location !== "local" && (
           <span className="badge location" title={LOCATION_LABELS[item.location]} aria-label={LOCATION_LABELS[item.location]}>
-            {LOCATION_ICONS[item.location]}
+            <LocationIcon location={item.location} />
           </span>
         )}
         {item.kind === "media" && item.status === "error" && (
-          <span className="badge error" title={item.error ?? "Unreadable file"}>
-            !
+          <span className="badge error" title={item.error ?? "Unreadable file"} aria-label={item.error ?? "Unreadable file"}>
+            <AlertCircle size={12} strokeWidth={1.75} aria-hidden="true" />
           </span>
         )}
       </div>

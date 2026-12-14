@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Check, File, Folder } from "lucide-react";
 import { formatBytes, formatDate, formatDuration } from "./format";
 import { ImportantMark } from "./ImportantMark";
 import { requestThumbs, thumbUrl } from "./media";
@@ -8,12 +9,13 @@ import { isSelected, type Selection } from "./selection";
 import type { Item, ListColumns, MediaItem } from "./types";
 import { useVirtualRows } from "./virtual";
 
-const ROW = 38;
+const ROW = 40;
 
 interface Column {
   id: string;
   label: string;
   width: number;
+  numeric?: boolean;
   render: (item: Item) => React.ReactNode;
 }
 
@@ -28,7 +30,13 @@ const COLUMNS: Column[] = [
     width: 320,
     render: (item) => (
       <>
-        {item.kind === "media" && item.has_thumb ? <img src={thumbUrl(item)} alt="" /> : <span className="mini" />}
+        {item.kind === "media" && item.has_thumb ? (
+          <img src={thumbUrl(item)} alt="" />
+        ) : (
+          <span className="mini" aria-hidden="true">
+            {item.kind === "folder" ? <Folder size={14} strokeWidth={1.5} /> : <File size={14} strokeWidth={1.5} />}
+          </span>
+        )}
         {item.important && <ImportantMark />}
         <span>{item.name}</span>
       </>
@@ -37,22 +45,41 @@ const COLUMNS: Column[] = [
   {
     id: "type",
     label: "Type",
-    width: 90,
+    width: 100,
     render: (item) => (item.kind === "folder" ? "Folder" : `${item.type} · ${item.ext}`),
   },
-  { id: "size", label: "Size", width: 90, render: (item) => (media(item) ? formatBytes(media(item)?.size_bytes ?? 0) : "") },
+  {
+    id: "size",
+    label: "Size",
+    width: 96,
+    numeric: true,
+    render: (item) => (media(item) ? formatBytes(media(item)?.size_bytes ?? 0) : ""),
+  },
   {
     id: "dimensions",
     label: "Dimensions",
-    width: 110,
+    width: 120,
+    numeric: true,
     render: (item) => {
       const m = media(item);
       return m?.width && m.height ? `${String(m.width)} × ${String(m.height)}` : "";
     },
   },
-  { id: "duration", label: "Duration", width: 80, render: (item) => formatDuration(media(item)?.duration_ms ?? null) },
-  { id: "modified", label: "Modified", width: 170, render: (item) => formatDate(media(item)?.mtime ?? null) },
-  { id: "tags", label: "Tags", width: 70, render: (item) => (item.tag_count ? String(item.tag_count) : "") },
+  {
+    id: "duration",
+    label: "Duration",
+    width: 88,
+    numeric: true,
+    render: (item) => formatDuration(media(item)?.duration_ms ?? null),
+  },
+  { id: "modified", label: "Modified", width: 176, render: (item) => formatDate(media(item)?.mtime ?? null) },
+  {
+    id: "tags",
+    label: "Tags",
+    width: 72,
+    numeric: true,
+    render: (item) => (item.tag_count ? String(item.tag_count) : ""),
+  },
 ];
 
 interface Props extends ItemHandlers {
@@ -88,7 +115,7 @@ function ListRow({
   return (
     <div className={classes.join(" ")} style={{ top, height: ROW }} role="row" aria-selected={selected} {...events}>
       {cols.map((c) => (
-        <div key={c.id} className={`col ${c.id}`} style={{ width: c.width, flex: "none" }}>
+        <div key={c.id} className={`col ${c.id}${c.numeric ? " num" : ""}`} style={{ width: c.width, flex: "none" }}>
           {item ? c.render(item) : <span className="skeleton skeleton-line" style={{ width: "70%" }} />}
         </div>
       ))}
@@ -185,7 +212,7 @@ export function ListView(props: Props) {
         {cols.map((c) => (
           <div
             key={c.id}
-            className="col"
+            className={c.numeric ? "col num" : "col"}
             style={{ width: c.width, flex: "none" }}
             role="columnheader"
             draggable
@@ -226,8 +253,14 @@ export function ListView(props: Props) {
                 props.onColumns({ ...config, hidden: [...next] });
               }}
             >
-              {hidden.has(c.id) ? "  " : "✓ "}
-              {c.label}
+              <Check
+                size={14}
+                strokeWidth={1.5}
+                className="icon-sm"
+                style={{ visibility: hidden.has(c.id) ? "hidden" : "visible" }}
+                aria-hidden="true"
+              />
+              <span>{c.label}</span>
             </button>
           ))}
         </div>

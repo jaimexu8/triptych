@@ -1180,30 +1180,42 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
     [extractZips, canArchive, run, trackJob, finishExtract, addToast],
   );
 
-  const onSplitPdfs = useCallback(async () => {
-    const pdfs = selectedPdfs;
-    if (pdfs.length === 0) return;
-    await run(async () => {
-      const res = await send<{ job: BatchJob }>("POST", "/api/pdf/pages-to-images", { media_ids: pdfs.map((p) => p.id) });
-      trackJob(res.job.id, (job) => {
-        if (job.status === "failed") {
-          addToast(`${job.label} failed: ${job.error ?? "error"}`);
-          return;
-        }
-        const result = job.result && "converted" in job.result ? job.result : { converted: [], failed: [] };
-        const [only] = result.converted;
-        if (only && result.converted.length === 1) {
-          addToast(`Saved ${plural(only.pages, "page")} as images in ${only.folder_name}`, job.batch_id);
-        } else if (only) {
-          const pages = result.converted.reduce((sum, c) => sum + c.pages, 0);
-          addToast(`Saved ${plural(pages, "page")} from ${plural(result.converted.length, "pdf")} as images`, job.batch_id);
-        }
-        if (job.status === "cancelled") addToast(`${job.label} cancelled`);
-        for (const failure of result.failed) addToast(failure);
-      });
-      addToast(`${res.job.label}…`);
-    }, "Converting the pdf failed");
-  }, [selectedPdfs, run, trackJob, addToast]);
+  const onSplitPdfs = useCallback(
+    async (archive: boolean) => {
+      const pdfs = selectedPdfs;
+      if (pdfs.length === 0 || (archive && !canArchive)) return;
+      await run(async () => {
+        const res = await send<{ job: BatchJob }>("POST", "/api/pdf/pages-to-images", {
+          media_ids: pdfs.map((p) => p.id),
+          archive,
+        });
+        trackJob(res.job.id, (job) => {
+          if (job.status === "failed") {
+            addToast(`${job.label} failed: ${job.error ?? "error"}`);
+            return;
+          }
+          const result =
+            job.result && "converted" in job.result ? job.result : { converted: [], failed: [], archive_failed: [] };
+          const [only] = result.converted;
+          const archivedNote = archive && result.archive_failed.length === 0 ? " and archived the pdf" : "";
+          if (only && result.converted.length === 1) {
+            addToast(`Saved ${plural(only.pages, "page")} as images in ${only.folder_name}${archivedNote}`, job.batch_id);
+          } else if (only) {
+            const pages = result.converted.reduce((sum, c) => sum + c.pages, 0);
+            addToast(
+              `Saved ${plural(pages, "page")} from ${plural(result.converted.length, "pdf")} as images${archive && result.archive_failed.length === 0 ? " and archived them" : ""}`,
+              job.batch_id,
+            );
+          }
+          if (job.status === "cancelled") addToast(`${job.label} cancelled`);
+          for (const failure of result.failed) addToast(failure);
+          for (const name of result.archive_failed) addToast(`Couldn't archive ${name}`);
+        });
+        addToast(`${res.job.label}…`);
+      }, "Converting the pdf failed");
+    },
+    [selectedPdfs, canArchive, run, trackJob, addToast],
+  );
 
   const handleUndo = useCallback(async () => {
     await run(async () => {
@@ -1965,7 +1977,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
           {canArchive && menuAction("Archive", () => void archiveSelected())}
           {canExtract && menuAction("Extract", () => void onExtract(false))}
           {canExtract && canArchive && menuAction("Extract and archive", () => void onExtract(true))}
-          {canSplitPdfs && menuAction("Pages to images", () => void onSplitPdfs())}
+          {canSplitPdfs && menuAction("Pages to images", () => void onSplitPdfs(false))}
+          {canSplitPdfs && canArchive && menuAction("Pages to images and archive", () => void onSplitPdfs(true))}
           <hr />
           {menuAction("Cut", () => void toClipboard("cut"))}
           {menuAction("Copy", () => void toClipboard("copy"))}
@@ -2024,7 +2037,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
               onExtract={() => void onExtract(false)}
               onExtractArchive={() => void onExtract(true)}
               canSplitPdfs={canSplitPdfs}
-              onSplitPdfs={() => void onSplitPdfs()}
+              onSplitPdfs={() => void onSplitPdfs(false)}
+              onSplitPdfsArchive={() => void onSplitPdfs(true)}
               onTrash={() => void trashSelected()}
               canArchive={canArchive}
               onArchive={() => void archiveSelected()}

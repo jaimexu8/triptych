@@ -277,6 +277,7 @@ export interface BatchJob {
 export interface PdfPagesResult {
   converted: { media_id: number; folder_name: string; pages: number }[];
   failed: string[];
+  archive_failed: string[];
 }
 
 export interface ExtractResult {

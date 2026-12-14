@@ -312,7 +312,7 @@ def enqueue_trash(services: Services, media_ids: list[int], folder_ids: list[int
     return _manager(services).submit("trash", f"Trashing {total} items", total, run)
 
 
-def enqueue_pdf_pages(services: Services, media_ids: list[int]) -> dict[str, Any]:
+def enqueue_pdf_pages(services: Services, media_ids: list[int], *, archive: bool = False) -> dict[str, Any]:
     rows = services.catalog.conn().execute(
         f"SELECT id, name FROM media WHERE type = 'pdf' AND id IN ({','.join('?' for _ in media_ids)})", media_ids
     )
@@ -325,11 +325,13 @@ def enqueue_pdf_pages(services: Services, media_ids: list[int]) -> dict[str, Any
             counts[mid] = pdf.page_count(pdf_pages.read_pdf(services, mid))
         except (pdf.PdfError, OSError) as exc:
             raise ValueError(f"{name} can't be read ({exc})") from exc
+    total = sum(counts.values()) + (len(counts) if archive else 0)
 
     def run(job: BatchJob, is_cancelled: Callable[[], bool], advance: ChunkFn) -> None:
         done: list[dict[str, Any]] = []
         failed: list[str] = []
-        job.result = {"converted": done, "failed": failed}
+        archive_failed: list[str] = []
+        job.result = {"converted": done, "failed": failed, "archive_failed": archive_failed}
         for mid, name in names.items():
             if is_cancelled():
                 return
@@ -341,10 +343,23 @@ def enqueue_pdf_pages(services: Services, media_ids: list[int]) -> dict[str, Any
                 )
             except (ValueError, OSError, pdf.PdfError) as exc:
                 failed.append(f"{name}: {exc}")
+                continue
+            if not archive or is_cancelled():
+                continue
+            try:
+                archived = archiving.archive_items(services, [mid], [], batch_id=job.batch_id)
+            except Exception:
+                archived = {"count": 0}
+            if not archived.get("count"):
+                archive_failed.append(name)
+            advance(1)
 
     only = next(iter(names.values()))
-    label = f"Converting {only} to images" if len(names) == 1 else f"Converting {len(names)} pdfs to images"
-    return _manager(services).submit("pdf_pages", label, sum(counts.values()), run)
+    if archive:
+        label = f"Converting and archiving {only}" if len(names) == 1 else f"Converting and archiving {len(names)} pdfs"
+    else:
+        label = f"Converting {only} to images" if len(names) == 1 else f"Converting {len(names)} pdfs to images"
+    return _manager(services).submit("pdf_pages", label, total, run)
 
 
 def enqueue_archive(services: Services, media_ids: list[int], folder_ids: list[int]) -> dict[str, Any]:

@@ -217,12 +217,15 @@ def _pdf_pages(services: Services, media_id: int) -> list[dict[str, float]] | No
 
 class PdfPagesBody(BaseModel):
     media_ids: list[int] = Field(min_length=1, max_length=1000)
+    archive: bool = False
 
 
 @router.post("/pdf/pages-to-images", status_code=202)
 def pdf_pages_to_images(body: PdfPagesBody, services: ServicesDep) -> dict[str, object]:
+    if body.archive and services.drive is None:
+        raise HTTPException(status_code=409, detail="Connect Google Drive to archive files")
     try:
-        job = batch_jobs.enqueue_pdf_pages(services, body.media_ids)
+        job = batch_jobs.enqueue_pdf_pages(services, body.media_ids, archive=body.archive)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"queued": True, "job": job}

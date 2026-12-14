@@ -9,10 +9,11 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from conftest import index_all
+from conftest import FakeClock, index_all
 from test_api import setup_library
 from triptych.api.app import create_app
 from triptych.config import Config
+from triptych.drive.fake import FakeDrive
 from triptych.library import actions, pdf_pages
 from triptych.media import pdf
 from triptych.session import AppState
@@ -84,6 +85,41 @@ def test_the_page_job_reports_its_folder(client: TestClient, state: AppState) ->
     state.services().work.drain()
     status = client.get("/api/status").json()
     assert all(j["kind"] != "pdf_pages" for j in status["active_jobs"])
+
+
+def test_pages_to_images_with_archive_requires_drive(client: TestClient) -> None:
+    guide = _media(client, _folder(client, "Paris"))["guide.pdf"]
+    resp = client.post("/api/pdf/pages-to-images", json={"media_ids": [guide["id"]], "archive": True})
+    assert resp.status_code == 409
+
+
+def test_pages_to_images_with_archive_moves_the_pdf_to_archive(config: Config, clock: FakeClock, library: Path) -> None:
+    (library / "Paris" / "guide.pdf").write_bytes(make_pdf([(600, 800), (800, 600), (600, 800)]))
+    drive = FakeDrive()
+    app_state = AppState(config, clock=clock, start_background=False, drive=drive)
+    with TestClient(create_app(config, app_state), base_url="http://127.0.0.1") as c:
+        setup_library(c, library)
+        index_all(app_state)
+        drive_sync = app_state.services().drive_sync
+        assert drive_sync is not None
+        drive_sync.run_once()
+        paris = _folder(c, "Paris")
+        guide = _media(c, paris)["guide.pdf"]
+        resp = c.post("/api/pdf/pages-to-images", json={"media_ids": [guide["id"]], "archive": True})
+        assert resp.status_code == 202
+        job_id = resp.json()["job"]["id"]
+        assert resp.json()["job"]["total"] == 4
+        app_state.services().work.drain()
+        index_all(app_state)
+        done = c.get(f"/api/jobs/{job_id}").json()
+        assert done["status"] == "completed"
+        assert done["result"]["archive_failed"] == []
+        assert len(done["result"]["converted"]) == 1
+        assert not (library / "Paris" / "guide.pdf").exists()
+        assert (library / "Paris" / "guide" / "guide 1.png").exists()
+        archived = [f for f in drive.list_all() if f.name == "guide.pdf"]
+        assert len(archived) == 1
+        assert drive.peek(archived[0].parent or "").name == "Archive"
 
 
 def test_page_names_are_padded_to_sort_in_order() -> None:

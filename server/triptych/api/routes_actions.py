@@ -1,19 +1,23 @@
 from __future__ import annotations
 
-import json
+import itertools
 import time
+from collections.abc import Iterator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
+from triptych.api.deps import RequireUnlocked, ServicesDep
+from triptych.api.http import NO_STORE, bytes_response, range_response
 from triptych.catalog.db import transaction
 from triptych.contained import UnsafePathError
+from triptych.drive.client import DriveError, DriveNotFoundError
 from triptych.drive.shared import queue_definitions
 from triptych.library import actions, archiving, batch_jobs, exporter, tags
+from triptych.media.formats import MIME, classify, ext_of
 
 router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
 
@@ -193,35 +197,15 @@ def archive(body: ItemsBody, services: ServicesDep) -> dict[str, Any] | JSONResp
     total = len(body.media_ids) + len(body.folder_ids)
     if total == 0:
         return {"batch_id": None, "count": 0, "failed": []}
-    has_local = (
-        services.catalog.conn()
-        .execute(
-            "SELECT EXISTS (SELECT 1 FROM media WHERE source = 'local' AND id IN (SELECT value FROM json_each(?))) "
-            "OR EXISTS (SELECT 1 FROM folder WHERE source = 'local' AND id IN (SELECT value FROM json_each(?)))",
-            (json.dumps(body.media_ids), json.dumps(body.folder_ids)),
-        )
-        .fetchone()[0]
-    )
     if services.drive is None:
         raise HTTPException(status_code=409, detail="Connect Google Drive to archive files")
-    if has_local or batch_jobs.should_background(total, body.background):
+    if batch_jobs.should_background(total, body.background):
         job = batch_jobs.enqueue_archive(services, body.media_ids, body.folder_ids)
         return JSONResponse({"queued": True, "job": job, "batch_id": job["batch_id"], "count": 0}, status_code=202)
     try:
         return archiving.archive_items(services, body.media_ids, body.folder_ids)
     except _REFUSED as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.get("/trash/local")
-def local_trash(services: ServicesDep, st: StateDep) -> dict[str, Any]:
-    summary = actions.local_trash_summary(services)
-    return {**summary, "host_trash": st.config.launcher_trash}
-
-
-@router.post("/trash/local/empty")
-def empty_local_trash(st: StateDep, _: ServicesDep) -> dict[str, int]:
-    return {"count": st.empty_trash()}
 
 
 class DriveTrashIdsBody(BaseModel):
@@ -232,6 +216,16 @@ class DriveTrashDeleteBody(DriveTrashIdsBody):
     confirm: str
 
 
+def _image_mime(data: bytes) -> str:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    return "image/jpeg"
+
+
 @router.get("/trash/drive")
 def drive_trash(
     services: ServicesDep,
@@ -240,19 +234,110 @@ def drive_trash(
     if services.drive is None:
         raise HTTPException(status_code=409, detail="Connect Google Drive to browse trash")
     page = services.drive.list_trashed(page_token)
-    return {
-        "items": [
+    conn = services.catalog.conn()
+    drive_ids = [f.id for f in page.files if not f.is_folder]
+    cached_ids: set[str] = set()
+    if drive_ids:
+        marks = ",".join("?" for _ in drive_ids)
+        for row in conn.execute(
+            f"SELECT id, drive_file_id FROM media WHERE source = 'drive' AND drive_file_id IN ({marks})",
+            tuple(drive_ids),
+        ).fetchall():
+            if services.assets.get(int(row["id"]), "thumb") is not None:
+                cached_ids.add(str(row["drive_file_id"]))
+    items: list[dict[str, Any]] = []
+    for f in page.files:
+        ext = "" if f.is_folder else ext_of(f.name)
+        media_type = "folder" if f.is_folder else (classify(f.name) or "other")
+        items.append(
             {
                 "drive_id": f.id,
                 "name": f.name,
                 "is_folder": f.is_folder,
+                "type": media_type,
+                "ext": ext,
+                "mime_type": f.mime_type,
                 "size_bytes": f.size,
                 "mtime": f.modified_ms,
+                "width": f.width,
+                "height": f.height,
+                "duration_ms": f.duration_ms,
+                "has_thumb": (not f.is_folder) and (f.has_thumbnail or f.id in cached_ids),
             }
-            for f in page.files
-        ],
+        )
+    return {
+        "items": items,
         "next_page_token": page.next_page_token,
     }
+
+
+@router.get("/trash/drive/{drive_id}/thumb")
+def drive_trash_thumb(drive_id: str, request: Request, services: ServicesDep) -> Response:
+    if services.drive is None:
+        raise HTTPException(status_code=409, detail="Connect Google Drive to view trash thumbnails")
+    row = (
+        services.catalog.conn()
+        .execute("SELECT id FROM media WHERE source = 'drive' AND drive_file_id = ?", (drive_id,))
+        .fetchone()
+    )
+    if row is not None:
+        cached = services.assets.get(int(row["id"]), "thumb")
+        if cached is not None:
+            return bytes_response(request, cached.data, _image_mime(cached.data))
+    try:
+        data = services.drive.thumbnail(drive_id)
+    except DriveNotFoundError:
+        return Response(status_code=404, headers=NO_STORE)
+    except DriveError as exc:
+        raise HTTPException(status_code=503, detail="Google Drive can't be reached") from exc
+    if data is None:
+        return Response(status_code=404, headers=NO_STORE)
+    return bytes_response(request, data, _image_mime(data))
+
+
+@router.get("/trash/drive/{drive_id}/file")
+def drive_trash_file(drive_id: str, request: Request, services: ServicesDep) -> Response:
+    if services.drive is None:
+        raise HTTPException(status_code=409, detail="Connect Google Drive to preview trashed files")
+    try:
+        item = services.drive.get(drive_id)
+    except DriveNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="file not found") from exc
+    except DriveError as exc:
+        raise HTTPException(status_code=503, detail="Google Drive can't be reached") from exc
+    if not item.trashed or item.is_folder:
+        raise HTTPException(status_code=404, detail="file not found")
+    ext = ext_of(item.name)
+    mime = MIME.get(ext, item.mime_type or "application/octet-stream")
+
+    row = (
+        services.catalog.conn()
+        .execute("SELECT blob_id, size_bytes FROM media WHERE source = 'drive' AND drive_file_id = ?", (drive_id,))
+        .fetchone()
+    )
+    blobs = services.blobs
+    if row is not None and row["blob_id"] is not None and blobs is not None:
+        blob_id = str(row["blob_id"])
+        size = int(row["size_bytes"])
+
+        def blob_body(start: int, end: int) -> Iterator[bytes]:
+            yield blobs.read_range(blob_id, start, end - start + 1)
+
+        return range_response(request, size, mime, blob_body)
+
+    reader = services.drive_reader
+    if reader is None:
+        raise HTTPException(status_code=503, detail="Google Drive can't be reached")
+
+    def body(start: int, end: int) -> Iterator[bytes]:
+        pieces = reader.read(drive_id, start, end)
+        try:
+            first = next(pieces, b"")
+        except DriveError as exc:
+            raise HTTPException(status_code=503, detail="Google Drive can't be reached") from exc
+        return itertools.chain([first], pieces)
+
+    return range_response(request, item.size, mime, body)
 
 
 @router.post("/trash/drive/restore")
@@ -359,7 +444,7 @@ def create_saved_view(body: SavedViewBody, services: ServicesDep) -> dict[str, i
             raise RuntimeError("could not insert saved view")
         queue_definitions(conn)
     if body.important:
-        tags.recompute_importance(conn, None, services.folder_stores)
+        tags.recompute_importance(conn)
     return {"id": int(rowid)}
 
 
@@ -373,7 +458,7 @@ def update_saved_view(view_id: int, body: SavedViewUpdateBody, services: Service
             conn.execute("UPDATE saved_view SET important = ? WHERE id = ?", (int(body.important), view_id))
         queue_definitions(conn)
     if body.important is not None:
-        tags.recompute_importance(conn, None, services.folder_stores)
+        tags.recompute_importance(conn)
 
 
 @router.delete("/saved-views/{view_id}", status_code=204)
@@ -384,4 +469,4 @@ def delete_saved_view(view_id: int, services: ServicesDep) -> None:
         conn.execute("DELETE FROM saved_view WHERE id = ?", (view_id,))
         queue_definitions(conn)
     if was_important and was_important[0]:
-        tags.recompute_importance(conn, None, services.folder_stores)
+        tags.recompute_importance(conn)

@@ -13,6 +13,7 @@ from PIL import Image
 from conftest import PASSPHRASE, FakeClock
 from triptych.api.app import create_app
 from triptych.config import Config
+from triptych.drive.fake import ROOT_ID, FakeDrive
 from triptych.library import archives
 from triptych.library.archives import (
     RangeSeekableFile,
@@ -47,12 +48,16 @@ def sample_zip(library: Path) -> Path:
 def api(
     config: Config, clock: FakeClock, library: Path, sample_zip: Path
 ) -> Generator[tuple[TestClient, AppState, int]]:
-    state = AppState(config, clock=clock, start_background=False)
+    _ = sample_zip
+    fake = FakeDrive()
+    fake.seed(library)
+    state = AppState(config, clock=clock, start_background=False, drive=fake)
     with TestClient(create_app(config, state), base_url="http://127.0.0.1") as c:
         assert c.get("/api/enter", params={"t": "test-token"}, follow_redirects=False).status_code == 303
         assert c.post("/api/setup", json={"passphrase": PASSPHRASE}).status_code == 204
-        assert c.post("/api/sources", json={"path": str(library), "passphrase": PASSPHRASE}).status_code == 201
-        state.services().indexer.run_until_idle()
+        drive_sync = state.services().drive_sync
+        assert drive_sync is not None
+        drive_sync.run_once()
 
         # Find media_id for bundle.zip
         conn = state.services().catalog.conn()
@@ -113,22 +118,24 @@ def test_zip_api_endpoints(api: tuple[TestClient, AppState, int]) -> None:
     assert raw.content == b"Hello"
 
 
-def test_extract_single_zip_entry(api: tuple[TestClient, AppState, int], library: Path) -> None:
-    client, _, zip_id = api
+def test_extract_single_zip_entry(api: tuple[TestClient, AppState, int]) -> None:
+    client, state, zip_id = api
 
     res = client.post(f"/api/zip/{zip_id}/extract-entry", json={"entry": "sub/photo2.png"})
     assert res.status_code == 200
     body = res.json()
     assert body["name"] == "photo2.png"
-    extracted = library / "photo2.png"
-    assert extracted.is_file()
-    assert extracted.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    row = state.services().catalog.conn().execute("SELECT id FROM media WHERE name = 'photo2.png'").fetchone()
+    assert row is not None
+    file_resp = client.get(f"/api/media/{row['id']}/file")
+    assert file_resp.status_code == 200
+    assert file_resp.content[:8] == b"\x89PNG\r\n\x1a\n"
 
     bad = client.post(f"/api/zip/{zip_id}/extract-entry", json={"entry": "../escaped.txt"})
     assert bad.status_code == 400
 
 
-def test_extract_zip_archive(api: tuple[TestClient, AppState, int], library: Path) -> None:
+def test_extract_zip_archive(api: tuple[TestClient, AppState, int]) -> None:
     client, state, zip_id = api
 
     res = client.post("/api/zip/extract", json={"media_ids": [zip_id], "media_only": True})
@@ -145,51 +152,54 @@ def test_extract_zip_archive(api: tuple[TestClient, AppState, int], library: Pat
     assert done["result"]["extracted"] == [{"media_id": zip_id, "folder_name": "bundle", "files": 2}]
     assert done["result"]["failed"] == []
 
-    assert (library / "bundle" / "photo1.png").is_file()
-    assert (library / "bundle" / "sub" / "photo2.png").is_file()
-    assert not (library / "bundle" / "readme.txt").exists()
+    conn = state.services().catalog.conn()
+    rels = {
+        str(r["rel_path"])
+        for r in conn.execute("SELECT rel_path FROM media WHERE rel_path LIKE 'bundle/%' AND status != 'missing'")
+    }
+    assert rels == {"bundle/photo1.png", "bundle/sub/photo2.png"}
 
 
-def test_extract_strips_single_wrapping_folder_and_junk(api: tuple[TestClient, AppState, int], library: Path) -> None:
+def test_extract_strips_single_wrapping_folder_and_junk(api: tuple[TestClient, AppState, int]) -> None:
     _, state, _ = api
     png = _make_sample_png()
-    with zipfile.ZipFile(library / "chicken.zip", "w") as zf:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("monkey/", "")
         zf.writestr("monkey/a.png", png)
         zf.writestr("monkey/sub/b.png", png)
         zf.writestr("monkey/.DS_Store", "junk")
         zf.writestr("__MACOSX/monkey/._a.png", "resource fork")
     services = state.services()
+    assert isinstance(services.drive, FakeDrive) and services.drive_sync is not None
+    services.drive.add_file("chicken.zip", buf.getvalue(), ROOT_ID)
+    services.drive_sync.run_once()
     conn = services.catalog.conn()
-    lf_id = int(conn.execute("SELECT id FROM local_folder").fetchone()["id"])
-    services.indexer.scan(conn, lf_id)
-    services.indexer.run_until_idle()
     chicken = int(conn.execute("SELECT id FROM media WHERE name = 'chicken.zip'").fetchone()["id"])
 
     res = extract_archive(services, chicken, media_only=False)
 
     assert res["extracted_files"] == 2
-    assert sorted(p.relative_to(library / "chicken").as_posix() for p in (library / "chicken").rglob("*")) == [
-        "a.png",
-        "sub",
-        "sub/b.png",
-    ]
-    assert not (library / "__MACOSX").exists()
+    rels = sorted(
+        str(r["rel_path"])
+        for r in conn.execute("SELECT rel_path FROM media WHERE rel_path LIKE 'chicken/%' AND status != 'missing'")
+    )
+    assert rels == ["chicken/a.png", "chicken/sub/b.png"]
+    assert conn.execute("SELECT 1 FROM folder WHERE rel_path = '__MACOSX'").fetchone() is None
 
 
-def test_extracted_folder_and_files_appear_while_extraction_runs(
-    api: tuple[TestClient, AppState, int], library: Path
-) -> None:
+def test_extracted_folder_and_files_appear_while_extraction_runs(api: tuple[TestClient, AppState, int]) -> None:
     _, state, _ = api
     png = _make_sample_png()
-    with zipfile.ZipFile(library / "album.zip", "w") as zf:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
         for i in range(3):
             zf.writestr(f"p{i}.png", png)
     services = state.services()
+    assert isinstance(services.drive, FakeDrive) and services.drive_sync is not None
+    services.drive.add_file("album.zip", buf.getvalue(), ROOT_ID)
+    services.drive_sync.run_once()
     conn = services.catalog.conn()
-    lf_id = int(conn.execute("SELECT id FROM local_folder").fetchone()["id"])
-    services.indexer.scan(conn, lf_id)
-    services.indexer.run_until_idle()
     album = int(conn.execute("SELECT id FROM media WHERE name = 'album.zip'").fetchone()["id"])
     seen: list[tuple[bool, list[str], bool]] = []
 
@@ -208,7 +218,6 @@ def test_extracted_folder_and_files_appear_while_extraction_runs(
         return result[0]
 
     def advance(_: int) -> None:
-        services.indexer.run_until_idle()
         folder = conn.execute("SELECT id FROM folder WHERE rel_path = 'album'").fetchone()
         names = [
             str(r["name"])
@@ -225,17 +234,19 @@ def test_extracted_folder_and_files_appear_while_extraction_runs(
 
 
 def test_zip_preview_samples_are_spread_and_thumbnails_cached(
-    api: tuple[TestClient, AppState, int], library: Path, monkeypatch: pytest.MonkeyPatch
+    api: tuple[TestClient, AppState, int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, state, _ = api
     png = _make_sample_png()
-    with zipfile.ZipFile(library / "many.zip", "w") as zf:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
         for i in range(20):
             zf.writestr(f"img_{i:02d}.png", png)
     services = state.services()
+    assert isinstance(services.drive, FakeDrive) and services.drive_sync is not None
+    services.drive.add_file("many.zip", buf.getvalue(), ROOT_ID)
+    services.drive_sync.run_once()
     conn = services.catalog.conn()
-    services.indexer.scan(conn, int(conn.execute("SELECT id FROM local_folder").fetchone()["id"]))
-    services.indexer.run_until_idle()
     many = int(conn.execute("SELECT id FROM media WHERE name = 'many.zip'").fetchone()["id"])
 
     samples = client.get(f"/api/zip/{many}/preview").json()["samples"]

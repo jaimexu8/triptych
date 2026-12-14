@@ -4,7 +4,7 @@ import { expect, type Page, test } from "./fixtures";
 
 async function openLocal(page: Page, enter: () => Promise<void>) {
   await enter();
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Google Drive" }).click();
 }
 
 test("Download saves one selected file as itself", async ({ page, enter }) => {

@@ -29,7 +29,6 @@ def main() -> None:
             "TRIPTYCH_DATA": str(work / "data"),
             "TRIPTYCH_PORT": str(args.port),
             "TRIPTYCH_WEB_DIST": str(args.web_dist.resolve()),
-            "TRIPTYCH_FIXTURE_LIBRARY": str(library),
             "TRIPTYCH_FAKE_DRIVE": str(library),
             "TRIPTYCH_MOUNTS": f"{work}={work}",
         }

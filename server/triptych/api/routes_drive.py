@@ -170,10 +170,9 @@ class BlobDirBody(BaseModel):
 def put_blob_dir(body: BlobDirBody, request: Request, background: BackgroundTasks, st: StateDep) -> dict[str, Any]:
     services = st.services()
     conn = services.catalog.conn()
-    sources = [str(r["host_path"]) for r in conn.execute("SELECT host_path FROM local_folder")]
     previous = st.config.blob_dir_host
     try:
-        chosen = blob_dir.choose(st.config, conn, body.path, sources)
+        chosen = blob_dir.choose(st.config, conn, body.path, [])
     except blob_dir.BlobDirBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except blob_dir.BlobDirError as exc:

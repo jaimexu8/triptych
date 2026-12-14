@@ -4,7 +4,7 @@ const library = (page: import("@playwright/test").Page) => page.getByRole("navig
 
 test("hovering a local folder previews its contents", async ({ page, enter }) => {
   await enter();
-  await library(page).getByRole("button", { name: "library" }).click();
+  await library(page).getByRole("button", { name: "Google Drive" }).click();
   await page.getByRole("gridcell", { name: "Paris", exact: true }).hover();
   const popover = page.getByRole("tooltip");
   await expect(popover).toContainText(/\d+ images?/);

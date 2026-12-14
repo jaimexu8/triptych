@@ -44,25 +44,14 @@ def _media_ref(conn: Connection, media_id: int | None) -> dict[str, Any] | None:
     if media_id is None:
         return None
     row = conn.execute(
-        """
-        SELECT m.source, m.drive_file_id, m.rel_path, m.content_hash, m.size_bytes, lf.host_path
-        FROM media m
-        LEFT JOIN local_folder lf ON lf.id = m.local_folder_id
-        WHERE m.id = ?
-        """,
+        "SELECT source, drive_file_id, content_hash, size_bytes FROM media WHERE id = ?",
         (media_id,),
     ).fetchone()
     if row is None:
         return None
     if row["source"] == "drive" and row["drive_file_id"]:
         return {"kind": "drive", "file_id": str(row["drive_file_id"])}
-    return {
-        "kind": "local",
-        "folder": str(row["host_path"] or ""),
-        "rel_path": str(row["rel_path"] or ""),
-        "content_hash": str(row["content_hash"]) if row["content_hash"] else None,
-        "size_bytes": int(row["size_bytes"]) if row["size_bytes"] is not None else None,
-    }
+    return None
 
 
 def resolve_media_ref(conn: Connection, ref: dict[str, Any] | None) -> int | None:
@@ -82,20 +71,6 @@ def resolve_media_ref(conn: Connection, ref: dict[str, Any] | None) -> int | Non
             row = conn.execute(
                 "SELECT id FROM media WHERE content_hash = ? AND size_bytes = ? AND status != 'missing' LIMIT 1",
                 (content_hash, size_bytes),
-            ).fetchone()
-            if row:
-                return int(row["id"])
-        folder = ref.get("folder") or ""
-        rel_path = ref.get("rel_path") or ""
-        if folder and rel_path:
-            row = conn.execute(
-                """
-                SELECT m.id FROM media m
-                JOIN local_folder lf ON lf.id = m.local_folder_id
-                WHERE lf.host_path = ? AND m.rel_path = ? AND m.status != 'missing'
-                LIMIT 1
-                """,
-                (folder, rel_path),
             ).fetchone()
             if row:
                 return int(row["id"])

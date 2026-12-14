@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import secrets
-import time
 from typing import Any, Literal
 
 from triptych.catalog.db import Connection, transaction
 from triptych.drive.shared import queue_definitions
-from triptych.library.folder_store import FolderStore
 from triptych.library.search_compiler import compile_query
 
 
@@ -205,16 +203,20 @@ def update_tag(
     implies_important: bool | None = None,
 ) -> None:
     with transaction(conn):
-        row = conn.execute("SELECT name, parent_id FROM tag WHERE id = ?", (tag_id,)).fetchone()
+        row = conn.execute("SELECT name, parent_id, implies_important FROM tag WHERE id = ?", (tag_id,)).fetchone()
         if row is None:
             raise ValueError("no such tag")
+        old_name = str(row["name"])
+        old_parent = row["parent_id"]
+        old_implies = bool(row["implies_important"])
         if parent_id is not None:
             new_parent = parent_id if parent_id > 0 else None
         elif group_id is not None:
             new_parent = group_id if group_id > 0 else None
         else:
-            new_parent = row["parent_id"]
-        new_name = row["name"] if name is None else _clean_label(name)
+            new_parent = old_parent
+        new_name = old_name if name is None else _clean_label(name)
+        new_implies = old_implies if implies_important is None else bool(implies_important)
         if new_parent is not None and conn.execute("SELECT 1 FROM tag WHERE id = ?", (new_parent,)).fetchone() is None:
             raise ValueError("no such parent tag")
         _assert_not_ancestor(conn, tag_id, new_parent)
@@ -234,7 +236,8 @@ def update_tag(
         if implies_important is not None:
             conn.execute("UPDATE tag SET implies_important = ? WHERE id = ?", (int(implies_important), tag_id))
         queue_definitions(conn)
-    recompute_importance(conn)
+    if new_name != old_name or new_parent != old_parent or new_implies != old_implies:
+        recompute_importance(conn)
 
 
 def delete_tag(
@@ -496,207 +499,10 @@ def set_folder_tags(conn: Connection, folder_id: int, tag_ids: list[int]) -> Non
     conn.executemany("INSERT INTO folder_tag (folder_id, tag_id) VALUES (?, ?)", [(folder_id, t) for t in tag_ids])
 
 
-def _ensure_tag_uids(conn: Connection) -> None:
-    missing = conn.execute("SELECT id FROM tag WHERE uid IS NULL").fetchall()
-    if not missing:
-        return
-    with transaction(conn):
-        for row in missing:
-            conn.execute("UPDATE tag SET uid = ? WHERE id = ?", (new_uid(), row["id"]))
-
-
-def sync_folder_tags(
-    conn: Connection,
-    media_ids: list[int],
-    folder_stores: dict[int, FolderStore] | None,
-) -> None:
-    if not folder_stores or not media_ids:
-        return
-    _ensure_tag_uids(conn)
-    placeholders = ",".join("?" for _ in media_ids)
-    media_rows = conn.execute(
-        f"""
-        SELECT id, local_folder_id, rel_path, content_hash
-        FROM media
-        WHERE id IN ({placeholders}) AND local_folder_id IS NOT NULL
-        """,
-        tuple(media_ids),
-    ).fetchall()
-    if not media_rows:
-        return
-    tag_rows = conn.execute(
-        f"""
-        SELECT mt.media_id, t.uid, t.name, t.color
-        FROM media_tag mt
-        JOIN tag t ON t.id = mt.tag_id
-        WHERE mt.media_id IN ({placeholders}) AND t.uid IS NOT NULL
-        """,
-        tuple(media_ids),
-    ).fetchall()
-    tags_by_media: dict[int, list[tuple[str, str, str | None]]] = {}
-    for tr in tag_rows:
-        tags_by_media.setdefault(int(tr["media_id"]), []).append((str(tr["uid"]), str(tr["name"]), tr["color"]))
-
-    by_store: dict[int, list[tuple[str, str | None, list[tuple[str, str, str | None]]]]] = {}
-    for r in media_rows:
-        lf_id = int(r["local_folder_id"])
-        if lf_id in folder_stores:
-            by_store.setdefault(lf_id, []).append(
-                (str(r["rel_path"]), r["content_hash"], tags_by_media.get(int(r["id"]), []))
-            )
-
-    now = int(time.time() * 1000)
-    for lf_id, entries in by_store.items():
-        store = folder_stores[lf_id]
-        conn_store = store.connect()
-        try:
-            with transaction(conn_store):
-                for rel, ch, tag_entries in entries:
-                    conn_store.execute("DELETE FROM file_tag WHERE rel_path = ?", (rel,))
-                    for uid, name, color in tag_entries:
-                        conn_store.execute(
-                            "INSERT OR REPLACE INTO tag_def (uid, name, color) VALUES (?, ?, ?)",
-                            (uid, name, color),
-                        )
-                        conn_store.execute(
-                            "INSERT INTO file_tag (rel_path, content_hash, tag_id, added_at) VALUES (?, ?, ?, ?)",
-                            (rel, ch, uid, now),
-                        )
-        finally:
-            conn_store.close()
-
-
-def restore_folder_store(
-    conn: Connection,
-    lf_id: int,
-    store: FolderStore,
-    *,
-    media_ids: list[int] | None = None,
-    create_missing_tags: bool = True,
-) -> int:
-    conn_store = store.connect()
-    try:
-        file_tags = conn_store.execute("SELECT rel_path, content_hash, tag_id FROM file_tag").fetchall()
-        file_flags = conn_store.execute(
-            "SELECT rel_path, content_hash, important FROM file_flag WHERE important != 0"
-        ).fetchall()
-        tag_defs = {
-            str(r["uid"]): (str(r["name"]), r["color"])
-            for r in conn_store.execute("SELECT uid, name, color FROM tag_def").fetchall()
-        }
-    finally:
-        conn_store.close()
-
-    if not file_tags and not file_flags:
-        return 0
-
-    if media_ids is not None:
-        if not media_ids:
-            return 0
-        placeholders = ",".join("?" for _ in media_ids)
-        media_rows = conn.execute(
-            f"SELECT id, rel_path, content_hash, important FROM media "
-            f"WHERE local_folder_id = ? AND status = 'ok' AND id IN ({placeholders})",
-            (lf_id, *media_ids),
-        ).fetchall()
-    else:
-        media_rows = conn.execute(
-            "SELECT id, rel_path, content_hash, important FROM media WHERE local_folder_id = ? AND status = 'ok'",
-            (lf_id,),
-        ).fetchall()
-
-    if not media_rows:
-        return 0
-
-    by_rel: dict[str, int] = {str(r["rel_path"]): int(r["id"]) for r in media_rows}
-    by_hash: dict[str, list[int]] = {}
-    imp_by_id: dict[int, int] = {}
-    for r in media_rows:
-        mid = int(r["id"])
-        imp_by_id[mid] = int(r["important"])
-        if r["content_hash"]:
-            by_hash.setdefault(str(r["content_hash"]), []).append(mid)
-
-    def _match(rel: str, ch: str | None) -> list[int]:
-        hit = by_rel.get(rel)
-        if hit is not None:
-            return [hit]
-        if ch and ch in by_hash:
-            return by_hash[ch]
-        return []
-
-    uid_to_id = {str(r["uid"]): int(r["id"]) for r in conn.execute("SELECT id, uid FROM tag WHERE uid IS NOT NULL")}
-    id_set = {int(r["id"]) for r in conn.execute("SELECT id FROM tag")}
-
-    def _resolve_tag(stored_id: str) -> int | None:
-        if stored_id in uid_to_id:
-            return uid_to_id[stored_id]
-        if stored_id in tag_defs and create_missing_tags:
-            name, color = tag_defs[stored_id]
-            existing = conn.execute(
-                "SELECT id, uid FROM tag WHERE lower(name) = lower(?)",
-                (name,),
-            ).fetchone()
-            if existing is not None:
-                tid = int(existing["id"])
-                uid_to_id[stored_id] = tid
-                id_set.add(tid)
-                return tid
-            cur = conn.execute(
-                "INSERT INTO tag (uid, name, parent_id, color, implies_important, published) "
-                "VALUES (?, ?, NULL, ?, 0, 0)",
-                (stored_id, name, color),
-            )
-            tid = int(cur.lastrowid or 0)
-            uid_to_id[stored_id] = tid
-            id_set.add(tid)
-            return tid
-        if stored_id.isdigit():
-            legacy_id = int(stored_id)
-            if legacy_id in id_set:
-                return legacy_id
-        return None
-
-    touched: set[int] = set()
-    with transaction(conn):
-        for ft in file_tags:
-            targets = _match(str(ft["rel_path"]), ft["content_hash"])
-            if not targets:
-                continue
-            tid = _resolve_tag(str(ft["tag_id"]))
-            if tid is None:
-                continue
-            for mid in targets:
-                cur = conn.execute("INSERT OR IGNORE INTO media_tag (media_id, tag_id) VALUES (?, ?)", (mid, tid))
-                if cur.rowcount:
-                    touched.add(mid)
-        for ff in file_flags:
-            targets = _match(str(ff["rel_path"]), ff["content_hash"])
-            for mid in targets:
-                if not imp_by_id.get(mid):
-                    conn.execute("UPDATE media SET important = 1 WHERE id = ?", (mid,))
-                    imp_by_id[mid] = 1
-                    touched.add(mid)
-
-    if touched:
-        recompute_importance(conn, sorted(touched))
-    return len(touched)
-
-
-def restore_all_folder_stores(conn: Connection, folder_stores: dict[int, FolderStore] | None) -> int:
-    if not folder_stores:
-        return 0
-    restored = 0
-    for lf_id, store in list(folder_stores.items()):
-        restored += restore_folder_store(conn, lf_id, store)
-    return restored
-
-
 def assign_tags(
     conn: Connection,
     media_ids: list[int],
     tag_ids: list[int],
-    folder_stores: dict[int, FolderStore] | None = None,
 ) -> None:
     if not media_ids or not tag_ids:
         return
@@ -708,15 +514,13 @@ def assign_tags(
                     "INSERT OR IGNORE INTO media_tag (media_id, tag_id) VALUES (?, ?)",
                     (mid, tid),
                 )
-    recompute_importance(conn, media_ids, folder_stores)
-    sync_folder_tags(conn, media_ids, folder_stores)
+    recompute_importance(conn, media_ids)
 
 
 def remove_tags(
     conn: Connection,
     media_ids: list[int],
     tag_ids: list[int],
-    folder_stores: dict[int, FolderStore] | None = None,
 ) -> None:
     if not media_ids or not tag_ids:
         return
@@ -724,15 +528,13 @@ def remove_tags(
         for mid in media_ids:
             for tid in tag_ids:
                 conn.execute("DELETE FROM media_tag WHERE media_id = ? AND tag_id = ?", (mid, tid))
-    recompute_importance(conn, media_ids, folder_stores)
-    sync_folder_tags(conn, media_ids, folder_stores)
+    recompute_importance(conn, media_ids)
 
 
 def toggle_tag(
     conn: Connection,
     media_ids: list[int],
     tag_id: int,
-    folder_stores: dict[int, FolderStore] | None = None,
 ) -> bool:
     if not media_ids:
         return False
@@ -742,9 +544,9 @@ def toggle_tag(
         (tag_id, *media_ids),
     ).fetchone()[0]
     if count == len(media_ids):
-        remove_tags(conn, media_ids, [tag_id], folder_stores)
+        remove_tags(conn, media_ids, [tag_id])
         return False
-    assign_tags(conn, media_ids, [tag_id], folder_stores)
+    assign_tags(conn, media_ids, [tag_id])
     return True
 
 
@@ -759,7 +561,6 @@ def _important_views(conn: Connection) -> list[tuple[str, str, list[Any]]]:
 def recompute_importance(
     conn: Connection,
     media_ids: list[int] | None = None,
-    folder_stores: dict[int, FolderStore] | None = None,
 ) -> None:
     subset = ""
     params: list[Any] = []
@@ -769,43 +570,73 @@ def recompute_importance(
 
     rows = conn.execute(
         f"""
-        SELECT m.id, m.important, m.local_folder_id, m.rel_path, m.content_hash,
-               (
-                   SELECT f.rel_path FROM folder f
-                   WHERE f.important = 1 AND f.source = m.source AND f.local_folder_id IS m.local_folder_id
-                     AND (f.rel_path = '' OR substr(m.rel_path, 1, length(f.rel_path) + 1) = f.rel_path || '/')
-                   ORDER BY length(f.rel_path) DESC LIMIT 1
-               ) AS folder_path,
-               (
-                   SELECT f.name FROM folder f
-                   WHERE f.important = 1 AND f.source = m.source AND f.local_folder_id IS m.local_folder_id
-                     AND (f.rel_path = '' OR substr(m.rel_path, 1, length(f.rel_path) + 1) = f.rel_path || '/')
-                   ORDER BY length(f.rel_path) DESC LIMIT 1
-               ) AS folder_name
+        SELECT m.id, m.source, m.important, m.important_effective, m.important_reason, m.rel_path
         FROM media m
         WHERE 1 = 1 {subset}
         """,
         tuple(params),
     ).fetchall()
+    if not rows:
+        return
+
+    imp_folders: dict[str, list[tuple[str, str]]] = {}
+    for fr in conn.execute(
+        "SELECT source, rel_path, name FROM folder WHERE important = 1 ORDER BY length(rel_path) DESC"
+    ).fetchall():
+        imp_folders.setdefault(str(fr["source"]), []).append((str(fr["rel_path"]), str(fr["name"])))
+
+    tag_rows = {
+        int(tr["id"]): (tr["parent_id"], bool(tr["implies_important"]))
+        for tr in conn.execute("SELECT id, parent_id, implies_important FROM tag").fetchall()
+    }
+    important_tag_ids: set[int] = set()
+    for tid in tag_rows:
+        cur: int | None = tid
+        seen: set[int] = set()
+        while cur is not None and cur not in seen and cur in tag_rows:
+            seen.add(cur)
+            pid, imp = tag_rows[cur]
+            if imp:
+                important_tag_ids.add(tid)
+                break
+            cur = pid
+
+    tag_reason_by_media: dict[int, str] = {}
+    if important_tag_ids:
+        tag_marks = ",".join("?" for _ in important_tag_ids)
+        tag_params: list[Any] = list(important_tag_ids)
+        media_clause = ""
+        if media_ids:
+            media_clause = f"AND mt.media_id IN ({','.join('?' for _ in media_ids)})"
+            tag_params.extend(media_ids)
+        for tr in conn.execute(
+            f"SELECT mt.media_id, t.name FROM media_tag mt JOIN tag t ON t.id = mt.tag_id "
+            f"WHERE mt.tag_id IN ({tag_marks}) {media_clause} "
+            f"ORDER BY mt.media_id, t.name",
+            tuple(tag_params),
+        ).fetchall():
+            mid = int(tr["media_id"])
+            if mid not in tag_reason_by_media:
+                tag_reason_by_media[mid] = str(tr["name"])
 
     reasons: dict[int, str | None] = {}
     for r in rows:
         mid = int(r["id"])
         if r["important"]:
             reasons[mid] = "Favorite directly"
-        elif r["folder_path"] is not None:
-            reasons[mid] = f"Favorite via folder {r['folder_path'] or r['folder_name']}"
+            continue
+        folder_reason: str | None = None
+        m_rel = str(r["rel_path"])
+        for f_rel, f_name in imp_folders.get(str(r["source"]), ()):
+            if f_rel == "" or m_rel.startswith(f"{f_rel}/"):
+                folder_reason = f"Favorite via folder {f_rel or f_name}"
+                break
+        if folder_reason is not None:
+            reasons[mid] = folder_reason
+        elif mid in tag_reason_by_media:
+            reasons[mid] = f"Favorite via tag {tag_reason_by_media[mid]}"
         else:
-            tag_name = None
-            for tr in conn.execute(
-                "SELECT mt.tag_id, t.name FROM media_tag mt JOIN tag t ON t.id = mt.tag_id "
-                "WHERE mt.media_id = ? ORDER BY t.name",
-                (mid,),
-            ).fetchall():
-                if effective_implies_important(conn, int(tr["tag_id"])):
-                    tag_name = str(tr["name"])
-                    break
-            reasons[mid] = f"Favorite via tag {tag_name}" if tag_name else None
+            reasons[mid] = None
 
     for name, where, view_params in _important_views(conn):
         for v in conn.execute(f"SELECT m.id FROM media m WHERE ({where}) {subset}", (*view_params, *params)):
@@ -813,39 +644,24 @@ def recompute_importance(
             if mid in reasons and reasons[mid] is None:
                 reasons[mid] = f"Favorite via saved view {name}"
 
-    with transaction(conn):
-        conn.executemany(
-            "UPDATE media SET important_effective = ?, important_reason = ? WHERE id = ?",
-            [(int(reason is not None), reason, mid) for mid, reason in reasons.items()],
-        )
-
-    if not folder_stores:
-        return
-    by_store: dict[int, list[tuple[str, str | None, int]]] = {}
-    for r in rows:
-        if r["local_folder_id"] in folder_stores:
-            by_store.setdefault(r["local_folder_id"], []).append(
-                (r["rel_path"], r["content_hash"], int(r["important"]))
+    updates = [
+        (int(reason is not None), reason, int(r["id"]))
+        for r in rows
+        for reason in (reasons[int(r["id"])],)
+        if int(reason is not None) != int(r["important_effective"]) or reason != r["important_reason"]
+    ]
+    if updates:
+        with transaction(conn):
+            conn.executemany(
+                "UPDATE media SET important_effective = ?, important_reason = ? WHERE id = ?",
+                updates,
             )
-    for lf_id, flags in by_store.items():
-        conn_store = folder_stores[lf_id].connect()
-        try:
-            with transaction(conn_store):
-                conn_store.executemany(
-                    "INSERT INTO file_flag (rel_path, content_hash, important) VALUES (?, ?, ?) "
-                    "ON CONFLICT(rel_path) DO UPDATE SET content_hash = excluded.content_hash, "
-                    "important = excluded.important",
-                    flags,
-                )
-        finally:
-            conn_store.close()
 
 
 def set_media_important(
     conn: Connection,
     media_ids: list[int],
     important: bool,
-    folder_stores: dict[int, FolderStore] | None = None,
 ) -> None:
     if not media_ids:
         return
@@ -855,14 +671,13 @@ def set_media_important(
             f"UPDATE media SET important = ? WHERE id IN ({placeholders})",
             (int(important), *media_ids),
         )
-    recompute_importance(conn, media_ids, folder_stores)
+    recompute_importance(conn, media_ids)
 
 
 def set_folder_important(
     conn: Connection,
     folder_ids: list[int],
     important: bool,
-    folder_stores: dict[int, FolderStore] | None = None,
 ) -> None:
     if not folder_ids:
         return
@@ -872,4 +687,4 @@ def set_folder_important(
             f"UPDATE folder SET important = ? WHERE id IN ({placeholders})",
             (int(important), *folder_ids),
         )
-    recompute_importance(conn, None, folder_stores)
+    recompute_importance(conn)

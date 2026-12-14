@@ -22,10 +22,9 @@ def drive(library: Path) -> FakeDrive:
 
 
 @pytest.fixture
-def srv(config: Config, clock: FakeClock, drive: FakeDrive, library: Path) -> Services:
+def srv(config: Config, clock: FakeClock, drive: FakeDrive) -> Services:
     state = AppState(config, clock=clock, start_background=False, drive=drive)
     state.setup(PASSPHRASE)
-    state.add_source(str(library), PASSPHRASE)
     services = state.services()
     assert services.drive_sync is not None
     services.drive_sync.run_once()
@@ -135,13 +134,6 @@ def test_copy_a_file_and_a_folder_on_drive(srv: Services, drive: FakeDrive) -> N
     actions.undo_batch(srv, res["batch_id"])
     flush(srv)
     assert remote(drive, "eiffel copy.png") == [("eiffel copy.png", "Paris", True)]
-
-
-def test_drive_and_local_items_dont_mix(srv: Services) -> None:
-    srv.indexer.run_until_idle()
-    local = srv.catalog.conn().execute("SELECT id FROM media WHERE source = 'local' LIMIT 1").fetchone()[0]
-    with pytest.raises(ValueError, match="isn't supported"):
-        actions.move_items(srv, [local], [], folder_id(srv, "Paris"))
 
 
 def test_names_clash_inside_a_drive_folder(srv: Services) -> None:

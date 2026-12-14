@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   activeTagToken,
+  canReparentTag,
   insertTagSuggestion,
   matchTagQuery,
   quoteTagValue,
@@ -63,5 +64,24 @@ describe("tagTree helpers", () => {
     expect([...tagDescendants(tags, 1)].sort()).toEqual([1, 2, 3]);
     const alice = tags[2];
     expect(alice && tagDisplayPath(alice)).toBe("People › Family › Alice");
+  });
+
+  it("validates drag-and-drop tag reparenting targets", () => {
+    const tags = [
+      tag({ id: 1, name: "People", path: "People" }),
+      tag({ id: 2, name: "Family", path: "People/Family", parent_id: 1 }),
+      tag({ id: 3, name: "Alice", path: "People/Family/Alice", parent_id: 2 }),
+      tag({ id: 4, name: "Trips", path: "Trips" }),
+    ];
+    expect(canReparentTag(tags, 4, 1)).toBe(true);
+    expect(canReparentTag(tags, 3, 4)).toBe(true);
+    expect(canReparentTag(tags, 3, null)).toBe(true);
+    expect(canReparentTag(tags, 1, 1)).toBe(false);
+    expect(canReparentTag(tags, 1, 2)).toBe(false);
+    expect(canReparentTag(tags, 1, 3)).toBe(false);
+    expect(canReparentTag(tags, 2, 1)).toBe(false);
+    expect(canReparentTag(tags, 1, null)).toBe(false);
+    expect(canReparentTag(tags, 99, 1)).toBe(false);
+    expect(canReparentTag(tags, 4, 99)).toBe(false);
   });
 });

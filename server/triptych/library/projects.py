@@ -6,10 +6,9 @@ from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any, Literal, TypedDict, cast
 
-from triptych.catalog.db import Connection, Row, transaction
+from triptych.catalog.db import Connection, Row, now_ms, transaction
 from triptych.drive.projects_shared import queue_project, queue_project_delete
 from triptych.library import actions
-from triptych.library.indexer import now_ms
 
 LayoutPreset = Literal["full", "row-2", "row-3", "row-4", "grid-2x2", "large-left-2-stacked", "col-3", "custom"]
 ProjectKind = Literal["video", "slides"]

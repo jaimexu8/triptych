@@ -3,10 +3,11 @@ import { expect, test } from "./fixtures";
 test("Google Drive browses without downloading and shows Drive thumbnails", async ({ page, enter }) => {
   await enter();
   const sidebar = page.getByRole("navigation", { name: "Library" });
-  await expect(sidebar.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+  await expect(sidebar.getByRole("button", { name: "Google Drive" })).toHaveAttribute("aria-current", "page");
   await expect(sidebar.getByText("My Drive")).toHaveCount(0);
   const navButtons = await sidebar.getByRole("button").allInnerTexts();
-  expect(navButtons.slice(0, 3)).toEqual(["Google Drive", "All files", "Local folders"]);
+  expect(navButtons.slice(0, 3)).toEqual(["Google Drive", "All files", "Recent"]);
+  await expect(sidebar.getByRole("button", { name: "Local folders" })).toHaveCount(0);
 
   await sidebar.getByRole("button", { name: "Google Drive" }).click();
   await expect(sidebar.getByRole("button", { name: "Google Drive" })).toHaveAttribute("aria-current", "page");
@@ -55,6 +56,9 @@ test("renaming and moving a Drive file updates at once and syncs in the backgrou
   await page.getByRole("gridcell", { name: "Family", exact: true }).dblclick();
   await expect(page.getByRole("gridcell", { name: /bistro\.gif/ })).toBeVisible();
   await expect(page.getByText(/not applied/)).toHaveCount(0);
+
+  await page.request.post("/api/actions/undo");
+  await page.request.post("/api/actions/undo");
 });
 
 test("tagging and starring Drive items syncs and updates the view", async ({ page, enter }) => {
@@ -63,7 +67,11 @@ test("tagging and starring Drive items syncs and updates the view", async ({ pag
   await sidebar.getByRole("button", { name: "Settings" }).click();
   await page.getByLabel("New tag name").fill("Postcard");
   await page.getByRole("button", { name: "Add tag" }).click();
-  await page.getByRole("region", { name: "Tags" }).getByRole("button", { name: /^Postcard/ }).click();
+  await page
+    .getByRole("region", { name: "Tags" })
+    .locator(".tag-group-head", { hasText: "Postcard" })
+    .getByRole("button", { name: "Edit" })
+    .click();
   await page.getByLabel("Pinned slot").selectOption("2");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("status")).toHaveText("Saved tag Postcard");
@@ -110,4 +118,57 @@ test("Google Drive settings section displays storage breakdown and updates cache
   await expect(freeButton).toBeVisible();
   await freeButton.click();
   await expect(page.getByText(/Freed \d+ cached files/)).toBeVisible();
+});
+
+test("Drive trash displays image thumbnails and opens a preview modal", async ({ page, enter }) => {
+  await enter();
+  const sidebar = page.getByRole("navigation", { name: "Library" });
+  await sidebar.getByRole("button", { name: "Google Drive" }).click();
+  await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
+  await page.getByRole("gridcell", { name: /eiffel\.png/ }).click();
+  await page.keyboard.press("Delete");
+  await expect(page.getByRole("gridcell", { name: /eiffel\.png/ })).toHaveCount(0);
+  await expect(page.getByText(/waiting/)).toHaveCount(0, { timeout: 10_000 });
+
+  await sidebar.getByRole("button", { name: "Drive trash" }).click();
+  const card = page.locator("article.trash-card", { hasText: "eiffel.png" });
+  await expect(card).toBeVisible();
+  const thumb = card.locator("img");
+  await expect(thumb).toBeVisible();
+  await expect.poll(() => thumb.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+
+  await card.getByRole("button", { name: "Preview eiffel.png" }).click();
+  const modal = page.getByRole("dialog", { name: "eiffel.png" });
+  await expect(modal).toBeVisible();
+  const fullImg = modal.locator(".media-preview img");
+  await expect(fullImg).toBeVisible();
+  await expect.poll(() => fullImg.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+
+  await modal.getByRole("button", { name: "Restore" }).click();
+  await expect(modal).toHaveCount(0);
+  await expect(page.getByText("Drive trash is empty")).toBeVisible();
+});
+
+test("Settings hides local folders, keeps Change passphrase closed on refresh, and serves app favicon", async ({ page, enter }) => {
+  await enter();
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Local folders" })).toHaveCount(0);
+  await expect(page.getByLabel("Current passphrase")).toHaveCount(0);
+
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+  await expect(page.getByLabel("Current passphrase")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Change passphrase" }).click();
+  await expect(page.getByLabel("Current passphrase")).toBeVisible();
+  await expect(page.getByLabel("New passphrase")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByLabel("Current passphrase")).toHaveCount(0);
+
+  const iconHref = await page.locator('link[rel="icon"]').getAttribute("href");
+  expect(iconHref).toBe("/favicon.svg");
+  const iconRes = await page.request.get("/favicon.svg");
+  expect(iconRes.ok()).toBe(true);
+  expect(iconRes.headers()["content-type"]).toContain("svg");
 });

@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from typing import BinaryIO, Protocol
 
 from triptych.blobs import BlobStore
-from triptych.contained import SourceRoot, open_contained
 from triptych.drive.reader import DriveReader
 
 _STREAM_CHUNK_BYTES = 256 * 1024
@@ -23,9 +22,6 @@ class MediaReaders(Protocol):
     @property
     def drive_reader(self) -> DriveReader | None: ...
 
-    @property
-    def roots(self) -> dict[int, SourceRoot]: ...
-
 
 @dataclass(frozen=True)
 class MediaSource:
@@ -35,8 +31,6 @@ class MediaSource:
     ext: str
     blob_id: str | None
     drive_file_id: str | None
-    local_folder_id: int | None
-    rel_path: str | None
 
 
 def parse_byte_range(header: str | None, size: int) -> tuple[int, int] | None:
@@ -161,41 +155,25 @@ class MediaRangeServer:
         return int(server.server_address[1])
 
     def _stream_range(self, src: MediaSource, start: int, end: int, out: io.BufferedIOBase | BinaryIO) -> None:
-        if src.source == "drive":
-            if src.blob_id is not None and self._readers.blobs is not None:
-                offset = start
-                while offset <= end:
-                    chunk_len = min(_STREAM_CHUNK_BYTES, end - offset + 1)
-                    chunk = self._readers.blobs.read_range(src.blob_id, offset, chunk_len)
-                    if not chunk:
-                        break
-                    out.write(chunk)
-                    offset += len(chunk)
-                return
-
-            if self._readers.drive_reader is not None and src.drive_file_id is not None:
-                for piece in self._readers.drive_reader.read(src.drive_file_id, start, end):
-                    if not piece:
-                        continue
-                    out.write(piece)
-                return
-
-            raise RuntimeError("Drive reader not available")
-
-        if src.local_folder_id is None or src.rel_path is None:
-            raise FileNotFoundError("Local media path not available")
-        root = self._readers.roots.get(src.local_folder_id)
-        if root is None:
-            raise FileNotFoundError("Local root not available")
-        with open_contained(root, src.rel_path) as opened:
+        if src.blob_id is not None and self._readers.blobs is not None:
             offset = start
             while offset <= end:
                 chunk_len = min(_STREAM_CHUNK_BYTES, end - offset + 1)
-                chunk = opened.pread(chunk_len, offset)
+                chunk = self._readers.blobs.read_range(src.blob_id, offset, chunk_len)
                 if not chunk:
                     break
                 out.write(chunk)
                 offset += len(chunk)
+            return
+
+        if self._readers.drive_reader is not None and src.drive_file_id is not None:
+            for piece in self._readers.drive_reader.read(src.drive_file_id, start, end):
+                if not piece:
+                    continue
+                out.write(piece)
+            return
+
+        raise RuntimeError("Drive reader not available")
 
     def register(self, src: MediaSource) -> str:
         port = self._ensure_started()

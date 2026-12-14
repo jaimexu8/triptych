@@ -121,7 +121,6 @@ def test_flat_and_all_views(conn: Connection) -> None:
     sub = BrowseQuery(view="folder", folder_id=2, flat=True)
     assert [i["name"] for i in browse.page(conn, sub, 0, 10)] == ["deep.jpg"]
     assert browse.counts(conn, BrowseQuery(view="all")) == (0, 7)
-    assert browse.counts(conn, BrowseQuery(view="sources")) == (1, 0)
 
 
 def test_search_includes_name_matched_folders_first(conn: Connection) -> None:

@@ -15,9 +15,14 @@ from triptych.drive.projects_shared import PREFIX as PROJECT_PREFIX
 from triptych.drive.projects_shared import queue_project, sync_projects_from_drive
 from triptych.drive.props import decode_important, decode_tags
 from triptych.drive.reader import DriveReader
-from triptych.drive.shared import DEFINITIONS, import_definitions, queue_definitions, tag_ids_by_uid
+from triptych.drive.shared import (
+    DEFINITIONS,
+    has_pending_appdata,
+    import_definitions,
+    queue_definitions,
+    tag_ids_by_uid,
+)
 from triptych.library import tags
-from triptych.library.folder_store import FolderStore
 from triptych.media.formats import ext_of
 
 log = logging.getLogger(__name__)
@@ -81,7 +86,6 @@ class DriveSync:
         catalog: Catalog,
         client: DriveClient,
         on_change: Callable[[], None],
-        folder_stores: dict[int, FolderStore] | None = None,
         *,
         blobs: BlobStore | None = None,
         thumbs: BlobStore | None = None,
@@ -90,7 +94,6 @@ class DriveSync:
         self._catalog = catalog
         self._client = client
         self._on_change = on_change
-        self._folder_stores = folder_stores
         self._blobs = blobs
         self._thumbs = thumbs
         self._reader = reader
@@ -114,11 +117,15 @@ class DriveSync:
             self._on_change()
 
     def _sync_definitions(self, conn: Connection) -> None:
+        if has_pending_appdata(conn, DEFINITIONS):
+            return
         try:
             data = self._client.read_appdata(DEFINITIONS)
         except DriveError:
             data = None
         with transaction(conn):
+            if has_pending_appdata(conn, DEFINITIONS):
+                return
             if data is not None:
                 needs_publish = import_definitions(conn, data)
                 if needs_publish:
@@ -130,8 +137,6 @@ class DriveSync:
                 if has_items:
                     queue_definitions(conn)
         if data is not None:
-            if self._folder_stores:
-                tags.restore_all_folder_stores(conn, self._folder_stores)
             self._on_change()
 
     def _sync_projects(self, conn: Connection) -> None:

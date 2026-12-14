@@ -10,6 +10,7 @@ from conftest import PASSPHRASE, FakeClock
 from triptych.api.app import create_app
 from triptych.catalog.db import natural_key
 from triptych.config import Config
+from triptych.drive.fake import FakeDrive
 from triptych.library import actions
 from triptych.library.duplicates import bulk_resolve, list_duplicate_groups, resolve_duplicate_group
 from triptych.session import AppState
@@ -17,18 +18,20 @@ from triptych.session import AppState
 
 @pytest.fixture
 def api(config: Config, clock: FakeClock, library: Path) -> Generator[tuple[TestClient, AppState]]:
-    state = AppState(config, clock=clock, start_background=False)
+    fake = FakeDrive()
+    fake.seed(library)
+    state = AppState(config, clock=clock, start_background=False, drive=fake)
     with TestClient(create_app(config, state), base_url="http://127.0.0.1") as c:
         assert c.get("/api/enter", params={"t": "test-token"}, follow_redirects=False).status_code == 303
         assert c.post("/api/setup", json={"passphrase": PASSPHRASE}).status_code == 204
-        assert c.post("/api/sources", json={"path": str(library), "passphrase": PASSPHRASE}).status_code == 201
-        # Index library folder
-        state.services().indexer.run_until_idle()
+        drive_sync = state.services().drive_sync
+        assert drive_sync is not None
+        drive_sync.run_once()
         yield c, state
     state.lock()
 
 
-def test_list_duplicates_and_resolve_with_undo(api: tuple[TestClient, AppState], library: Path) -> None:
+def test_list_duplicates_and_resolve_with_undo(api: tuple[TestClient, AppState]) -> None:
     client, state = api
     services = state.services()
     conn = services.catalog.conn()
@@ -42,17 +45,16 @@ def test_list_duplicates_and_resolve_with_undo(api: tuple[TestClient, AppState],
 
     # Create duplicate copy in catalog with identical content_hash and size_bytes
     dup_name = f"copy_{original['name']}"
-    (library / dup_name).write_bytes(b"duplicate data")
     conn.execute(
         """
         INSERT INTO media (
-            local_folder_id, folder_id, rel_path, name, name_key,
+            drive_file_id, folder_id, rel_path, name, name_key,
             type, ext, size_bytes, mtime, status, content_hash, source
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, 'local')
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, 'drive')
         """,
         (
-            1,
+            "dup-drive-1",
             original["folder_id"],
             dup_name,
             dup_name,
@@ -102,7 +104,7 @@ def test_list_duplicates_and_resolve_with_undo(api: tuple[TestClient, AppState],
     assert dup_restored["status"] == "ok"
 
 
-def test_bulk_resolve_duplicates(api: tuple[TestClient, AppState], library: Path) -> None:
+def test_bulk_resolve_duplicates(api: tuple[TestClient, AppState]) -> None:
     client, state = api
     services = state.services()
     conn = services.catalog.conn()
@@ -113,16 +115,15 @@ def test_bulk_resolve_duplicates(api: tuple[TestClient, AppState], library: Path
     ids: list[int] = []
     for i, mtime in enumerate([100, 200, 300]):
         bname = f"bulk_{i}.png"
-        (library / bname).write_bytes(b"x" * size)
         conn.execute(
             """
             INSERT INTO media (
-                local_folder_id, folder_id, rel_path, name, name_key,
+                drive_file_id, folder_id, rel_path, name, name_key,
                 type, ext, size_bytes, mtime, status, content_hash, source
             )
-            VALUES (?, NULL, ?, ?, ?, 'image', 'png', ?, ?, 'ok', ?, 'local')
+            VALUES (?, NULL, ?, ?, ?, 'image', 'png', ?, ?, 'ok', ?, 'drive')
             """,
-            (1, bname, bname, natural_key(bname), size, mtime, chash),
+            (f"bulk-drive-{i}", bname, bname, natural_key(bname), size, mtime, chash),
         )
         ids.append(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
 

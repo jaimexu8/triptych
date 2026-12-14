@@ -6,12 +6,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import PASSPHRASE, FakeClock, index_all
+from conftest import PASSPHRASE, FakeClock
 from triptych.api.app import create_app
 from triptych.config import Config
 from triptych.drive.fake import FakeDrive
-from triptych.library import actions
-from triptych.session import AppState, Services
+from triptych.session import AppState
 
 
 @pytest.fixture
@@ -168,18 +167,26 @@ def test_assets_evict_protects_pinned_media(api: tuple[TestClient, AppState]) ->
     assert services.assets.has(other_id, "thumb") is False
 
 
-def test_every_local_file_gets_its_missing_previews_queued_without_being_important(
-    state: AppState, services: Services
+def test_every_cached_drive_file_gets_its_missing_previews_queued_without_being_important(
+    api: tuple[TestClient, AppState],
 ) -> None:
-    index_all(state)
+    client, state = api
+    root = client.post("/api/drive/sync").json()["root_folder_id"]
+    eiffel = drive_media(client, root, "Paris", "eiffel.png")
+    square = drive_media(client, root, "square.png")
+    cached_ids = [int(str(eiffel["id"])), int(str(square["id"]))]
+    services = state.services()
+    assert services.blobs is not None and services.drive is not None and services.warmer is not None
     conn = services.catalog.conn()
-    images = [int(r["id"]) for r in conn.execute("SELECT id FROM media WHERE type = 'image' AND status = 'ok'")]
-    assert images
+    for mid in cached_ids:
+        row = conn.execute("SELECT drive_file_id, size_bytes FROM media WHERE id = ?", (mid,)).fetchone()
+        data = services.drive.download(str(row["drive_file_id"]), 0, int(row["size_bytes"]) - 1)
+        blob_id = services.blobs.put(data)
+        conn.execute("UPDATE media SET blob_id = ?, sync_state = 'cached' WHERE id = ?", (blob_id, mid))
     conn.execute("DELETE FROM asset")
-    assert services.warmer is not None
-    assert services.warmer.warm_all() >= len(images)
+    assert services.warmer.warm_all() >= len(cached_ids)
     services.work.drain()
-    assert all(services.assets.has(mid, "thumb") for mid in images)
+    assert all(services.assets.has(mid, "thumb") for mid in cached_ids)
 
 
 def test_previews_of_drive_files_with_a_local_copy_are_never_evicted(api: tuple[TestClient, AppState]) -> None:
@@ -194,18 +201,3 @@ def test_previews_of_drive_files_with_a_local_copy_are_never_evicted(api: tuple[
     services.assets.evict(cap_bytes=0)
     assert services.assets.has(kept, "thumb")
     assert not services.assets.has(cloud, "thumb")
-
-
-def test_emptying_the_trash_deletes_the_preview_files_right_away(state: AppState, services: Services) -> None:
-    index_all(state)
-    conn = services.catalog.conn()
-    row = conn.execute("SELECT a.media_id, a.blob_id FROM asset a WHERE a.kind = 'thumb' LIMIT 1").fetchone()
-    preview = services.thumbs.path_for(str(row["blob_id"]))
-    assert preview.is_file()
-    actions.trash_items(services, [int(row["media_id"])], [])
-    services.indexer.run_until_idle()
-    assert preview.is_file()
-    state.empty_trash()
-    services.indexer.run_until_idle()
-    assert conn.execute("SELECT 1 FROM media WHERE id = ?", (row["media_id"],)).fetchone() is None
-    assert not preview.is_file()

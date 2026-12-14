@@ -6,19 +6,28 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import PASSPHRASE, index_all
+from conftest import PASSPHRASE, FakeClock, index_all
 from triptych.api.app import create_app
 from triptych.config import Config
 from triptych.devtools import fixtures
+from triptych.drive.fake import FakeDrive
 from triptych.session import AppState
 
 
 @pytest.fixture
-def api(config: Config, state: AppState, library: Path) -> Generator[TestClient]:
+def state(config: Config, clock: FakeClock, library: Path) -> Generator[AppState]:
+    fake = FakeDrive()
+    fake.seed(library)
+    app_state = AppState(config, clock=clock, start_background=False, drive=fake)
+    yield app_state
+    app_state.lock()
+
+
+@pytest.fixture
+def api(config: Config, state: AppState) -> Generator[TestClient]:
     with TestClient(create_app(config, state), base_url="http://127.0.0.1") as c:
         assert c.get("/api/enter", params={"t": "test-token"}, follow_redirects=False).status_code == 303
         assert c.post("/api/setup", json={"passphrase": PASSPHRASE}).status_code == 204
-        assert c.post("/api/sources", json={"path": str(library), "passphrase": PASSPHRASE}).status_code == 201
         index_all(state)
         yield c
 
@@ -51,8 +60,15 @@ def test_folder_importance_covers_subfolders_and_files_added_later(
     api.post("/api/folders/important", json={"folder_ids": [folder_id(state, "Trips")], "important": True})
     assert important(state, "Trips/2024/img1.jpg") == (True, "Favorite via folder Trips")
 
-    fixtures.write_image(library / "Trips/2024/late.jpg", fixtures.ImageSpec("late.jpg", (640, 480)), 3)
-    state.services().indexer.scan(state.services().catalog.conn(), next(iter(state.services().roots)))
+    late_path = library / "Trips/2024/late.jpg"
+    fixtures.write_image(late_path, fixtures.ImageSpec("late.jpg", (640, 480)), 3)
+    res = api.post(
+        f"/api/folders/{folder_id(state, 'Trips/2024')}/upload",
+        params={"name": "late.jpg"},
+        content=late_path.read_bytes(),
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert res.status_code == 200
     index_all(state)
     assert important(state, "Trips/2024/late.jpg")[0]
 
@@ -103,24 +119,22 @@ def test_copy_and_undo_copy(api: TestClient, state: AppState, library: Path) -> 
     body = {"media_ids": [src], "folder_ids": [folder_id(state, "Family/Bob")], "target_folder_id": paris}
     copied = api.post("/api/actions/copy", json=body).json()
     assert copied["copied_count"] == 2
-    assert (library / "Paris/eiffel.png").exists()
-    assert (library / "Paris/Bob/hike.jpg").read_bytes() == (library / "Family/Bob/hike.jpg").read_bytes()
+    assert media_id(state, "Paris/eiffel.png")
+    hike_copy = media_id(state, "Paris/Bob/hike.jpg")
+    index_all(state)
+    assert api.get(f"/api/media/{hike_copy}/file").content == (library / "Family/Bob/hike.jpg").read_bytes()
 
     again = api.post("/api/actions/copy", json={"media_ids": [src], "target_folder_id": paris}).json()
     assert again["copied_count"] == 1
-    assert (library / "Paris/eiffel copy.png").exists()
+    assert media_id(state, "Paris/eiffel copy.png")
 
     api.post("/api/actions/undo")
     api.post("/api/actions/undo")
-    assert not (library / "Paris/Bob").exists()
-    assert not (library / "Paris/eiffel copy.png").exists()
-    assert (library / "Paris/eiffel.png").exists()
     visible = api.get("/api/browse", params={"view": "folder", "folder_id": paris}).json()
     assert sorted(i["name"] for i in visible["items"]) == ["cafe.gif", "eiffel.png", "louvre.webp", "night.heic"]
 
     index_all(state)
     api.post("/api/actions/redo")
-    assert (library / "Paris/Bob/hike.jpg").exists()
     restored = api.get("/api/browse", params={"view": "folder", "folder_id": paris}).json()
     assert "Bob" in [i["name"] for i in restored["items"]]
 
@@ -141,9 +155,7 @@ def test_a_folder_cannot_go_inside_itself(api: TestClient, state: AppState) -> N
     assert api.post("/api/actions/copy", json={**body, "target_folder_id": trips}).status_code == 400
 
 
-def test_batch_rename_preview_flags_collisions_and_apply_refuses_them(
-    api: TestClient, state: AppState, library: Path
-) -> None:
+def test_batch_rename_preview_flags_collisions_and_apply_refuses_them(api: TestClient, state: AppState) -> None:
     ids = [media_id(state, f"Trips/2023/beach_{n}.jpg") for n in (1, 2, 3)]
     body = {"media_ids": ids, "pattern": "shot_{n:02}", "start_index": 10, "step": 5}
     preview = api.post("/api/actions/batch-rename/preview", json=body).json()["previews"]
@@ -163,11 +175,11 @@ def test_batch_rename_preview_flags_collisions_and_apply_refuses_them(
 
     refused = api.post("/api/actions/batch-rename", json={"media_ids": ids, "pattern": "same"})
     assert refused.status_code == 400
-    assert (library / "Trips/2023/beach_1.jpg").exists()
+    assert media_id(state, "Trips/2023/beach_1.jpg")
 
     applied = api.post("/api/actions/batch-rename", json=body).json()
     assert applied["renamed_count"] == 3
-    assert (library / "Trips/2023/shot_20.jpg").exists()
+    assert media_id(state, "Trips/2023/shot_20.jpg")
 
 
 def test_errors_carry_the_server_reason(api: TestClient, state: AppState) -> None:

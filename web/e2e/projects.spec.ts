@@ -95,7 +95,7 @@ test("Projects workflow: create, drag-drop, fill slide, inspect, custom layout, 
   await page.keyboard.press("Escape");
   await expect(player).not.toBeVisible();
 
-  await sidebar.getByRole("button", { name: "library" }).click();
+  await sidebar.getByRole("button", { name: "Google Drive" }).click();
   const parisCell = page.getByRole("gridcell", { name: "Paris", exact: true });
   await parisCell.dblclick();
   const eiffelTile = page.getByRole("gridcell", { name: "eiffel.png", exact: true });

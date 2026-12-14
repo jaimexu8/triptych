@@ -247,6 +247,16 @@ def queue_appdata(conn: Connection, name: str, data: bytes) -> None:
         enqueue(conn, "appdata", name=name, data=hex_data)
 
 
+def has_pending_appdata(conn: Connection, name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sync_queue "
+        "WHERE op = 'appdata' AND status = 'pending' AND json_extract(payload, '$.name') = ? "
+        "LIMIT 1",
+        (name,),
+    ).fetchone()
+    return row is not None
+
+
 def queue_definitions(conn: Connection) -> None:
     row = conn.execute("SELECT root_folder_id FROM drive_state WHERE id = 1").fetchone()
     if not row or not row["root_folder_id"]:

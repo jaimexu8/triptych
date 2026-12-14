@@ -5,7 +5,6 @@ import errno
 import io
 import logging
 import os
-import stat
 import struct
 import time
 import zipfile
@@ -17,12 +16,10 @@ from typing import IO, TYPE_CHECKING, Any, Literal
 
 from triptych.blobs import BlobCorruptError
 from triptych.catalog.db import Connection, Row, transaction
-from triptych.contained import open_contained_dir, open_contained_fd
 from triptych.drive.client import DriveError
 from triptych.drive.downloader import fetch_blob
 from triptych.library import actions, tags
 from triptych.library.actions import generate_batch_id
-from triptych.library.indexer import PathEvent
 from triptych.media import imaging
 from triptych.media.formats import classify, ext_of
 
@@ -354,66 +351,48 @@ class _OwnedZipFile(zipfile.ZipFile):
 
 def open_zip_archive(services: Services, media_id: int) -> tuple[zipfile.ZipFile, Row]:
     conn = services.catalog.conn()
-    row = conn.execute(
-        "SELECT m.*, lf.host_path FROM media m LEFT JOIN local_folder lf ON lf.id = m.local_folder_id WHERE m.id = ?",
-        (media_id,),
-    ).fetchone()
+    row = conn.execute("SELECT m.*, 'My Drive' AS host_path FROM media m WHERE m.id = ?", (media_id,)).fetchone()
     if row is None:
         raise FileNotFoundError(f"Media {media_id} not found")
+    if row["source"] != "drive":
+        raise FileNotFoundError(f"Media {media_id} is not available")
 
     size = int(row["size_bytes"])
     read_fn: Callable[[int, int], bytes]
-    on_close: Callable[[], None] | None = None
-    if row["source"] == "drive":
-        blob_id = row["blob_id"] if "blob_id" in row.keys() else None  # noqa: SIM118
-        if blob_id and services.blobs is not None and services.blobs.exists(str(blob_id)):
-            blobs = services.blobs
-            try:
-                size = blobs.plain_size(str(blob_id))
-            except BlobCorruptError as exc:
-                raise DriveError("local zip copy is corrupt") from exc
+    blob_id = row["blob_id"] if "blob_id" in row.keys() else None  # noqa: SIM118
+    if blob_id and services.blobs is not None and services.blobs.exists(str(blob_id)):
+        blobs = services.blobs
+        try:
+            size = blobs.plain_size(str(blob_id))
+        except BlobCorruptError as exc:
+            raise DriveError("local zip copy is corrupt") from exc
 
-            def read_blob(start: int, length: int) -> bytes:
-                return blobs.read_range(str(blob_id), int(start), int(length))
+        def read_blob(start: int, length: int) -> bytes:
+            return blobs.read_range(str(blob_id), int(start), int(length))
 
-            read_fn = read_blob
-        else:
-            reader = services.drive_reader
-            if reader is None:
-                raise DriveError("Google Drive reader not available")
-            file_id = str(row["drive_file_id"])
-            reader.invalidate(file_id)
-            if services.drive is not None:
-                with contextlib.suppress(DriveError):
-                    size = int(services.drive.get(file_id).size)
-
-            def read_drive(start: int, length: int) -> bytes:
-                data = b"".join(reader.read(file_id, int(start), int(start + length - 1)))
-                if len(data) < length and start + len(data) < size:
-                    raise OSError(
-                        errno.EIO,
-                        f"short Drive read at offset {start}: got {len(data)}, want {length}",
-                    )
-                return data
-
-            read_fn = read_drive
+        read_fn = read_blob
     else:
-        root = services.roots.get(int(row["local_folder_id"]))
-        if root is None:
-            raise FileNotFoundError(f"Local folder for media {media_id} not available")
-        opened = open_contained_fd(root, str(row["rel_path"]))
-        size = int(opened.size)
+        reader = services.drive_reader
+        if reader is None:
+            raise DriveError("Google Drive reader not available")
+        file_id = str(row["drive_file_id"])
+        reader.invalidate(file_id)
+        if services.drive is not None:
+            with contextlib.suppress(DriveError):
+                size = int(services.drive.get(file_id).size)
 
-        def read_local(start: int, length: int) -> bytes:
-            return opened.pread(int(length), int(start))
+        def read_drive(start: int, length: int) -> bytes:
+            data = b"".join(reader.read(file_id, int(start), int(start + length - 1)))
+            if len(data) < length and start + len(data) < size:
+                raise OSError(
+                    errno.EIO,
+                    f"short Drive read at offset {start}: got {len(data)}, want {length}",
+                )
+            return data
 
-        def close_local() -> None:
-            os.close(opened.fd)
+        read_fn = read_drive
 
-        read_fn = read_local
-        on_close = close_local
-
-    stream = RangeSeekableFile(size, read_fn, on_close=on_close)
+    stream = RangeSeekableFile(size, read_fn)
     try:
         zf = _OwnedZipFile(stream)
     except BaseException:
@@ -585,30 +564,18 @@ def extract_archive(
     zf, row, plan = _open_extract_plan(services, media_id, media_only, is_cancelled)
     with zf:
         bid = batch_id or generate_batch_id()
-        if row["source"] == "drive":
-            created_files, created_bytes = _extract_to_drive(
-                services,
-                zf,
-                row,
-                plan,
-                password=password,
-                bid=bid,
-                advance=advance,
-                is_cancelled=is_cancelled,
-                resume=resume,
-                on_folder=on_folder,
-            )
-        else:
-            created_files, created_bytes = _extract_to_local(
-                services,
-                zf,
-                row,
-                plan,
-                password=password,
-                advance=advance,
-                is_cancelled=is_cancelled,
-                resuming=resume is not None,
-            )
+        created_files, created_bytes = _extract_to_drive(
+            services,
+            zf,
+            row,
+            plan,
+            password=password,
+            bid=bid,
+            advance=advance,
+            is_cancelled=is_cancelled,
+            resume=resume,
+            on_folder=on_folder,
+        )
     return {
         "batch_id": bid,
         "extracted_files": created_files,
@@ -854,7 +821,7 @@ def _extract_to_drive(
     finally:
         if created:
             with services.edits:
-                tags.recompute_importance(conn, created, services.folder_stores)
+                tags.recompute_importance(conn, created)
         if services.drive_poller is not None:
             services.drive_poller.poke()
     return len(created), created_bytes
@@ -908,86 +875,6 @@ def _zip_mtime_ms(info: zipfile.ZipInfo) -> int:
         return int(time.time() * 1000)
 
 
-def _extract_to_local(
-    services: Services,
-    zf: zipfile.ZipFile,
-    row: Row,
-    plan: list[_PlannedEntry],
-    *,
-    password: str | None,
-    advance: Callable[[int], None],
-    is_cancelled: Callable[[], bool],
-    resuming: bool,
-) -> tuple[int, int]:
-    root = services.roots.get(int(row["local_folder_id"]))
-    if root is None:
-        raise FileNotFoundError("Local root not found")
-    parent_p = Path(str(row["rel_path"])).parent
-    parent_dir = "" if str(parent_p) == "." else str(parent_p)
-    dest_rel = f"{parent_dir}/{Path(str(row['name'])).stem}".lstrip("/")
-    lf_id = int(row["local_folder_id"])
-    made: set[str] = set()
-
-    def ensure_dir(rel: str) -> None:
-        if rel in made:
-            return
-        head, _, tail = rel.rpartition("/")
-        if head:
-            ensure_dir(head)
-        dir_fd = open_contained_dir(root, head)
-        try:
-            os.mkdir(tail, dir_fd=dir_fd)
-        except FileExistsError:
-            pass
-        finally:
-            os.close(dir_fd)
-        made.add(rel)
-        services.indexer.post(PathEvent(lf_id, "created", rel, is_dir=True))
-
-    with services.edits:
-        ensure_dir(dest_rel)
-    created_files = 0
-    created_bytes = 0
-    for entry in plan:
-        if is_cancelled():
-            break
-        if entry.is_dir:
-            with services.edits:
-                ensure_dir("/".join([dest_rel, *entry.parts]))
-            continue
-        entry_dir = "/".join([dest_rel, *entry.parts[:-1]])
-        _check_bomb(entry.info, entry.entry_path)
-        with services.edits:
-            ensure_dir(entry_dir)
-            dir_fd = open_contained_dir(root, entry_dir)
-            try:
-                if resuming and _same_size_file(dir_fd, entry.parts[-1], entry.info.file_size):
-                    advance(1)
-                    continue
-                file_fd = os.open(
-                    entry.parts[-1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd
-                )
-                with os.fdopen(file_fd, "wb") as dst, _open_entry(zf, entry.info, password) as src:
-                    while chunk := src.read(_COPY_CHUNK):
-                        dst.write(chunk)
-                        created_bytes += len(chunk)
-            finally:
-                os.close(dir_fd)
-        services.indexer.post(PathEvent(lf_id, "created", f"{entry_dir}/{entry.parts[-1]}", is_dir=False))
-        created_files += 1
-        advance(1)
-
-    return created_files, created_bytes
-
-
-def _same_size_file(dir_fd: int, name: str, size: int) -> bool:
-    try:
-        found = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return False
-    return stat.S_ISREG(found.st_mode) and found.st_size == size
-
-
 def extract_single_entry(
     services: Services,
     media_id: int,
@@ -1006,41 +893,19 @@ def extract_single_entry(
         name = parts[-1]
         conn = services.catalog.conn()
         bid = generate_batch_id()
-        if row["source"] == "drive":
-            if services.drive is None:
-                raise DriveError("Google Drive is not connected")
-            parent_id = str(row["drive_parent_id"]) if row["drive_parent_id"] else services.drive.root_id()
-            created = services.drive.upload(name, data, parent_id)
-            actions.log_action(
-                conn,
-                bid,
-                "copy",
-                None,
-                None,
-                before=None,
-                after={"drive_file_id": created.id, "name": name},
-            )
-            if services.drive_sync:
-                services.drive_sync.run_once()
-        else:
-            root = services.roots.get(int(row["local_folder_id"]))
-            if root is None:
-                raise FileNotFoundError("Local root not found")
-            parent_p = Path(str(row["rel_path"])).parent
-            parent_dir = "" if str(parent_p) == "." else str(parent_p)
-            dir_fd = open_contained_dir(root, parent_dir)
-            try:
-                file_fd = os.open(
-                    name,
-                    os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
-                    0o644,
-                    dir_fd=dir_fd,
-                )
-                try:
-                    os.write(file_fd, data)
-                finally:
-                    os.close(file_fd)
-            finally:
-                os.close(dir_fd)
-            services.indexer.scan(conn, int(row["local_folder_id"]))
+        if services.drive is None:
+            raise DriveError("Google Drive is not connected")
+        parent_id = str(row["drive_parent_id"]) if row["drive_parent_id"] else services.drive.root_id()
+        created = services.drive.upload(name, data, parent_id)
+        actions.log_action(
+            conn,
+            bid,
+            "copy",
+            None,
+            None,
+            before=None,
+            after={"drive_file_id": created.id, "name": name},
+        )
+        if services.drive_sync:
+            services.drive_sync.run_once()
         return {"batch_id": bid, "name": name, "bytes": len(data)}

@@ -1,10 +1,12 @@
 import type { Tag } from "./types";
 
-export function tagChildren(tags: Tag[], parentId: number | null): Tag[] {
+export const TAG_DRAG_TYPE = "application/x-triptych-tag";
+
+export function tagChildren(tags: readonly Tag[], parentId: number | null): Tag[] {
   return tags.filter((t) => t.parent_id === parentId);
 }
 
-export function tagDescendants(tags: Tag[], id: number): Set<number> {
+export function tagDescendants(tags: readonly Tag[], id: number): Set<number> {
   const found = new Set([id]);
   let grew = true;
   while (grew) {
@@ -17,6 +19,15 @@ export function tagDescendants(tags: Tag[], id: number): Set<number> {
     }
   }
   return found;
+}
+
+export function canReparentTag(tags: readonly Tag[], draggedId: number, newParentId: number | null): boolean {
+  const dragged = tags.find((t) => t.id === draggedId);
+  if (!dragged) return false;
+  if (dragged.parent_id === newParentId) return false;
+  if (newParentId === null) return true;
+  if (!tags.some((t) => t.id === newParentId)) return false;
+  return !tagDescendants(tags, draggedId).has(newParentId);
 }
 
 export function tagDisplayPath(tag: Pick<Tag, "name" | "path">): string {

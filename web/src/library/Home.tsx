@@ -58,7 +58,6 @@ import type {
   PinnedTag,
   SavedView,
   Settings,
-  Source,
   Status,
   Tag,
   Targets,
@@ -145,19 +144,49 @@ export function resolveNextImportant(
 
 const ARROWS: Record<string, Direction> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
 
+function initialSnapshot(): { snapshot: NavSnapshot; restored: boolean } {
+  if (remembered !== null) {
+    return {
+      snapshot: {
+        nav: remembered.nav,
+        focusOpen: remembered.focusOpen,
+        focusKey: remembered.focusKey,
+        openProject: null,
+      },
+      restored: true,
+    };
+  }
+  const fromHistory: unknown = typeof window !== "undefined" ? window.history.state : null;
+  if (isHistoryEntry(fromHistory)) {
+    return {
+      snapshot: {
+        nav: fromHistory.nav,
+        focusOpen: fromHistory.focusOpen,
+        focusKey: fromHistory.focusKey,
+        openProject: fromHistory.openProject,
+      },
+      restored: true,
+    };
+  }
+  return {
+    snapshot: { nav: HOME, focusOpen: false, focusKey: null, openProject: null },
+    restored: false,
+  };
+}
+
 export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTrash: boolean) => void) | null }) {
+  const [boot] = useState(initialSnapshot);
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [nav, setNav] = useState<Nav>(remembered?.nav ?? SETTINGS);
+  const [nav, setNav] = useState<Nav>(boot.snapshot.nav);
   const [seed, setSeed] = useState(1);
   const [search, setSearch] = useState("");
   const [selection, setSelection] = useState<Selection>(EMPTY);
   const [focusIndex, setFocusIndex] = useState<number | null>(null);
-  const [focusOpen, setFocusOpen] = useState(remembered?.focusOpen ?? false);
-  const [pendingKey, setPendingKey] = useState<string | null>(remembered?.focusKey ?? null);
+  const [focusOpen, setFocusOpen] = useState(boot.snapshot.focusOpen);
+  const [pendingKey, setPendingKey] = useState<string | null>(boot.snapshot.focusKey);
   const [status, setStatus] = useState<Status | null>(null);
-  const [sources, setSources] = useState<Source[]>([]);
   const [drive, setDrive] = useState<DriveStatus | null>(null);
-  const [started, setStarted] = useState(remembered !== null);
+  const [started, setStarted] = useState(boot.restored);
   const [summary, setSummary] = useState({ count: 0, bytes: 0 });
   const [settingsAnchor, setSettingsAnchor] = useState<string | null>(null);
 
@@ -182,7 +211,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
   const [tagBrowserOpen, setTagBrowserOpen] = useState(false);
   const [cheatOpen, setCheatOpen] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
-  const [openProject, setOpenProject] = useState<{ id: number; name: string } | null>(null);
+  const [openProject, setOpenProject] = useState<{ id: number; name: string } | null>(boot.snapshot.openProject);
 
   const layout = useRef<GridLayout>({ columns: 1, tileWidth: 1, rowHeight: 1 });
   const rubberBase = useRef<Selection | null>(null);
@@ -190,15 +219,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
   const searchInput = useRef<HTMLInputElement | null>(null);
   const dragged = useRef<Promise<Targets> | null>(null);
   const generation = useRef(-1);
-  const [historyStack] = useState(
-    () =>
-      new NavHistoryStack({
-        nav: remembered?.nav ?? SETTINGS,
-        focusOpen: remembered?.focusOpen ?? false,
-        focusKey: remembered?.focusKey ?? null,
-        openProject: null,
-      }),
-  );
+  const [historyStack] = useState(() => new NavHistoryStack(boot.snapshot));
 
   useEffect(() => {
     window.history.replaceState(historyStack.current(), "");
@@ -245,9 +266,6 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
 
   useEffect(() => {
     void getJson<Settings>("/api/settings").then(setSettings);
-    void getJson<{ sources: Source[] }>("/api/sources").then((r) => {
-      setSources(r.sources);
-    });
     loadTagsAndViews();
     checkHistory();
   }, [loadTagsAndViews, checkHistory]);
@@ -258,7 +276,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
   }, []);
 
   const inLibrary = isLibraryView(nav.view);
-  const browseView: View = isLibraryView(nav.view) ? nav.view : "sources";
+  const browseView: View = isLibraryView(nav.view) ? nav.view : "all";
   const effectiveSearch = search.trim() || undefined;
 
   const query: BrowseParams = useMemo(
@@ -297,11 +315,6 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
           void getJson<DriveStatus>("/api/drive").then((d) => {
             if (!cancelled) setDrive(d);
           });
-          if (next.scanning > 0 || next.pending > 0) {
-            void getJson<{ sources: Source[] }>("/api/sources").then((r) => {
-              if (!cancelled) setSources(r.sources);
-            });
-          }
         }
         generation.current = next.generation;
       } catch {
@@ -458,21 +471,29 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
     [historyStack],
   );
 
-  const restored = useRef(remembered !== null);
   useEffect(() => {
     void getJson<DriveStatus>("/api/drive")
       .then((d) => {
         setDrive(d);
-        if (!restored.current) {
+        if (!boot.restored && historyStack.current().index === 0) {
+          const landing: Nav =
+            d.connected && d.root_folder_id !== null
+              ? { view: "folder", folderId: d.root_folder_id, flat: false }
+              : SETTINGS;
+          setNav(landing);
+          replaceHistory({ nav: landing, focusOpen: false, focusKey: null, openProject: null });
+        }
+      })
+      .catch(() => {
+        if (!boot.restored && historyStack.current().index === 0) {
           setNav(SETTINGS);
           replaceHistory({ nav: SETTINGS, focusOpen: false, focusKey: null, openProject: null });
         }
       })
-      .catch(() => undefined)
       .finally(() => {
         setStarted(true);
       });
-  }, [replaceHistory]);
+  }, [boot.restored, historyStack, replaceHistory]);
 
   const navigate = useCallback(
     (
@@ -1498,37 +1519,6 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
     navigate,
   ]);
 
-  const emptyTrash = useCallback(() => {
-    void (async () => {
-      let trashInfo: { count: number; bytes: number };
-      try {
-        trashInfo = await getJson<{ count: number; bytes: number }>("/api/trash/local");
-      } catch (err) {
-        addToast(errorText(err, "Couldn't read the trash"));
-        return;
-      }
-      if (trashInfo.count === 0) {
-        addToast("The trash is already empty");
-        return;
-      }
-      setConfirm({
-        title: "Empty local trash?",
-        message: `${plural(trashInfo.count, "trashed local item")} (${formatBytes(trashInfo.bytes)}) will be permanently deleted and undo history will be cleared. This cannot be undone.`,
-        confirmLabel: "Empty trash",
-        danger: true,
-        onConfirm: () => {
-          void send<{ count: number }>("POST", "/api/trash/local/empty")
-            .then((res) => {
-              addToast(`Deleted ${plural(res.count, "item")}`);
-            })
-            .catch((err: unknown) => {
-              addToast(errorText(err, "Couldn't empty the trash"));
-            });
-        },
-      });
-    })();
-  }, [addToast]);
-
   const quit = useCallback(() => {
     if (!onQuit) return;
     void (async () => {
@@ -1604,7 +1594,6 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
         onChange={updateSettings}
         anchor={settingsAnchor}
         onQuit={onQuit ? quit : null}
-        onEmptyTrash={emptyTrash}
         onLock={lock}
         onTagsChanged={loadTagsAndViews}
       />
@@ -1866,7 +1855,6 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
       {settings.sidebar_visible && (
         <Sidebar
           nav={nav}
-          sources={sources}
           drive={drive}
           rootFolderId={rootFolderId}
           inArchive={inArchive}
@@ -1937,7 +1925,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
         {main}
         {inLibrary && !showFocus && !list.loaded && !list.failed && <Loading label="Loading files…" />}
         {empty && !showFocus && inLibrary && (
-          <EmptyState view={nav.view} sources={sources.length} />
+          <EmptyState view={nav.view} />
         )}
       </main>
 
@@ -2154,6 +2142,14 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
             setSearch(tagClause(tag.name));
             navigate({ view: "all", folderId: null, flat: true });
           }}
+          onMoveTag={async (tagId, parentId) => {
+            try {
+              await send("PATCH", `/api/tags/${String(tagId)}`, { parent_id: parentId ?? 0 });
+              loadTagsAndViews();
+            } catch (err: unknown) {
+              addToast(err instanceof Error ? err.message : "Couldn't move tag");
+            }
+          }}
           onClose={() => {
             setTagBrowserOpen(false);
           }}
@@ -2207,11 +2203,10 @@ function FloatingMenu({ x, y, children }: { x: number; y: number; children: Reac
   );
 }
 
-function EmptyState({ view, sources }: { view: Nav["view"]; sources: number }) {
+function EmptyState({ view }: { view: Nav["view"] }) {
   let text = "This folder is empty.";
-  if (view === "sources" && sources === 0) text = "No local folders yet. Add one in Settings › Local folders.";
-  else if (view === "recent") text = "Files you open in Triptych appear here.";
-  else if (view === "all") text = "No images or videos found yet.";
+  if (view === "recent") text = "Files you open in Triptych appear here.";
+  else if (view === "all") text = "No images or videos found yet. Connect Google Drive in Settings.";
   else if (view === "important") text = "No favorites yet.";
   else if (view === "archive") {
     text =

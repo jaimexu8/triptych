@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import http.client
-import os
 import threading
 import time
 from pathlib import Path
@@ -10,7 +9,7 @@ from urllib.parse import urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import PASSPHRASE, open_library
+from conftest import PASSPHRASE
 from triptych.api.app import create_app
 from triptych.catalog.db import transaction
 from triptych.config import Config
@@ -51,47 +50,39 @@ def test_reel_plan_keeps_clips_inside_video() -> None:
         assert clip.source_ms + clip.clip_ms <= 10_500
 
 
-def test_cached_video_proxy_serves_ranges_and_invalidates(
-    config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    folder = tmp_path / "vids"
-    folder.mkdir()
-    mkv = folder / "movie.mkv"
-    mkv.write_bytes(b"fake-mkv-payload")
+def test_cached_video_proxy_serves_ranges_and_invalidates(config: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    drive = FakeDrive()
+    drive.add_file("movie.mkv", b"fake-mkv-payload")
 
-    calls: list[str] = []
+    calls: list[bytes] = []
     proxy_bytes = b"\x00\x00\x00\x18ftypmp42" + b"0123456789abcdef" * 4
 
-    def fake_transcode_proxy(opener: video.Opener, _duration_ms: int | None) -> bytes:
-        with video.closing_all([opener()]):
-            calls.append("local")
-            return proxy_bytes
+    def fake_transcode_from_url(url: str, _duration_ms: int | None) -> bytes:
+        parts = urlsplit(url)
+        assert parts.hostname == "127.0.0.1" and parts.port is not None
+        conn = http.client.HTTPConnection(parts.hostname, parts.port)
+        try:
+            conn.request("GET", parts.path)
+            calls.append(conn.getresponse().read())
+        finally:
+            conn.close()
+        return proxy_bytes
 
-    monkeypatch.setattr(video, "transcode_proxy", fake_transcode_proxy)
+    monkeypatch.setattr(video, "transcode_proxy_from_url", fake_transcode_from_url)
 
-    st = AppState(config, start_background=False)
-    open_library(st, folder)
-    srv = st.services()
-    conn = srv.catalog.conn()
-    lf_id = next(iter(srv.roots))
-    mtime_ms = int(mkv.stat().st_mtime * 1000)
-    with transaction(conn):
-        cur = conn.execute(
-            "INSERT INTO media (source, local_folder_id, rel_path, name, name_key, type, ext, "
-            "size_bytes, mtime, status) "
-            "VALUES ('local', ?, 'movie.mkv', 'movie.mkv', 'movie.mkv', 'video', 'mkv', 16, ?, 'ok')",
-            (lf_id, mtime_ms),
-        )
-    mid = int(cur.lastrowid or 0)
-
-    # Start background work queue thread? WorkQueue has 0 workers with start_background=False,
-    # so drive generation synchronously via ensure + drain on a 1-worker AppState or patch.
-    st.lock()
-
-    st2 = AppState(config, start_background=True)
-    st2.unlock(PASSPHRASE)
+    st = AppState(config, start_background=True, drive=drive)
+    st.setup(PASSPHRASE)
     try:
-        app = create_app(config, st2)
+        srv = st.services()
+        assert srv.drive_sync is not None and srv.blobs is not None
+        srv.drive_sync.run_once()
+        conn = srv.catalog.conn()
+        mid = int(conn.execute("SELECT id FROM media WHERE name = 'movie.mkv'").fetchone()["id"])
+        blob_id = srv.blobs.put(b"fake-mkv-payload")
+        with transaction(conn):
+            conn.execute("UPDATE media SET blob_id = ?, sync_state = 'cached' WHERE id = ?", (blob_id, mid))
+
+        app = create_app(config, st)
         client = TestClient(app, cookies={"triptych_session": config.token})
 
         first = client.get(f"/api/media/{mid}/stream")
@@ -99,23 +90,20 @@ def test_cached_video_proxy_serves_ranges_and_invalidates(
         assert first.headers["content-type"] == "video/mp4"
         assert first.headers["accept-ranges"] == "bytes"
         assert first.content == proxy_bytes
-        assert calls == ["local"]
+        assert calls == [b"fake-mkv-payload"]
 
-        # Second request with Range header hits encrypted cache without re-transcoding.
         partial = client.get(f"/api/media/{mid}/stream", headers={"Range": "bytes=4-11"})
         assert partial.status_code == 206
         assert partial.content == proxy_bytes[4:12]
-        assert calls == ["local"]
+        assert calls == [b"fake-mkv-payload"]
 
-        # Changing source mtime invalidates cached proxy and triggers a fresh transcode.
-        os.utime(mkv, (2.0, 2.0))
-        with transaction(st2.services().catalog.conn()) as c2:
-            c2.execute("UPDATE media SET mtime = 2000 WHERE id = ?", (mid,))
+        with transaction(conn):
+            conn.execute("UPDATE media SET mtime = mtime + 2000 WHERE id = ?", (mid,))
         refreshed = client.get(f"/api/media/{mid}/stream")
         assert refreshed.status_code == 200
-        assert calls == ["local", "local"]
+        assert calls == [b"fake-mkv-payload", b"fake-mkv-payload"]
     finally:
-        st2.lock()
+        st.lock()
 
 
 def test_drive_video_proxy_and_warmer(config: Config, monkeypatch: pytest.MonkeyPatch) -> None:

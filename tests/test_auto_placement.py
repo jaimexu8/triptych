@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import make_media
+from conftest import PASSPHRASE, make_media
 from triptych.api.app import create_app
 from triptych.catalog.db import Connection, seeded_rank
 from triptych.library import actions, auto_place, projects
@@ -20,6 +20,12 @@ from triptych.session import AppState, Services
 
 SERVER_DIR = Path(__file__).resolve().parents[1] / "server"
 ALL_ORDERS: tuple[PickOrder, ...] = ("random", "name", "date", "duration")
+
+
+@pytest.fixture
+def services(state: AppState) -> Services:
+    state.setup(PASSPHRASE)
+    return state.services()
 
 
 @pytest.fixture
@@ -247,7 +253,7 @@ _DETERMINISM_SCRIPT = textwrap.dedent(
     for i in range(1, 30):
         conn.execute(
             "INSERT INTO media (id, source, rel_path, name, name_key, type, ext, mtime, status) "
-            "VALUES (?, 'local', ?, ?, ?, 'image', 'jpg', 0, 'ok')",
+            "VALUES (?, 'drive', ?, ?, ?, 'image', 'jpg', 0, 'ok')",
             (i, f"m{i}.jpg", f"m{i}.jpg", f"m{i}.jpg"),
         )
     p = projects.create_project(conn, "D", kind="slides")

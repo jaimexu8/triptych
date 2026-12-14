@@ -10,15 +10,14 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from triptych.api.deps import ServicesDep, StateDep
-from triptych.api.http import NO_STORE, attachment, bytes_response, fd_response, range_response
-from triptych.catalog.db import Row, transaction
-from triptych.contained import OpenedFile, SourceRoot, UnsafePathError, open_contained_fd
+from triptych.api.http import NO_STORE, attachment, bytes_response, range_response
+from triptych.catalog.db import Row, now_ms, transaction
+from triptych.contained import UnsafePathError
 from triptych.drive.client import DriveError
 from triptych.jobs import Priority
 from triptych.library import batch_jobs, browse, downloads, exporter, tags
 from triptych.library.assets import AssetKind, NotGeneratedError
 from triptych.library.exporter import open_media_stream
-from triptych.library.indexer import now_ms
 from triptych.media import pdf, video
 from triptych.media.formats import BROWSER_IMAGE_EXTS, BROWSER_VIDEO_EXTS, MIME
 from triptych.session import Services
@@ -30,7 +29,7 @@ INTERACTIVE_WAIT_S = 60
 
 
 class BrowseParams(BaseModel):
-    view: browse.View = "sources"
+    view: browse.View = "all"
     folder_id: int | None = None
     flat: bool = False
     sort: browse.SortField = "name"
@@ -126,29 +125,12 @@ def selection_summary(body: SelectionBody, services: ServicesDep) -> dict[str, i
 def _media_row(services: Services, media_id: int) -> Row:
     row = (
         services.catalog.conn()
-        .execute(
-            "SELECT m.*, lf.host_path FROM media m LEFT JOIN local_folder lf ON lf.id = m.local_folder_id "
-            "WHERE m.id = ?",
-            (media_id,),
-        )
+        .execute("SELECT m.*, 'My Drive' AS host_path FROM media m WHERE m.id = ?", (media_id,))
         .fetchone()
     )
     if row is None:
         raise HTTPException(status_code=404, detail="no such media")
     return row
-
-
-def _open_local(services: Services, row: Row) -> tuple[SourceRoot, str, OpenedFile]:
-    root = services.roots.get(int(row["local_folder_id"])) if row["local_folder_id"] is not None else None
-    if root is None:
-        raise HTTPException(status_code=404, detail="media is not available")
-    rel = str(row["rel_path"])
-    try:
-        return root, rel, open_contained_fd(root, rel)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="media is not available") from exc
-    except (OSError, UnsafePathError) as exc:
-        raise HTTPException(status_code=403, detail="media path refused") from exc
 
 
 @router.get("/media/{media_id}")
@@ -324,10 +306,9 @@ def _drive_response(services: Services, row: Row, request: Request) -> Response:
 @router.get("/media/{media_id}/file")
 def media_file(media_id: int, request: Request, services: ServicesDep) -> Response:
     row = _media_row(services, media_id)
-    if row["source"] == "drive":
-        return _drive_response(services, row, request)
-    _, _, opened = _open_local(services, row)
-    return fd_response(request, opened, MIME.get(row["ext"], "application/octet-stream"))
+    if row["source"] != "drive":
+        raise HTTPException(status_code=404, detail="media is not available")
+    return _drive_response(services, row, request)
 
 
 class DownloadBody(BaseModel):
@@ -437,11 +418,8 @@ def list_folders(services: ServicesDep) -> dict[str, object]:
     rows = (
         services.catalog.conn()
         .execute(
-            "SELECT f.id, f.name, f.rel_path, f.parent_id, f.source, f.local_folder_id, "
-            "COALESCE(lf.host_path, 'My Drive') AS host_path "
-            "FROM folder f LEFT JOIN local_folder lf ON lf.id = f.local_folder_id "
-            "WHERE f.source = 'drive' OR lf.id IS NOT NULL "
-            "ORDER BY f.source DESC, lf.host_path, f.rel_path"
+            "SELECT f.id, f.name, f.rel_path, f.parent_id, f.source "
+            "FROM folder f WHERE f.source = 'drive' ORDER BY f.rel_path"
         )
         .fetchall()
     )
@@ -449,12 +427,11 @@ def list_folders(services: ServicesDep) -> dict[str, object]:
         "folders": [
             {
                 "id": r["id"],
-                "name": r["name"] or r["host_path"].split("/")[-1],
+                "name": r["name"] or "My Drive",
                 "rel_path": r["rel_path"],
                 "parent_id": r["parent_id"],
                 "source": r["source"],
-                "local_folder_id": r["local_folder_id"],
-                "host_path": r["host_path"],
+                "host_path": "My Drive",
             }
             for r in rows
         ]
@@ -472,9 +449,7 @@ def folder_preview(folder_id: int, services: ServicesDep) -> browse.FolderPrevie
 @router.get("/folders/{folder_id}")
 def folder_info(folder_id: int, services: ServicesDep) -> dict[str, object]:
     row = (
-        services.catalog.conn()
-        .execute("SELECT id, name, parent_id, local_folder_id FROM folder WHERE id = ?", (folder_id,))
-        .fetchone()
+        services.catalog.conn().execute("SELECT id, name, parent_id FROM folder WHERE id = ?", (folder_id,)).fetchone()
     )
     if row is None:
         raise HTTPException(status_code=404, detail="no such folder")
@@ -486,13 +461,12 @@ def folder_info(folder_id: int, services: ServicesDep) -> dict[str, object]:
 def status(services: ServicesDep, st: StateDep) -> dict[str, object]:
     conn = services.catalog.conn()
     counts = {r["status"]: int(r["n"]) for r in conn.execute("SELECT status, count(*) AS n FROM media GROUP BY status")}
-    scanning = conn.execute("SELECT count(*) FROM local_folder WHERE state IN ('new', 'scanning')").fetchone()[0]
     return {
         "generation": st.generation,
         "pending": counts.get("pending", 0),
         "errors": counts.get("error", 0),
         "indexed": counts.get("ok", 0),
-        "scanning": int(scanning),
+        "scanning": 0,
         "background_jobs": services.work.pending(),
         "active_jobs": [
             *(services.batch_jobs.active_jobs() if services.batch_jobs is not None else []),
@@ -509,11 +483,9 @@ def index_errors(
     rows = (
         services.catalog.conn()
         .execute(
-            "SELECT m.id, m.rel_path, m.error, COALESCE(lf.host_path, 'My Drive') AS base FROM media m "
-            "LEFT JOIN local_folder lf ON lf.id = m.local_folder_id "
-            "WHERE m.status = 'error' ORDER BY m.source DESC, m.local_folder_id, m.rel_path LIMIT ?",
+            "SELECT m.id, m.rel_path, m.error FROM media m WHERE m.status = 'error' ORDER BY m.rel_path LIMIT ?",
             (limit,),
         )
         .fetchall()
     )
-    return {"errors": [{"id": r["id"], "path": f"{r['base']}/{r['rel_path']}", "error": r["error"]} for r in rows]}
+    return {"errors": [{"id": r["id"], "path": f"My Drive/{r['rel_path']}", "error": r["error"]} for r in rows]}

@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from collections.abc import Generator
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,6 +10,7 @@ from fastapi.testclient import TestClient
 from conftest import PASSPHRASE, FakeClock, index_all
 from triptych.api.app import SECURE_COOKIE, create_app
 from triptych.config import Config
+from triptych.drive.fake import FakeDrive
 from triptych.library import exporter, projects
 from triptych.request_origin import current_origin
 from triptych.session import AppState
@@ -210,13 +210,13 @@ def test_the_events_stream_needs_a_session(mac: TestClient) -> None:
         assert stranger.get("/api/events").status_code == 423
 
 
-def test_jobs_name_the_device_that_started_them(
-    mac: TestClient, windows: TestClient, serve_state: AppState, library: Path
-) -> None:
+def test_jobs_name_the_device_that_started_them(mac: TestClient, windows: TestClient, serve_state: AppState) -> None:
+    drive = FakeDrive()
+    drive.add_file("photo.jpg", b"jpeg-bytes")
+    serve_state.set_drive(drive)
     _set_up(mac)
     assert windows.post("/api/unlock", json={"passphrase": PASSPHRASE}).status_code == 204
-    added = mac.post("/api/sources", json={"path": str(library), "passphrase": PASSPHRASE})
-    assert added.status_code == 201, added.text
+    assert mac.post("/api/drive/sync").status_code == 200
     index_all(serve_state)
     media_id = int(serve_state.services().catalog.conn().execute("SELECT id FROM media LIMIT 1").fetchone()[0])
 
@@ -254,19 +254,3 @@ def test_exports_show_as_jobs_with_the_device_that_started_them(mac: TestClient,
     ]
     assert mac.post(f"/api/jobs/export-{job['id']}/cancel").status_code == 200
     assert mac.get("/api/status").json()["active_jobs"] == []
-
-
-def test_emptying_the_trash_replaces_quit(mac: TestClient, serve_state: AppState, library: Path) -> None:
-    _set_up(mac)
-    assert mac.post("/api/sources", json={"path": str(library), "passphrase": PASSPHRASE}).status_code == 201
-    index_all(serve_state)
-    row = serve_state.services().catalog.conn().execute("SELECT id, rel_path FROM media LIMIT 1").fetchone()
-    assert mac.post("/api/actions/trash", json={"media_ids": [row["id"]], "folder_ids": []}).status_code == 200
-    assert mac.get("/api/trash/local").json()["count"] == 1
-
-    emptied = mac.post("/api/trash/local/empty")
-
-    assert emptied.json() == {"count": 1}
-    assert mac.get("/api/trash/local").json()["count"] == 0
-    assert not (library / row["rel_path"]).exists()
-    assert serve_state.state == "unlocked"

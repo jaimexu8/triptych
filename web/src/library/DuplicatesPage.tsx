@@ -100,7 +100,7 @@ export function DuplicatesPage({ onNavigate, onResolved }: Props) {
   }
 
   if (!data || data.groups.length === 0) {
-    return <div className="empty">No duplicate files found across your library or Google Drive.</div>;
+    return <div className="empty">No duplicate files found in Google Drive.</div>;
   }
 
   return (

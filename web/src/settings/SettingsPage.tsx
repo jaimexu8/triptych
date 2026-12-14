@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, getJson, send } from "../api";
-import { formatCount, formatDate } from "../library/format";
-import type { Settings, Source } from "../library/types";
+import type { Settings } from "../library/types";
 import { GoogleDriveSection } from "./GoogleDriveSection";
 import { HotkeysSection } from "./HotkeysSection";
 import { TagsSection } from "./TagsSection";
@@ -12,25 +11,7 @@ interface Props {
   onChange: (changes: Partial<Settings>) => void;
   onLock: () => void;
   onQuit: (() => void) | null;
-  onEmptyTrash: () => void;
   onTagsChanged: () => void;
-}
-
-interface SourceList {
-  sources: Source[];
-  mount_roots: string[];
-}
-
-async function errorDetail(error: unknown): Promise<string> {
-  if (error instanceof ApiError) {
-    try {
-      const body = (await error.response.json()) as { detail?: unknown };
-      if (typeof body.detail === "string") return body.detail;
-    } catch {
-      return "That didn't work.";
-    }
-  }
-  return "That didn't work.";
 }
 
 interface IndexError {
@@ -137,13 +118,9 @@ function TextRow(props: {
   );
 }
 
-export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onEmptyTrash, onTagsChanged }: Props) {
-  const [sources, setSources] = useState<Source[]>([]);
+export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onTagsChanged }: Props) {
   const [errors, setErrors] = useState<IndexError[]>([]);
-  const [newPath, setNewPath] = useState("");
-  const [addPass, setAddPass] = useState("");
-  const [mountRoots, setMountRoots] = useState<string[]>([]);
-  const [sourceMessage, setSourceMessage] = useState<string | null>(null);
+  const [passOpen, setPassOpen] = useState(false);
   const [oldPass, setOldPass] = useState("");
   const [newPass, setNewPass] = useState("");
   const [passMessage, setPassMessage] = useState<string | null>(null);
@@ -151,11 +128,9 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onEmp
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getJson<SourceList>("/api/sources"), getJson<{ errors: IndexError[] }>("/api/errors")])
-      .then(([s, e]) => {
+    getJson<{ errors: IndexError[] }>("/api/errors")
+      .then((e) => {
         if (cancelled) return;
-        setSources(s.sources);
-        setMountRoots(s.mount_roots);
         setErrors(e.errors);
         if (anchor === "errors") errorsRef.current?.scrollIntoView();
       })
@@ -164,20 +139,6 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onEmp
       cancelled = true;
     };
   }, [anchor]);
-
-  const sourceChange = async (request: Promise<unknown>, done: string) => {
-    try {
-      await request;
-      const list = await getJson<SourceList>("/api/sources");
-      setSources(list.sources);
-      setSourceMessage(done);
-      setNewPath("");
-      setAddPass("");
-    } catch (e) {
-      setAddPass("");
-      setSourceMessage(await errorDetail(e));
-    }
-  };
 
   return (
     <div className="settings">
@@ -188,7 +149,7 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onEmp
         <div className="setting-row">
           <span className="label">
             Encrypted vault
-            <small>Catalog, folder tag databases and thumbnails are encrypted with your passphrase.</small>
+            <small>Catalog and thumbnails are encrypted with your passphrase.</small>
           </span>
           <span className="muted">On</span>
         </div>
@@ -202,136 +163,99 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onEmp
             onChange({ auto_lock_minutes: v });
           }}
         />
-        <form
-          className="setting-row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            setPassMessage(null);
-            send("POST", "/api/passphrase", { old: oldPass, new: newPass })
-              .then(() => {
-                setPassMessage("Passphrase changed.");
-                setOldPass("");
-                setNewPass("");
-              })
-              .catch((err: unknown) => {
-                setPassMessage(
-                  err instanceof ApiError && err.status === 403 ? "The current passphrase is wrong." : "Use at least 8 characters.",
-                );
-              });
-          }}
-        >
-          <span className="label">
-            Change passphrase
-            {passMessage && <small>{passMessage}</small>}
-          </span>
-          <span className="setting-controls">
-            <input
-              type="password"
-              placeholder="Current"
-              aria-label="Current passphrase"
-              autoComplete="current-password"
-              value={oldPass}
-              onChange={(e) => {
-                setOldPass(e.target.value);
-              }}
-            />
-            <input
-              type="password"
-              placeholder="New"
-              aria-label="New passphrase"
-              autoComplete="new-password"
-              value={newPass}
-              onChange={(e) => {
-                setNewPass(e.target.value);
-              }}
-            />
-            <button type="submit" disabled={!oldPass || newPass.length < 8}>
-              Change
-            </button>
-          </span>
-        </form>
+        {passOpen ? (
+          <form
+            className="setting-row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setPassMessage(null);
+              send("POST", "/api/passphrase", { old: oldPass, new: newPass })
+                .then(() => {
+                  setPassMessage("Passphrase changed.");
+                  setOldPass("");
+                  setNewPass("");
+                  setPassOpen(false);
+                })
+                .catch((err: unknown) => {
+                  setPassMessage(
+                    err instanceof ApiError && err.status === 403 ? "The current passphrase is wrong." : "Use at least 8 characters.",
+                  );
+                });
+            }}
+          >
+            <span className="label">
+              Change passphrase
+              {passMessage && <small>{passMessage}</small>}
+            </span>
+            <span className="setting-controls">
+              <input
+                type="password"
+                placeholder="Current"
+                aria-label="Current passphrase"
+                autoComplete="off"
+                value={oldPass}
+                onChange={(e) => {
+                  setOldPass(e.target.value);
+                }}
+              />
+              <input
+                type="password"
+                placeholder="New"
+                aria-label="New passphrase"
+                autoComplete="new-password"
+                value={newPass}
+                onChange={(e) => {
+                  setNewPass(e.target.value);
+                }}
+              />
+              <button type="submit" className="primary" disabled={!oldPass || newPass.length < 8}>
+                Change
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOldPass("");
+                  setNewPass("");
+                  setPassMessage(null);
+                  setPassOpen(false);
+                }}
+              >
+                Cancel
+              </button>
+            </span>
+          </form>
+        ) : (
+          <div className="setting-row">
+            <span className="label">
+              Passphrase
+              {passMessage && <small>{passMessage}</small>}
+            </span>
+            <span className="setting-controls">
+              <button
+                type="button"
+                onClick={() => {
+                  setPassMessage(null);
+                  setPassOpen(true);
+                }}
+              >
+                Change passphrase
+              </button>
+            </span>
+          </div>
+        )}
         <div className="setting-row">
-          <span className="label">{onQuit ? "Lock or quit" : "Lock or empty trash"}</span>
+          <span className="label">{onQuit ? "Lock or quit" : "Lock"}</span>
           <span className="setting-controls">
-            <button onClick={onLock}>Lock now</button>
-            {onQuit ? (
-              <button onClick={onQuit}>Quit Triptych</button>
-            ) : (
-              <button onClick={onEmptyTrash}>Empty trash</button>
+            <button type="button" onClick={onLock}>
+              Lock now
+            </button>
+            {onQuit && (
+              <button type="button" onClick={onQuit}>
+                Quit Triptych
+              </button>
             )}
           </span>
         </div>
-      </section>
-
-      <section aria-labelledby="sources">
-        <h2 id="sources">Local folders</h2>
-        {sources.length === 0 && <p className="muted">No local folders yet.</p>}
-        {sources.map((s) => (
-          <div key={s.id} className="source">
-            <span>
-              <code>{s.path}</code>
-              {s.read_only && <span className="chip">read-only, tags kept in ~/Triptych</span>}
-              {s.state === "unavailable" && <span className="chip danger">unavailable</span>}
-            </span>
-            <button
-              className="danger"
-              onClick={() => {
-                void sourceChange(send("DELETE", `/api/sources/${String(s.id)}`), `Removed ${s.path}.`);
-              }}
-            >
-              Remove
-            </button>
-            <small>
-              {formatCount(s.files)} files
-              {s.pending > 0 ? `, ${formatCount(s.pending)} waiting to be indexed` : ""}
-              {s.errors > 0 ? `, ${formatCount(s.errors)} unreadable` : ""}
-              {s.last_scan_at ? ` · scanned ${formatDate(s.last_scan_at)}` : ""}
-            </small>
-          </div>
-        ))}
-        <form
-          className="inline-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void sourceChange(
-              send("POST", "/api/sources", { path: newPath.trim(), passphrase: addPass }),
-              `Added ${newPath.trim()}; indexing starts now.`,
-            );
-          }}
-        >
-          <input
-            type="text"
-            placeholder="/Users/you/Pictures"
-            aria-label="Folder path"
-            value={newPath}
-            onChange={(e) => {
-              setNewPath(e.target.value);
-            }}
-          />
-          <input
-            type="password"
-            placeholder="Passphrase"
-            aria-label="Passphrase"
-            autoComplete="current-password"
-            style={{ flex: "0 0 160px" }}
-            value={addPass}
-            onChange={(e) => {
-              setAddPass(e.target.value);
-            }}
-          />
-          <button type="submit" disabled={!newPath.trim() || !addPass}>
-            Add folder
-          </button>
-        </form>
-        <p className="muted" style={{ fontSize: 12 }}>
-          {mountRoots.length > 0 ? (
-            <>
-              Triptych can see folders inside <code>{mountRoots.join(", ")}</code>.{" "}
-            </>
-          ) : null}
-          Your passphrase encrypts the folder's own tag database in its <code>.triptych</code> folder.
-        </p>
-        {sourceMessage && <p>{sourceMessage}</p>}
       </section>
 
       <GoogleDriveSection settings={settings} onChange={onChange} />
@@ -424,7 +348,7 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onEmp
         />
         <Toggle
           label="Pre-make reels for tiles on screen"
-          hint="Applies to Drive videos. Local videos always get reels in the background."
+          hint="Build hover preview reels for visible videos in the background."
           value={settings.premake_reels}
           onChange={(v) => {
             onChange({ premake_reels: v });

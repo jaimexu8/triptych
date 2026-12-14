@@ -9,7 +9,6 @@ import zipfile
 from collections.abc import Generator, Mapping
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import ClassVar
 
 import pytest
@@ -70,10 +69,9 @@ def drive() -> SlowDrive:
 
 
 @pytest.fixture
-def state(config: Config, clock: FakeClock, drive: SlowDrive, library: Path) -> Generator[AppState]:
+def state(config: Config, clock: FakeClock, drive: SlowDrive) -> Generator[AppState]:
     app_state = AppState(config, clock=clock, start_background=False, drive=drive)
     app_state.setup(PASSPHRASE)
-    app_state.add_source(str(library), PASSPHRASE)
     yield app_state
     app_state.lock()
 
@@ -515,13 +513,10 @@ class UnprocessedDrive(SlowDrive):
             return self._record(replace(file, width=None, height=None, has_thumbnail=False))
 
 
-def test_extracted_images_know_their_size_before_and_after_drive_reports_it(
-    config: Config, clock: FakeClock, library: Path
-) -> None:
+def test_extracted_images_know_their_size_before_and_after_drive_reports_it(config: Config, clock: FakeClock) -> None:
     drive = UnprocessedDrive()
     app_state = AppState(config, clock=clock, start_background=False, drive=drive)
     app_state.setup(PASSPHRASE)
-    app_state.add_source(str(library), PASSPHRASE)
     try:
         srv = app_state.services()
         zip_id = _add_zip(srv, drive, ENTRIES)
@@ -539,7 +534,7 @@ def test_extracted_images_know_their_size_before_and_after_drive_reports_it(
 
 
 def test_rolling_outbox_does_not_wait_for_slow_upload_before_starting_later_ones(
-    config: Config, clock: FakeClock, library: Path, monkeypatch: pytest.MonkeyPatch
+    config: Config, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("triptych.drive.outbox.UPLOAD_WORKERS", 2)
     release_slow = threading.Event()
@@ -564,7 +559,6 @@ def test_rolling_outbox_does_not_wait_for_slow_upload_before_starting_later_ones
     drive = BlockingDrive()
     app_state = AppState(config, clock=clock, start_background=False, drive=drive)
     app_state.setup(PASSPHRASE)
-    app_state.add_source(str(library), PASSPHRASE)
     try:
         srv = app_state.services()
         assert srv.blobs is not None and srv.drive_outbox is not None
@@ -585,7 +579,7 @@ def test_rolling_outbox_does_not_wait_for_slow_upload_before_starting_later_ones
 
 
 def test_large_outbox_upload_streams_with_marker(
-    config: Config, clock: FakeClock, library: Path, monkeypatch: pytest.MonkeyPatch
+    config: Config, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("triptych.drive.outbox.STREAM_UPLOAD_THRESHOLD", 16)
     streamed: list[tuple[str, int, dict[str, str]]] = []
@@ -605,7 +599,6 @@ def test_large_outbox_upload_streams_with_marker(
     drive = TrackingDrive()
     app_state = AppState(config, clock=clock, start_background=False, drive=drive)
     app_state.setup(PASSPHRASE)
-    app_state.add_source(str(library), PASSPHRASE)
     try:
         srv = app_state.services()
         assert srv.blobs is not None and srv.drive_outbox is not None

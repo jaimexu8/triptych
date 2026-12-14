@@ -46,11 +46,9 @@ class Config:
     port: int = 8000
     web_dist: Path | None = None
     dev_passphrase: str | None = None
-    fixture_library: str | None = None
     fake_drive: Path | None = None
     mounts: tuple[tuple[str, str], ...] = ()
     kdf: KdfParams = field(default_factory=KdfParams)
-    launcher_trash: bool = False
     launcher: bool = False
     blob_dir: Path | None = None
     blob_dir_host: str | None = None
@@ -64,14 +62,6 @@ class Config:
     @property
     def vault_file(self) -> Path:
         return self.data_dir / "vault.json"
-
-    @property
-    def quit_trash_file(self) -> Path:
-        return self.data_dir / ".quit-trash"
-
-    @property
-    def legacy_sources_file(self) -> Path:
-        return self.data_dir / "sources.list"
 
     @property
     def thumbs_dir(self) -> Path:
@@ -92,10 +82,6 @@ class Config:
     @property
     def backups_dir(self) -> Path:
         return self.data_dir / "backups"
-
-    @property
-    def central_folder_stores(self) -> Path:
-        return self.data_dir / "folder-tags"
 
     @property
     def mount_roots(self) -> list[str]:
@@ -154,10 +140,8 @@ class Config:
             port=int(env.get("TRIPTYCH_PORT", "8000")),
             web_dist=Path(web_dist) if web_dist else None,
             dev_passphrase=env.get("TRIPTYCH_DEV_PASSPHRASE") if mode == "dev" else None,
-            fixture_library=env.get("TRIPTYCH_FIXTURE_LIBRARY") or None,
             fake_drive=Path(fake_drive) if fake_drive else None,
             mounts=mounts,
-            launcher_trash=env.get("TRIPTYCH_LAUNCHER_TRASH") == "1",
             launcher=env.get("TRIPTYCH_LAUNCHER") == "1",
             blob_dir=Path(blob_dir) if blob_dir else None,
             blob_dir_host=env.get("TRIPTYCH_BLOB_HOST") or None,

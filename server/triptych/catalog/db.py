@@ -24,6 +24,10 @@ _BUSY_TIMEOUT_MS = 30_000
 _LOCK_RETRY_S = (0.05, 0.1, 0.2, 0.5, 1.0, 2.0)
 
 
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
 def natural_key(name: str) -> str:
     return _DIGITS.sub(
         lambda m: m.group(1).lstrip("0").rjust(20, "0") if len(m.group(1)) <= 20 else m.group(1), name.casefold()

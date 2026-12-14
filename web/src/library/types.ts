@@ -1,4 +1,4 @@
-export type View = "sources" | "folder" | "all" | "recent" | "important" | "archive";
+export type View = "folder" | "all" | "recent" | "important" | "archive";
 export type SortField =
   | "name"
   | "type"
@@ -306,19 +306,6 @@ export interface LocalSyncProgress {
   paused: boolean;
   low_space: boolean;
   last_error: string | null;
-}
-
-export interface Source {
-  id: number;
-  path: string;
-  read_only: boolean;
-  tags_location: "folder" | "central";
-  state: "new" | "scanning" | "ready" | "unavailable";
-  last_scan_at: number | null;
-  files: number;
-  pending: number;
-  errors: number;
-  root_folder_id: number | null;
 }
 
 export const SORT_LABELS: Record<SortField, string> = {

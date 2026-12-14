@@ -6,7 +6,7 @@ function tile(page: Page, name: string) {
 
 test("folders with at least four media show a 2x2 mosaic of their contents", async ({ page, enter }) => {
   await enter();
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Google Drive" }).click();
   const paris = tile(page, "Paris").getByTestId("mosaic");
   await expect(paris.locator("img")).toHaveCount(4, { timeout: 15_000 });
   await expect
@@ -21,7 +21,7 @@ test("folders with at least four media show a 2x2 mosaic of their contents", asy
 
 test("zips with fewer than four images keep the plain zip tile", async ({ page, enter }) => {
   await enter();
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Google Drive" }).click();
   await tile(page, "Trips").dblclick();
   await expect(tile(page, "2019.zip")).toBeVisible();
   await expect(tile(page, "2019.zip").getByTestId("mosaic")).toHaveCount(0);

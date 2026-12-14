@@ -3,6 +3,9 @@ import { expect, test } from "./fixtures";
 test("a spinner shows while a folder loads and a skeleton while a preview loads", async ({ page, enter }) => {
   await enter();
   await expect(page.getByRole("gridcell").first()).toBeVisible();
+  const sidebar = page.getByRole("navigation", { name: "Library" });
+  await sidebar.getByRole("button", { name: "All files" }).click();
+  await expect(page.getByRole("gridcell").first()).toBeVisible();
 
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => {
@@ -20,14 +23,16 @@ test("a spinner shows while a folder loads and a skeleton while a preview loads"
     await gate;
     await route.continue();
   });
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+  await sidebar.getByRole("button", { name: "Google Drive" }).click();
   const spinner = page.getByRole("status", { name: "Loading files…" });
   await expect(spinner).toBeVisible();
   release();
   await expect(page.getByRole("gridcell", { name: "Paris", exact: true })).toBeVisible();
   await expect(spinner).toHaveCount(0);
 
-  await page.getByRole("gridcell", { name: "Family", exact: true }).hover();
+  await page.getByRole("gridcell", { name: "Family", exact: true }).dblclick();
+  await expect(page.getByRole("gridcell", { name: "Alice", exact: true })).toBeVisible();
+  await page.getByRole("gridcell", { name: "Alice", exact: true }).hover();
   const popover = page.getByRole("tooltip");
   await expect(popover.locator(".skeleton").first()).toBeVisible();
   releasePreview();
@@ -37,7 +42,7 @@ test("a spinner shows while a folder loads and a skeleton while a preview loads"
 
 test("the viewer shows a spinner until the file loads", async ({ page, enter }) => {
   await enter();
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Google Drive" }).click();
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => {

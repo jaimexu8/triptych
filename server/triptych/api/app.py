@@ -272,7 +272,8 @@ def create_app(config: Config, state: AppState | None = None) -> FastAPI:
     ) -> Response:
         if config.serve:
             raise HTTPException(status_code=404, detail="the server keeps running; lock it instead")
-        st.quit(empty_trash=body.empty_trash if body is not None else True)
+        _ = body
+        st.quit()
         background.add_task(request.app.state.request_exit)
         return Response(status_code=204, headers={**NO_STORE, "Connection": "close"})
 

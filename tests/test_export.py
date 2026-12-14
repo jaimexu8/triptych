@@ -172,35 +172,50 @@ def _audio_tone_power(path: Path, start_s: float, duration_s: float, freq_hz: fl
     return math.sqrt(max(0.0, power)) / n
 
 
-def _insert_local_media(
+def _insert_drive_media(
     services: Services,
+    file_path: Path,
     rel_path: str,
     *,
     media_type: str,
     width: int,
     height: int,
-    size_bytes: int,
     duration_ms: int | None = None,
 ) -> int:
+    assert services.blobs is not None
+    data = file_path.read_bytes()
+    blob_id = services.blobs.put(data)
     name = Path(rel_path).name
     ext = Path(rel_path).suffix.lstrip(".")
     cur = services.catalog.conn().execute(
         """
         INSERT INTO media (
-            source, local_folder_id, rel_path, name, name_key,
+            source, drive_file_id, blob_id, sync_state, rel_path, name, name_key,
             ext, type, width, height, duration_ms, size_bytes, mtime, status
-        ) VALUES ('local', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 100, 'ok')
+        ) VALUES ('drive', ?, ?, 'cached', ?, ?, ?, ?, ?, ?, ?, ?, ?, 100, 'ok')
         """,
-        (rel_path, name, natural_key(name), ext, media_type, width, height, duration_ms, size_bytes),
+        (
+            f"test-drive-{rel_path}",
+            blob_id,
+            rel_path,
+            name,
+            natural_key(name),
+            ext,
+            media_type,
+            width,
+            height,
+            duration_ms,
+            len(data),
+        ),
     )
     assert cur.lastrowid is not None
     return int(cur.lastrowid)
 
 
 @pytest.fixture
-def sample_project_with_media(services: Services, library: Path) -> dict[str, object]:
+def sample_project_with_media(services: Services, tmp_path: Path) -> dict[str, object]:
     conn = services.catalog.conn()
-    sub = library / "ExportTest"
+    sub = tmp_path / "ExportTest"
     sub.mkdir(parents=True, exist_ok=True)
 
     img1_path = sub / "img1.png"
@@ -209,21 +224,21 @@ def sample_project_with_media(services: Services, library: Path) -> dict[str, ob
     Image.new("RGB", (800, 600), (255, 0, 0)).save(img1_path, format="PNG")
     Image.new("RGB", (600, 800), (0, 255, 0)).save(img2_path, format="JPEG")
 
-    m1 = _insert_local_media(
+    m1 = _insert_drive_media(
         services,
+        img1_path,
         "ExportTest/img1.png",
         media_type="image",
         width=800,
         height=600,
-        size_bytes=img1_path.stat().st_size,
     )
-    m2 = _insert_local_media(
+    m2 = _insert_drive_media(
         services,
+        img2_path,
         "ExportTest/img2.jpg",
         media_type="image",
         width=600,
         height=800,
-        size_bytes=img2_path.stat().st_size,
     )
 
     proj = projects.create_project(conn, "Export Project", width=1920, height=1080, kind="slides")
@@ -297,20 +312,19 @@ def test_fit_cover_focal_point_matches_css_object_position() -> None:
 
 def test_fit_contain_letterbox_uses_project_bg_color_and_focal_point(
     services: Services,
-    library: Path,
     tmp_path: Path,
 ) -> None:
-    sub = library / "LetterboxTest"
+    sub = tmp_path / "LetterboxTest"
     sub.mkdir(parents=True, exist_ok=True)
     wide_path = sub / "wide.png"
     Image.new("RGB", (400, 100), (220, 40, 40)).save(wide_path, format="PNG")
-    mid = _insert_local_media(
+    mid = _insert_drive_media(
         services,
+        wide_path,
         "LetterboxTest/wide.png",
         media_type="image",
         width=400,
         height=100,
-        size_bytes=wide_path.stat().st_size,
     )
 
     conn = services.catalog.conn()
@@ -677,10 +691,9 @@ def test_cancel_during_run_stays_cancelled(
 
 def test_video_export_real_clip_playback_in_out_and_bg_letterbox(
     services: Services,
-    library: Path,
     tmp_path: Path,
 ) -> None:
-    sub = library / "VidExport"
+    sub = tmp_path / "VidExport"
     sub.mkdir(parents=True, exist_ok=True)
     vid_path = sub / "colors.mp4"
     # 4s clip: [0..1] red, [1..2] green, [2..3] blue, [3..4] yellow
@@ -691,14 +704,14 @@ def test_video_export_real_clip_playback_in_out_and_bg_letterbox(
         height=40,
         fps=10,
     )
-    mid = _insert_local_media(
+    mid = _insert_drive_media(
         services,
+        vid_path,
         "VidExport/colors.mp4",
         media_type="video",
         width=160,
         height=40,
         duration_ms=4000,
-        size_bytes=vid_path.stat().st_size,
     )
 
     conn = services.catalog.conn()
@@ -754,10 +767,9 @@ def test_video_export_real_clip_playback_in_out_and_bg_letterbox(
 
 def test_video_export_audio_arbitration_handoff_loop_and_unmute(
     services: Services,
-    library: Path,
     tmp_path: Path,
 ) -> None:
-    sub = library / "AudioExport"
+    sub = tmp_path / "AudioExport"
     sub.mkdir(parents=True, exist_ok=True)
     left_vid = sub / "left_440.mp4"
     right_vid = sub / "right_1200.mp4"
@@ -765,23 +777,23 @@ def test_video_export_audio_arbitration_handoff_loop_and_unmute(
     _make_color_segments_video(left_vid, [("0xcc2020", 1.5)], width=80, height=80, fps=10, tone_hz=440)
     _make_color_segments_video(right_vid, [("0x2020cc", 3.2)], width=80, height=80, fps=10, tone_hz=1200)
 
-    m_left = _insert_local_media(
+    m_left = _insert_drive_media(
         services,
+        left_vid,
         "AudioExport/left_440.mp4",
         media_type="video",
         width=80,
         height=80,
         duration_ms=1500,
-        size_bytes=left_vid.stat().st_size,
     )
-    m_right = _insert_local_media(
+    m_right = _insert_drive_media(
         services,
+        right_vid,
         "AudioExport/right_1200.mp4",
         media_type="video",
         width=80,
         height=80,
         duration_ms=3200,
-        size_bytes=right_vid.stat().st_size,
     )
 
     conn = services.catalog.conn()
@@ -830,33 +842,32 @@ def test_video_export_audio_arbitration_handoff_loop_and_unmute(
 
 def test_video_export_crossfade_between_slides(
     services: Services,
-    library: Path,
     tmp_path: Path,
 ) -> None:
     _ffmpeg()
     _ffprobe()
-    sub = library / "CrossfadeExport"
+    sub = tmp_path / "CrossfadeExport"
     sub.mkdir(parents=True, exist_ok=True)
     red_path = sub / "red.png"
     blue_path = sub / "blue.png"
     Image.new("RGB", (160, 90), (240, 20, 20)).save(red_path, format="PNG")
     Image.new("RGB", (160, 90), (20, 20, 240)).save(blue_path, format="PNG")
 
-    m_red = _insert_local_media(
+    m_red = _insert_drive_media(
         services,
+        red_path,
         "CrossfadeExport/red.png",
         media_type="image",
         width=160,
         height=90,
-        size_bytes=red_path.stat().st_size,
     )
-    m_blue = _insert_local_media(
+    m_blue = _insert_drive_media(
         services,
+        blue_path,
         "CrossfadeExport/blue.png",
         media_type="image",
         width=160,
         height=90,
-        size_bytes=blue_path.stat().st_size,
     )
 
     conn = services.catalog.conn()
@@ -972,39 +983,6 @@ def test_export_video_slideshow(
     assert out_mp4.stat().st_size > 2000
 
 
-def test_export_list_points_local_exports_at_their_library_folder(
-    state: AppState, library: Path, sample_project_with_media: dict[str, object], tmp_path: Path
-) -> None:
-    client = TestClient(
-        create_app(state.config, state), base_url="http://127.0.0.1", cookies={"triptych_session": state.config.token}
-    )
-    pid = int(str(sample_project_with_media["id"]))
-    inside = library / "Exports"
-    outside = tmp_path / "elsewhere"
-    for target in (inside, outside):
-        res = client.post(
-            f"/api/projects/{pid}/export",
-            json={"format": "png", "settings": {"destination": "local", "output_dir": str(target), "slide_index": 0}},
-        )
-        assert res.status_code == 200
-        state.services().work.drain()
-    srv = state.services()
-    lf_id = int(srv.catalog.conn().execute("SELECT id FROM local_folder").fetchone()["id"])
-    srv.indexer.scan(srv.catalog.conn(), lf_id)
-    srv.indexer.run_until_idle()
-
-    listed = client.get("/api/projects/exports").json()
-
-    assert [e["destination"] for e in listed] == ["local", "local"]
-    outside_entry, inside_entry = listed
-    assert outside_entry["folder_id"] is None
-    assert outside_entry["media_id"] is None
-    folder = srv.catalog.conn().execute("SELECT id FROM folder WHERE rel_path = 'Exports'").fetchone()
-    assert inside_entry["folder_id"] == folder["id"]
-    assert inside_entry["media_id"] is not None
-    assert inside_entry["file_name"].endswith(".png")
-
-
 def _fake_image_export(
     behavior: Callable[[Callable[[float], None]], None],
 ) -> Callable[..., Path]:
@@ -1086,39 +1064,37 @@ def test_failed_export_queues_a_readable_drive_log_and_can_be_dismissed(
     assert client.post(f"/api/projects/exports/{pending}/dismiss").status_code == 409
 
 
-def test_video_project_export_plays_trimmed_clips_and_images_back_to_back(
-    services: Services, library: Path, tmp_path: Path
-) -> None:
-    sub = library / "TrackExport"
+def test_video_project_export_plays_trimmed_clips_and_images_back_to_back(services: Services, tmp_path: Path) -> None:
+    sub = tmp_path / "TrackExport"
     sub.mkdir(parents=True, exist_ok=True)
     _make_color_segments_video(sub / "a.mp4", [("0xdd2020", 1.0), ("0x20dd20", 1.0), ("0x2020dd", 1.0)], tone_hz=440)
     _make_color_segments_video(sub / "b.mp4", [("0xdddd20", 2.0)])
     Image.new("RGB", (160, 90), (240, 240, 240)).save(sub / "still.png")
-    a = _insert_local_media(
+    a = _insert_drive_media(
         services,
+        sub / "a.mp4",
         "TrackExport/a.mp4",
         media_type="video",
         width=160,
         height=90,
         duration_ms=3000,
-        size_bytes=(sub / "a.mp4").stat().st_size,
     )
-    b = _insert_local_media(
+    b = _insert_drive_media(
         services,
+        sub / "b.mp4",
         "TrackExport/b.mp4",
         media_type="video",
         width=160,
         height=90,
         duration_ms=2000,
-        size_bytes=(sub / "b.mp4").stat().st_size,
     )
-    still = _insert_local_media(
+    still = _insert_drive_media(
         services,
+        sub / "still.png",
         "TrackExport/still.png",
         media_type="image",
         width=160,
         height=90,
-        size_bytes=(sub / "still.png").stat().st_size,
     )
 
     conn = services.catalog.conn()

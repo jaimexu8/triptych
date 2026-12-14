@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from conftest import PASSPHRASE, FakeClock, index_all
-from test_api import setup_library
 from triptych.api.app import create_app
 from triptych.config import Config
 from triptych.drive.fake import FakeDrive
@@ -27,15 +26,25 @@ def _png(width: int = 30, height: int = 20) -> bytes:
 
 
 @pytest.fixture
-def client(config: Config, state: AppState, library: Path) -> Generator[TestClient]:
-    with TestClient(create_app(config, state), base_url="http://127.0.0.1") as c:
-        setup_library(c, library)
-        index_all(state)
-        yield c
+def drive(library: Path) -> FakeDrive:
+    fake = FakeDrive()
+    fake.seed(library)
+    return fake
+
+
+@pytest.fixture
+def client(config: Config, clock: FakeClock, drive: FakeDrive) -> Generator[tuple[TestClient, AppState]]:
+    st = AppState(config, clock=clock, start_background=False, drive=drive)
+    with TestClient(create_app(config, st), base_url="http://127.0.0.1") as c:
+        assert c.get("/api/enter", params={"t": "test-token"}, follow_redirects=False).status_code == 303
+        assert c.post("/api/setup", json={"passphrase": PASSPHRASE}).status_code == 204
+        index_all(st)
+        yield c, st
+    st.lock()
 
 
 def _folder(client: TestClient, name: str) -> int:
-    root = client.get("/api/browse", params={"view": "sources"}).json()["items"][0]["id"]
+    root = client.get("/api/drive").json()["root_folder_id"]
     items = client.get("/api/browse", params={"view": "folder", "folder_id": root}).json()["items"]
     return next(i["id"] for i in items if i["kind"] == "folder" and i["name"] == name)
 
@@ -45,29 +54,29 @@ def _names(client: TestClient, folder_id: int) -> list[str]:
     return [i["name"] for i in items if i["kind"] == "media"]
 
 
-def test_upload_writes_into_the_local_folder_and_indexes_it(client: TestClient, state: AppState, library: Path) -> None:
-    paris = _folder(client, "Paris")
+def test_upload_writes_into_drive_folder_and_indexes_it(client: tuple[TestClient, AppState]) -> None:
+    c, state = client
+    paris = _folder(c, "Paris")
     data = _png()
 
-    response = client.post(f"/api/folders/{paris}/upload", params={"name": "new.png"}, content=data, headers=OCTET)
+    response = c.post(f"/api/folders/{paris}/upload", params={"name": "new.png"}, content=data, headers=OCTET)
 
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["name"] == "new.png"
-    assert (library / "Paris" / "new.png").read_bytes() == data
-    assert "new.png" in _names(client, paris)
+    assert "new.png" in _names(c, paris)
+    assert c.get(f"/api/media/{body['media_id']}/file").content == data
     index_all(state)
-    info = client.get(f"/api/media/{body['media_id']}").json()
+    info = c.get(f"/api/media/{body['media_id']}").json()
     assert (info["width"], info["height"]) == (30, 20)
 
 
-def test_upload_never_overwrites_and_can_be_undone(client: TestClient, library: Path) -> None:
-    paris = _folder(client, "Paris")
+def test_upload_never_overwrites_and_can_be_undone(client: tuple[TestClient, AppState], library: Path) -> None:
+    c, _ = client
+    paris = _folder(c, "Paris")
     original = (library / "Paris" / "eiffel.png").read_bytes()
-    first = client.post(
-        f"/api/folders/{paris}/upload", params={"name": "eiffel.png"}, content=_png(), headers=OCTET
-    ).json()
-    second = client.post(
+    first = c.post(f"/api/folders/{paris}/upload", params={"name": "eiffel.png"}, content=_png(), headers=OCTET).json()
+    second = c.post(
         f"/api/folders/{paris}/upload",
         params={"name": "eiffel.png", "batch_id": first["batch_id"]},
         content=_png(),
@@ -75,37 +84,32 @@ def test_upload_never_overwrites_and_can_be_undone(client: TestClient, library: 
     ).json()
 
     assert [first["name"], second["name"]] == ["eiffel copy.png", "eiffel copy 2.png"]
-    assert (library / "Paris" / "eiffel.png").read_bytes() == original
+    eiffel_id = next(
+        i["id"]
+        for i in c.get("/api/browse", params={"view": "folder", "folder_id": paris}).json()["items"]
+        if i["name"] == "eiffel.png"
+    )
+    assert c.get(f"/api/media/{eiffel_id}/file").content == original
 
-    undone = client.post("/api/actions/undo", json={"batch_id": first["batch_id"]})
+    undone = c.post("/api/actions/undo", json={"batch_id": first["batch_id"]})
     assert undone.status_code == 200, undone.text
-    assert not (library / "Paris" / "eiffel copy.png").exists()
-    assert not (library / "Paris" / "eiffel copy 2.png").exists()
-    assert "eiffel copy.png" not in _names(client, paris)
+    assert "eiffel copy.png" not in _names(c, paris)
+    assert "eiffel copy 2.png" not in _names(c, paris)
 
 
-def test_upload_refuses_non_media_and_unsafe_names(client: TestClient, library: Path) -> None:
-    paris = _folder(client, "Paris")
+def test_upload_refuses_non_media_and_unsafe_names(client: tuple[TestClient, AppState]) -> None:
+    c, _ = client
+    paris = _folder(c, "Paris")
     url = f"/api/folders/{paris}/upload"
-    assert client.post(url, params={"name": "notes.txt"}, content=b"hi", headers=OCTET).status_code == 400
-    assert client.post(url, params={"name": "../escape.png"}, content=_png(), headers=OCTET).status_code == 400
-    assert client.post(url, params={"name": "form.png"}, content=_png()).status_code == 415
-    assert not (library / "Paris" / "notes.txt").exists()
-    assert not (library.parent / "escape.png").exists()
+    assert c.post(url, params={"name": "notes.txt"}, content=b"hi", headers=OCTET).status_code == 400
+    assert c.post(url, params={"name": "../escape.png"}, content=_png(), headers=OCTET).status_code == 400
+    assert c.post(url, params={"name": "form.png"}, content=_png()).status_code == 415
 
 
 @pytest.fixture
-def drive(library: Path) -> FakeDrive:
-    fake = FakeDrive()
-    fake.seed(library)
-    return fake
-
-
-@pytest.fixture
-def srv(config: Config, clock: FakeClock, drive: FakeDrive, library: Path) -> Generator[Services]:
+def srv(config: Config, clock: FakeClock, drive: FakeDrive) -> Generator[Services]:
     app_state = AppState(config, clock=clock, start_background=False, drive=drive)
     app_state.setup(PASSPHRASE)
-    app_state.add_source(str(library), PASSPHRASE)
     services = app_state.services()
     assert services.drive_sync is not None
     services.drive_sync.run_once()

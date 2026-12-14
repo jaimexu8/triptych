@@ -77,6 +77,11 @@ class FolderImportanceBody(BaseModel):
     background: bool | None = None
 
 
+def _poke_drive(services: ServicesDep) -> None:
+    if services.drive_poller is not None:
+        services.drive_poller.poke()
+
+
 @router.get("/tags")
 def list_tags(services: ServicesDep) -> dict[str, Any]:
     return {"tags": tags.get_tag_list(services.catalog.conn())}
@@ -105,6 +110,7 @@ def create_tag(body: CreateTagBody, services: ServicesDep) -> dict[str, Any]:
         detail = str(exc)
         code = 409 if "already exists" in detail else 400
         raise HTTPException(status_code=code, detail=detail) from exc
+    _poke_drive(services)
     return next(t for t in tags.get_tag_list(conn) if t["id"] == tag_id)
 
 
@@ -126,6 +132,7 @@ def update_tag(tag_id: int, body: UpdateTagBody, services: ServicesDep) -> dict[
         detail = str(exc)
         code = 409 if "already exists" in detail else 400
         raise HTTPException(status_code=code, detail=detail) from exc
+    _poke_drive(services)
     return {"status": "ok"}
 
 
@@ -139,6 +146,7 @@ def delete_tag(
         affected = tags.delete_tag(services.catalog.conn(), tag_id, mode=mode)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _poke_drive(services)
     return {"affected": affected}
 
 
@@ -147,6 +155,7 @@ def merge_tag(tag_id: int, body: MergeTagBody, services: ServicesDep) -> dict[st
     if tag_id == body.target_tag_id:
         raise HTTPException(status_code=400, detail="cannot merge tag into itself")
     affected = tags.merge_tags(services.catalog.conn(), tag_id, body.target_tag_id)
+    _poke_drive(services)
     return {"affected": affected}
 
 
@@ -170,6 +179,7 @@ def create_tag_group(body: CreateTagGroupBody, services: ServicesDep) -> dict[st
         detail = str(exc)
         code = 409 if "already exists" in detail else 400
         raise HTTPException(status_code=code, detail=detail) from exc
+    _poke_drive(services)
     return {"id": gid}
 
 
@@ -189,12 +199,14 @@ def update_tag_group(group_id: int, body: UpdateTagGroupBody, services: Services
         detail = str(exc)
         code = 409 if "already exists" in detail else 400
         raise HTTPException(status_code=code, detail=detail) from exc
+    _poke_drive(services)
     return {"status": "ok"}
 
 
 @router.delete("/tag-groups/{group_id}")
 def delete_tag_group(group_id: int, services: ServicesDep, delete_tags: bool = False) -> dict[str, str]:
     tags.delete_group(services.catalog.conn(), group_id, delete_tags=delete_tags)
+    _poke_drive(services)
     return {"status": "ok"}
 
 
@@ -206,6 +218,7 @@ def get_pinned(services: ServicesDep) -> dict[str, Any]:
 @router.post("/tags/pinned")
 def set_pinned(body: PinTagBody, services: ServicesDep) -> dict[str, str]:
     tags.set_pinned_slot(services.catalog.conn(), body.tag_id, body.slot)
+    _poke_drive(services)
     return {"status": "ok"}
 
 

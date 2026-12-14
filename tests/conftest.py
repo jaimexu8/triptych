@@ -10,6 +10,7 @@ import pytest
 from triptych.catalog.db import Connection, natural_key
 from triptych.config import Config
 from triptych.devtools import fixtures
+from triptych.drive.fake import FakeDrive
 from triptych.session import AppState, Services
 from triptych.vault import KdfParams
 
@@ -58,13 +59,32 @@ def state(config: Config, clock: FakeClock) -> Generator[AppState]:
 
 
 def open_library(app_state: AppState, library: Path) -> int:
-    app_state.setup(PASSPHRASE)
-    return app_state.add_source(str(library), PASSPHRASE)
+    if not app_state.has_drive:
+        fake = FakeDrive()
+        fake.seed(library)
+        app_state.set_drive(fake)
+    if app_state.state == "setup":
+        app_state.setup(PASSPHRASE)
+    elif app_state.state == "locked":
+        app_state.unlock(PASSPHRASE)
+    services = app_state.services()
+    assert services.drive_sync is not None
+    services.drive_sync.run_once()
+    row = (
+        services.catalog.conn()
+        .execute("SELECT id FROM folder WHERE source = 'drive' AND parent_id IS NULL LIMIT 1")
+        .fetchone()
+    )
+    assert row is not None
+    return int(row["id"])
 
 
 def index_all(app_state: AppState) -> None:
     services = app_state.services()
-    services.indexer.run_until_idle()
+    if services.drive_outbox is not None:
+        services.drive_outbox.flush()
+    if services.drive_sync is not None:
+        services.drive_sync.run_once()
     services.work.drain()
 
 
@@ -81,8 +101,8 @@ def make_media(conn: Connection, **cols: object) -> int:
     n = next(_made)
     name = str(cols.get("name", f"media_{n}.jpg"))
     row: dict[str, object] = {
-        "source": "local",
-        "local_folder_id": 1,
+        "source": "drive",
+        "drive_file_id": f"made-drive-{n}",
         "rel_path": f"made/{n}/{name}",
         "name": name,
         "name_key": natural_key(name),

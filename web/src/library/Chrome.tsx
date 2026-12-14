@@ -13,8 +13,6 @@ import {
   Cloud,
   Copy,
   Files,
-  Folder,
-  FolderOpen,
   History,
   LayoutGrid,
   Lock,
@@ -39,13 +37,11 @@ import {
   type PinnedTag,
   type SavedView,
   type SortField,
-  type Source,
   type Status,
   type Tag,
 } from "./types";
 
 export type Place =
-  | "sources"
   | "folder"
   | "zip"
   | "all"
@@ -58,7 +54,7 @@ export type Place =
   | "projects"
   | "project_editor";
 
-const LIBRARY_VIEWS = ["sources", "folder", "all", "recent", "important", "archive"] as const;
+const LIBRARY_VIEWS = ["folder", "all", "recent", "important", "archive"] as const;
 
 export function isLibraryView(view: Place): view is (typeof LIBRARY_VIEWS)[number] {
   return (LIBRARY_VIEWS as readonly Place[]).includes(view);
@@ -128,7 +124,6 @@ function FolderButton({
 
 interface SidebarProps extends DropTarget {
   nav: Nav;
-  sources: Source[];
   drive: DriveStatus | null;
   rootFolderId: number | null;
   inArchive: boolean;
@@ -146,7 +141,6 @@ interface SidebarProps extends DropTarget {
 
 export function Sidebar({
   nav,
-  sources,
   drive,
   rootFolderId,
   inArchive,
@@ -198,34 +192,6 @@ export function Sidebar({
         <Files size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
         <span>All files</span>
       </button>
-      <div className="group" />
-      <button
-        aria-current={current("sources")}
-        onClick={() => {
-          onNavigate({ view: "sources", folderId: null, flat: false });
-        }}
-      >
-        <FolderOpen size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
-        <span>Local folders</span>
-      </button>
-      {sources.map((s) =>
-        s.root_folder_id === null ? null : (
-          <FolderButton
-            key={s.id}
-            folderId={s.root_folder_id}
-            target={target}
-            className="indent"
-            title={s.path}
-            aria-current={current("folder", s.root_folder_id)}
-            onClick={() => {
-              onNavigate({ view: "folder", folderId: s.root_folder_id, flat: false });
-            }}
-          >
-            <Folder size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
-            <span>{s.path.split("/").filter(Boolean).pop() ?? s.path}</span>
-          </FolderButton>
-        ),
-      )}
       <div className="group" />
       <button
         aria-current={current("recent")}
@@ -400,8 +366,7 @@ interface TopBarProps extends DropTarget {
 }
 
 const TITLES: Record<Place, string> = {
-  sources: "Local folders",
-  folder: "Local folders",
+  folder: "Google Drive",
   all: "All files",
   recent: "Recent",
   important: "Favorites",
@@ -460,7 +425,7 @@ export function TopBar(props: TopBarProps) {
         <button
           onClick={() => {
             if (onDrive && crumbs[0]) props.onNavigate({ view: "folder", folderId: crumbs[0].id, flat: false });
-            else props.onNavigate({ view: nav.view === "folder" ? "sources" : nav.view, folderId: null, flat: nav.flat });
+            else props.onNavigate({ view: nav.view === "folder" ? "all" : nav.view, folderId: null, flat: nav.flat });
           }}
         >
           {onDrive ? "Google Drive" : TITLES[nav.view]}

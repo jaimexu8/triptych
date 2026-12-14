@@ -7,7 +7,7 @@ test.describe.serial("Zip archives", () => {
   }) => {
     await enter();
     const sidebar = page.getByRole("navigation", { name: "Library" });
-    await sidebar.getByRole("button", { name: "library" }).click();
+    await sidebar.getByRole("button", { name: "Google Drive" }).click();
     const tripsCell = page.getByRole("gridcell", { name: "Trips", exact: true });
     await tripsCell.dblclick();
 
@@ -52,7 +52,7 @@ test.describe.serial("Zip archives", () => {
 
   test("Selecting several zip archives offers Extract for all of them", async ({ page, enter }) => {
     await enter();
-    await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+    await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Google Drive" }).click();
     await page.getByRole("gridcell", { name: "Trips", exact: true }).dblclick();
 
     const zip2019 = page.getByRole("gridcell", { name: "2019.zip", exact: true });
@@ -80,7 +80,7 @@ test.describe.serial("Zip archives", () => {
   test("Zip archive displays preview popover on hover and extracts with trash prompt", async ({ page, enter }) => {
     await enter();
     const sidebar = page.getByRole("navigation", { name: "Library" });
-    await sidebar.getByRole("button", { name: "library" }).click();
+    await sidebar.getByRole("button", { name: "Google Drive" }).click();
     const tripsCell = page.getByRole("gridcell", { name: "Trips", exact: true });
     await tripsCell.dblclick();
 
@@ -119,11 +119,14 @@ test.describe.serial("Zip archives", () => {
     await page.getByRole("gridcell", { name: "2019", exact: true }).dblclick();
     await expect(page.getByRole("gridcell", { name: "photo_001.jpg", exact: true })).toBeVisible();
     await expect(page.getByRole("gridcell", { name: "inside", exact: true })).toHaveCount(0);
+
+    // Restore 2019.zip so subsequent tests in this worker still see it
+    await page.request.post("/api/actions/undo");
   });
 
   test("Extract + archive extracts a zip and moves it to the Drive Archive", async ({ page, enter }) => {
     await enter();
-    await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+    await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Google Drive" }).click();
     await page.getByRole("gridcell", { name: "Trips", exact: true }).dblclick();
 
     const zip2018 = page.getByRole("gridcell", { name: "2018.zip", exact: true });

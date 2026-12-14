@@ -184,7 +184,7 @@ def tagged_condition(tag_ids: list[int], alias: str = "m") -> tuple[str, list[in
     sql = (
         f"({m}.id IN (SELECT media_id FROM media_tag WHERE tag_id IN ({placeholders})) OR EXISTS ("
         "SELECT 1 FROM folder_tag ft JOIN folder f ON f.id = ft.folder_id "
-        f"WHERE ft.tag_id IN ({placeholders}) AND f.source = {m}.source AND f.local_folder_id IS {m}.local_folder_id "
+        f"WHERE ft.tag_id IN ({placeholders}) AND f.source = {m}.source "
         f"AND (f.rel_path = '' OR substr({m}.rel_path, 1, length(f.rel_path) + 1) = f.rel_path || '/')))"
     )
     return sql, [*tag_ids, *tag_ids]

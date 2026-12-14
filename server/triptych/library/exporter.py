@@ -20,14 +20,14 @@ from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 from PIL import Image, ImageOps
 
 from triptych.catalog.db import Connection, DatabaseError, transaction
 from triptych.config import normalize_host_path
-from triptych.contained import UnsafePathError, open_contained, open_contained_fd
+from triptych.contained import UnsafePathError
 from triptych.drive.client import DriveError, DriveNotFoundError
 from triptych.drive.downloader import FetchCancelledError, fetch_blob
 from triptych.drive.outbox import enqueue
@@ -270,8 +270,7 @@ def _lookup_media_source(services: Services, media_id: int) -> MediaSource:
     row = (
         services.catalog.conn()
         .execute(
-            "SELECT id, source, size_bytes, ext, blob_id, drive_file_id, local_folder_id, rel_path "
-            "FROM media WHERE id = ?",
+            "SELECT id, source, size_bytes, ext, blob_id, drive_file_id FROM media WHERE id = ?",
             (media_id,),
         )
         .fetchone()
@@ -285,50 +284,39 @@ def _lookup_media_source(services: Services, media_id: int) -> MediaSource:
         ext=str(row["ext"] or ""),
         blob_id=str(row["blob_id"]) if row["blob_id"] is not None else None,
         drive_file_id=str(row["drive_file_id"]) if row["drive_file_id"] is not None else None,
-        local_folder_id=int(row["local_folder_id"]) if row["local_folder_id"] is not None else None,
-        rel_path=str(row["rel_path"]) if row["rel_path"] is not None else None,
     )
 
 
 @contextmanager
 def open_media_stream(services: Services, media_id: int) -> Generator[BinaryIO]:
     src = _lookup_media_source(services, media_id)
-    if src.source == "drive":
-        if src.blob_id is not None and services.blobs is not None:
-            blobs = services.blobs
-            blob_id = src.blob_id
+    if src.blob_id is not None and services.blobs is not None:
+        blobs = services.blobs
+        blob_id = src.blob_id
 
-            def read_blob(start: int, length: int) -> bytes:
-                return blobs.read_range(blob_id, start, length)
+        def read_blob(start: int, length: int) -> bytes:
+            return blobs.read_range(blob_id, start, length)
 
-            raw = _RangeRawIO(src.size_bytes, read_blob)
-            with io.BufferedReader(raw, buffer_size=_IMAGE_BUFFER_BYTES) as reader:
-                yield reader
-            return
+        raw = _RangeRawIO(src.size_bytes, read_blob)
+        with io.BufferedReader(raw, buffer_size=_IMAGE_BUFFER_BYTES) as reader:
+            yield reader
+        return
 
-        if services.drive_reader is not None and src.drive_file_id is not None:
-            drive_reader = services.drive_reader
-            drive_file_id = src.drive_file_id
+    if services.drive_reader is not None and src.drive_file_id is not None:
+        drive_reader = services.drive_reader
+        drive_file_id = src.drive_file_id
 
-            def read_drive(start: int, length: int) -> bytes:
-                if length <= 0:
-                    return b""
-                return b"".join(drive_reader.read(drive_file_id, start, start + length - 1))
+        def read_drive(start: int, length: int) -> bytes:
+            if length <= 0:
+                return b""
+            return b"".join(drive_reader.read(drive_file_id, start, start + length - 1))
 
-            raw = _RangeRawIO(src.size_bytes, read_drive)
-            with io.BufferedReader(raw, buffer_size=_IMAGE_BUFFER_BYTES) as reader:
-                yield reader
-            return
+        raw = _RangeRawIO(src.size_bytes, read_drive)
+        with io.BufferedReader(raw, buffer_size=_IMAGE_BUFFER_BYTES) as reader:
+            yield reader
+        return
 
-        raise RuntimeError("Drive reader not available")
-
-    if src.local_folder_id is None or src.rel_path is None:
-        raise FileNotFoundError("Local media path not available")
-    root_obj = services.roots.get(src.local_folder_id)
-    if root_obj is None:
-        raise FileNotFoundError("Local root not available")
-    with open_contained(root_obj, src.rel_path) as opened, opened.reader() as fh:
-        yield fh
+    raise RuntimeError("Drive reader not available")
 
 
 @contextmanager
@@ -337,25 +325,13 @@ def _open_ffmpeg_input(
     src: MediaSource,
     range_server: MediaRangeServer,
 ) -> Generator[_FFmpegInput]:
-    if src.source == "drive":
-        if src.blob_id is not None and services.blobs is not None:
-            yield _FFmpegInput(range_server.register(src), None)
-            return
-        if services.drive_reader is not None and src.drive_file_id is not None:
-            yield _FFmpegInput(range_server.register(src), None)
-            return
-        raise RuntimeError("Drive reader not available")
-
-    if src.local_folder_id is None or src.rel_path is None:
-        raise FileNotFoundError("Local media path not available")
-    root = services.roots.get(src.local_folder_id)
-    if root is None:
-        raise FileNotFoundError("Local root not available")
-    opened = open_contained_fd(root, src.rel_path)
-    try:
-        yield _FFmpegInput("file:" + opened.proc_path, opened.fd)
-    finally:
-        os.close(opened.fd)
+    if src.blob_id is not None and services.blobs is not None:
+        yield _FFmpegInput(range_server.register(src), None)
+        return
+    if services.drive_reader is not None and src.drive_file_id is not None:
+        yield _FFmpegInput(range_server.register(src), None)
+        return
+    raise RuntimeError("Drive reader not available")
 
 
 def _run_subprocess(
@@ -1905,25 +1881,6 @@ def _export_location(services: Services, output_path: str | None) -> dict[str, A
             "media_id": row["id"] if row else None,
         }
     path = Path(output_path)
-    for lf_id, root in services.roots.items():
-        try:
-            rel = path.relative_to(root.path).as_posix()
-        except ValueError:
-            continue
-        parent = str(PurePosixPath(rel).parent)
-        media = conn.execute(
-            "SELECT id, folder_id FROM media WHERE local_folder_id = ? AND rel_path = ? AND status != 'missing'",
-            (lf_id, rel),
-        ).fetchone()
-        folder = conn.execute(
-            "SELECT id FROM folder WHERE local_folder_id = ? AND rel_path = ?", (lf_id, "" if parent == "." else parent)
-        ).fetchone()
-        return {
-            "file_name": path.name,
-            "destination": "local",
-            "folder_id": media["folder_id"] if media else (folder["id"] if folder else None),
-            "media_id": media["id"] if media else None,
-        }
     return {"file_name": path.name, "destination": "local", "folder_id": None, "media_id": None}
 
 

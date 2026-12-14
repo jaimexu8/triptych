@@ -23,7 +23,7 @@ from triptych.library.search_parser import (
     parse_query,
 )
 
-View = Literal["sources", "folder", "all", "recent", "important", "archive"]
+View = Literal["folder", "all", "recent", "important", "archive"]
 SortField = Literal[
     "name", "type", "modified", "size", "duration", "resolution", "aspect", "tags", "random", "taken", "importance"
 ]
@@ -43,7 +43,7 @@ SORT_FIELDS: tuple[SortField, ...] = (
 
 MEDIA_COLUMNS = (
     "m.id, m.name, m.type, m.ext, m.width, m.height, m.duration_ms, m.size_bytes, m.mtime, m.taken_at, "
-    "m.status, m.error, m.folder_id, m.local_folder_id, m.rel_path, m.tag_count, m.important_effective, m.source, "
+    "m.status, m.error, m.folder_id, m.rel_path, m.tag_count, m.important_effective, m.source, "
     f"m.sync_state, (t.id IS NOT NULL) AS has_thumb, {archived_media()} AS archived, {deferred_media()} AS defer_load, "
     "(m.content_hash IS NOT NULL AND (SELECT count(*) FROM media d "
     "WHERE d.content_hash = m.content_hash AND d.size_bytes = m.size_bytes AND d.status = 'ok' "
@@ -70,7 +70,7 @@ class UnknownFolderError(Exception):
 
 @dataclass(frozen=True)
 class BrowseQuery:
-    view: View = "sources"
+    view: View = "all"
     folder_id: int | None = None
     flat: bool = False
     sort: SortField = "name"
@@ -121,7 +121,7 @@ def folder_order(sort: SortField, desc: bool) -> str:
 
 
 def _folder_row(conn: Connection, folder_id: int) -> Row:
-    row = conn.execute("SELECT id, source, local_folder_id, rel_path FROM folder WHERE id = ?", (folder_id,)).fetchone()
+    row = conn.execute("SELECT id, source, rel_path FROM folder WHERE id = ?", (folder_id,)).fetchone()
     if row is None:
         raise UnknownFolderError(folder_id)
     return row
@@ -139,10 +139,7 @@ def subtree_media(folder: Row) -> tuple[str, tuple[object, ...]]:
     rel = folder["rel_path"]
     if not is_archived_path(folder["source"], rel):
         visible = f"{visible} AND NOT {archived_media()}"
-    if folder["source"] == "drive":
-        scope: tuple[str, tuple[object, ...]] = ("m.source = 'drive'", ())
-    else:
-        scope = ("m.source = 'local' AND m.local_folder_id = ?", (folder["local_folder_id"],))
+    scope: tuple[str, tuple[object, ...]] = ("m.source = ?", (folder["source"],))
     if not rel:
         return f"{visible} AND {scope[0]}", scope[1]
     return f"{visible} AND {scope[0]} AND m.rel_path >= ? AND m.rel_path < ?", (*scope[1], rel + "/", rel + "0")
@@ -152,9 +149,7 @@ def _media_where(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, .
     visible = "m.status != 'missing'"
     active = f"{visible} AND NOT {archived_media()}"
     base: tuple[str, tuple[object, ...]] | None
-    if q.search and q.view == "sources":
-        base = (f"{active} AND m.type IN ('image', 'video', 'pdf')", ())
-    elif q.view in ("sources", "archive"):
+    if q.view == "archive":
         base = None
     elif q.view == "all":
         base = (f"{active} AND m.type IN ('image', 'video', 'pdf')", ())
@@ -249,7 +244,7 @@ def _folder_search_match(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[o
     # immediate parent of matching media (plus name/tag hits) to avoid flooding roots.
     if q.view == "folder":
         scope = (
-            "m.source = f.source AND (f.source = 'drive' OR m.local_folder_id IS f.local_folder_id) "
+            "m.source = f.source "
             "AND (f.rel_path = '' OR (m.rel_path >= f.rel_path || '/' AND m.rel_path < f.rel_path || '0'))"
         )
         media_exists = (
@@ -268,8 +263,6 @@ def _folder_search_match(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[o
 def _folder_scope(q: BrowseQuery) -> tuple[str, tuple[object, ...]] | None:
     if q.view == "important":
         return f"f.important = 1 AND NOT {archived_folder()}", ()
-    if q.view == "sources":
-        return "f.parent_id IS NULL AND f.source = 'local'", ()
     if q.view == "folder" and not q.flat:
         return "f.parent_id = ? AND NOT (f.source = 'drive' AND f.rel_path = ?)", (q.folder_id, ARCHIVE_NAME)
     if q.view == "all" and q.search:
@@ -328,13 +321,13 @@ def _folder_rows(conn: Connection, q: BrowseQuery, offset: int, limit: int) -> l
         return []
     order_sql, order_params = _folder_order_sql(q)
     sql = (
-        "SELECT f.id, f.name, f.rel_path, f.local_folder_id, lf.state AS source_state, "
+        "SELECT f.id, f.name, f.rel_path, "
         "(f.important = 1 OR EXISTS (SELECT 1 FROM folder a WHERE a.important = 1 AND a.source = f.source "
-        "AND a.local_folder_id IS f.local_folder_id AND a.id != f.id "
+        "AND a.id != f.id "
         "AND (a.rel_path = '' OR substr(f.rel_path, 1, length(a.rel_path) + 1) = a.rel_path || '/'))) AS important, "
         "(SELECT count(*) FROM folder_tag ft WHERE ft.folder_id = f.id) AS tag_count "
         "FROM folder f "
-        f"LEFT JOIN local_folder lf ON lf.id = f.local_folder_id WHERE {fw[0]} "
+        f"WHERE {fw[0]} "
         f"ORDER BY {order_sql} LIMIT ? OFFSET ?"
     )
     return conn.execute(sql, (*fw[1], *order_params, limit, offset)).fetchall()
@@ -359,7 +352,7 @@ def media_item(row: Row) -> dict[str, object]:
         "folder_id": row["folder_id"],
         "tag_count": row["tag_count"],
         "important": bool(row["important_effective"]),
-        "location": "local" if row["source"] == "local" else (row["sync_state"] or "cloud"),
+        "location": row["sync_state"] or "cloud",
         "has_thumb": bool(row["has_thumb"]),
         "is_duplicate": bool(row["is_duplicate"]),
         "archived": bool(row["archived"]),
@@ -373,7 +366,7 @@ def folder_item(row: Row) -> dict[str, object]:
         "key": f"f:{row['id']}",
         "id": row["id"],
         "name": row["name"],
-        "unavailable": row["source_state"] == "unavailable",
+        "unavailable": False,
         "important": bool(row["important"]),
         "tag_count": int(row["tag_count"]),
     }
@@ -528,9 +521,9 @@ def folder_preview(conn: Connection, folder_id: int, samples: int = 9) -> Folder
         picks = [media_item(r) for r in rows]
     archived = "" if is_archived_path(folder["source"], rel) else f" AND NOT {archived_folder()}"
     subfolders = conn.execute(
-        "SELECT count(*) FROM folder f WHERE f.source = ? AND f.local_folder_id IS ? AND f.rel_path != ? "
+        "SELECT count(*) FROM folder f WHERE f.source = ? AND f.rel_path != ? "
         f"AND (? = '' OR (f.rel_path >= ? AND f.rel_path < ?)){archived}",
-        (folder["source"], folder["local_folder_id"], rel, rel, rel + "/", rel + "0"),
+        (folder["source"], rel, rel, rel + "/", rel + "0"),
     ).fetchone()[0]
     return {
         "samples": picks,

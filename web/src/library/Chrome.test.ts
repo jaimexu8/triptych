@@ -5,7 +5,6 @@ import type { BatchJob } from "./types";
 describe("isLibraryView", () => {
   it("returns true for library browsing views", () => {
     const libraryViews: Place[] = [
-      "sources",
       "folder",
       "all",
       "recent",

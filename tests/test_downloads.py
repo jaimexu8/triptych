@@ -8,8 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import FakeClock, index_all
-from test_api import setup_library
+from conftest import PASSPHRASE, FakeClock, index_all
 from test_drive_api import drive_media
 from triptych.api.app import create_app
 from triptych.config import Config
@@ -19,15 +18,20 @@ from triptych.session import AppState
 
 
 @pytest.fixture
-def client(config: Config, state: AppState, library: Path) -> Generator[TestClient]:
-    with TestClient(create_app(config, state), base_url="http://127.0.0.1") as c:
-        setup_library(c, library)
-        index_all(state)
+def client(config: Config, clock: FakeClock, library: Path) -> Generator[TestClient]:
+    fake = FakeDrive()
+    fake.seed(library)
+    st = AppState(config, clock=clock, start_background=False, drive=fake)
+    with TestClient(create_app(config, st), base_url="http://127.0.0.1") as c:
+        assert c.get("/api/enter", params={"t": "test-token"}, follow_redirects=False).status_code == 303
+        assert c.post("/api/setup", json={"passphrase": PASSPHRASE}).status_code == 204
+        index_all(st)
         yield c
+    st.lock()
 
 
 def _folder(client: TestClient, name: str) -> int:
-    root = client.get("/api/browse", params={"view": "sources"}).json()["items"][0]["id"]
+    root = client.get("/api/drive").json()["root_folder_id"]
     items = client.get("/api/browse", params={"view": "folder", "folder_id": root}).json()["items"]
     return next(i["id"] for i in items if i["kind"] == "folder" and i["name"] == name)
 

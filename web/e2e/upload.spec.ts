@@ -32,7 +32,7 @@ async function dropFiles(page: Page, selector: string, files: FakeFile[]) {
 
 async function openLocal(page: Page, enter: () => Promise<void>) {
   await enter();
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Google Drive" }).click();
 }
 
 async function undoFromToast(page: Page, message: RegExp) {

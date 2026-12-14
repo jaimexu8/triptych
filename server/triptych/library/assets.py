@@ -12,7 +12,6 @@ from typing import Literal
 
 from triptych.blobs import BlobStore
 from triptych.catalog.db import Catalog, Row, transaction
-from triptych.contained import OpenedFile, SourceRoot, UnsafePathError, open_contained, open_contained_fd
 from triptych.drive.client import DriveClient, DriveError
 from triptych.drive.reader import DriveReader
 from triptych.jobs import ExpectedJobError, Priority, WorkQueue
@@ -33,7 +32,7 @@ BACKGROUND: dict[AssetKind, Priority] = {
 
 
 def local_copy(alias: str = "m") -> str:
-    return f"({alias}.source = 'local' OR {alias}.blob_id IS NOT NULL)"
+    return f"({alias}.blob_id IS NOT NULL)"
 
 
 @dataclass(frozen=True)
@@ -52,7 +51,6 @@ class Asset:
 class _VideoReaders:
     blobs: BlobStore | None
     drive_reader: DriveReader | None
-    roots: dict[int, SourceRoot]
 
 
 @dataclass(frozen=True)
@@ -77,7 +75,6 @@ class Assets:
         *,
         work: WorkQueue,
         transcode: Lane,
-        roots: dict[int, SourceRoot],
         reel_settings: Callable[[], ReelSettings],
         on_change: Callable[[], None],
         drive: DriveClient | None = None,
@@ -91,30 +88,12 @@ class Assets:
         self._blobs = blobs
         self._work = work
         self._transcode = transcode
-        self._roots = roots
         self._reel_settings = reel_settings
         self._on_change = on_change
 
     def set_drive(self, drive: DriveClient | None, drive_reader: DriveReader | None) -> None:
         self._drive = drive
         self._drive_reader = drive_reader
-
-    def _source(self, media_id: int) -> tuple[SourceRoot, str, Row] | None:
-        row = (
-            self._catalog.conn()
-            .execute(
-                "SELECT local_folder_id, rel_path, type, ext, mtime, size_bytes, duration_ms, status "
-                "FROM media WHERE id = ?",
-                (media_id,),
-            )
-            .fetchone()
-        )
-        if row is None or row["local_folder_id"] is None:
-            return None
-        root = self._roots.get(int(row["local_folder_id"]))
-        if root is None:
-            return None
-        return root, str(row["rel_path"]), row
 
     def _fresh_meta(self, kind: AssetKind) -> dict[str, object]:
         if kind == "reel":
@@ -179,60 +158,19 @@ class Assets:
     def _generate(self, media_id: int, kind: AssetKind) -> bool:
         if self.get_blob(media_id, kind) is not None:
             return True
-        source = self._source(media_id)
-        if source is None:
-            if kind == "thumb" and not self._has_file_blob(media_id) and self._drive_thumbnail(media_id):
-                return True
-            if kind in ("thumb", "display") and self._drive_image(media_id, kind):
-                return True
-            if kind == "thumb" and self._drive_video_thumb(media_id):
-                return True
-            if kind == "thumb" and self._drive_pdf_thumb(media_id):
-                return True
-            if kind == "proxy" and self._drive_video_proxy(media_id):
-                return True
-            if kind == "reel" and self._drive_video_reel(media_id):
-                return True
-            raise NotGeneratedError("media is not available locally")
-        root, rel, row = source
-
-        def opener() -> OpenedFile:
-            return open_contained_fd(root, rel)
-
-        meta = self._fresh_meta(kind)
-        mtime, size = int(row["mtime"]), int(row["size_bytes"])
-        duration_ms: int | None = row["duration_ms"]
-        try:
-            if kind == "thumb":
-                if row["type"] == "image":
-                    with open_contained(root, rel) as opened, opened.reader() as src:
-                        data = imaging.thumbnail(src)
-                elif row["type"] == "video":
-                    data = video.poster(opener, duration_ms)
-                elif row["type"] == "pdf":
-                    with open_contained(root, rel) as opened, opened.reader() as src:
-                        data = pdf.thumbnail(src)
-                else:
-                    raise NotGeneratedError("no thumbnail for this type")
-            elif kind == "display":
-                with open_contained(root, rel) as opened, opened.reader() as src:
-                    data = imaging.display_copy(src)
-            elif kind == "proxy":
-                if row["type"] != "video":
-                    raise NotGeneratedError("no proxy for this type")
-                with self._transcode.slot():
-                    data = video.transcode_proxy(opener, duration_ms)
-            else:
-                clips = self._reel_clips(duration_ms, meta)
-                data = video.reel(opener, clips)
-        except (UnsafePathError, OSError) as exc:
-            raise NotGeneratedError(f"source refused ({type(exc).__name__})") from exc
-        except (imaging.ImageUnreadableError, video.VideoError, pdf.PdfError) as exc:
-            if kind == "thumb":
-                self._mark_unreadable(media_id, exc)
-            raise NotGeneratedError(str(exc)) from exc
-        self._store(media_id, kind, data, meta, (mtime, size))
-        return True
+        if kind == "thumb" and not self._has_file_blob(media_id) and self._drive_thumbnail(media_id):
+            return True
+        if kind in ("thumb", "display") and self._drive_image(media_id, kind):
+            return True
+        if kind == "thumb" and self._drive_video_thumb(media_id):
+            return True
+        if kind == "thumb" and self._drive_pdf_thumb(media_id):
+            return True
+        if kind == "proxy" and self._drive_video_proxy(media_id):
+            return True
+        if kind == "reel" and self._drive_video_reel(media_id):
+            return True
+        raise NotGeneratedError("media is not available")
 
     def _reel_clips(self, duration_ms: int | None, meta: dict[str, object]) -> list[video.ReelClip]:
         settings = self._reel_settings()
@@ -392,10 +330,8 @@ class Assets:
             ext=str(row["ext"] or ""),
             blob_id=blob_id,
             drive_file_id=str(row["drive_file_id"]),
-            local_folder_id=None,
-            rel_path=None,
         )
-        readers = _VideoReaders(self._file_blobs, self._drive_reader, self._roots)
+        readers = _VideoReaders(self._file_blobs, self._drive_reader)
         with MediaRangeServer(readers) as server:
             yield server.register(src)
 

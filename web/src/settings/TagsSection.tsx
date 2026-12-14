@@ -1,11 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
-import { Star } from "lucide-react";
+import { GripVertical, Star } from "lucide-react";
 import { getJson, send } from "../api";
 import { ConfirmModal } from "../library/FileModals";
-import { tagChildren, tagDescendants, tagDisplayPath } from "../library/tagTree";
+import { canReparentTag, TAG_DRAG_TYPE, tagChildren, tagDescendants, tagDisplayPath } from "../library/tagTree";
 import type { Tag } from "../library/types";
 
 const SLOTS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+
+function normalizeHexColor(value: string | null | undefined): string {
+  return value && HEX_COLOR.test(value) ? value : "#df3c85";
+}
+
+function readDraggedTagId(dt: DataTransfer, fallback: number | null): number | null {
+  const raw = dt.getData(TAG_DRAG_TYPE);
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  }
+  return fallback;
+}
 
 interface Confirm {
   title: string;
@@ -55,33 +69,50 @@ export function TagsSection({ onChanged }: { onChanged: () => void }) {
   const [tags, setTags] = useState<Tag[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [draggingId, setDraggingId] = useState<number | null>(null);
+  const [dropTarget, setDropTarget] = useState<number | "root" | null>(null);
 
-  const load = useCallback(() => {
-    void getJson<{ tags: Tag[] }>("/api/tags").then((r) => {
-      setTags(r.tags);
-    });
+  const load = useCallback(async () => {
+    const r = await getJson<{ tags: Tag[] }>("/api/tags");
+    setTags(r.tags);
   }, []);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    let cancelled = false;
+    void getJson<{ tags: Tag[] }>("/api/tags").then((r) => {
+      if (!cancelled) setTags(r.tags);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  const change = async (request: Promise<unknown>, done: string) => {
+  const change = async (run: () => Promise<unknown>, done: string): Promise<{ ok: boolean; error?: string }> => {
     try {
-      await request;
-      setMessage(done);
-      load();
+      await run();
+      await load();
       onChanged();
-      return true;
+      setMessage({ text: done });
+      return { ok: true };
     } catch (err: unknown) {
-      setMessage(errorText(err));
-      return false;
+      const text = errorText(err);
+      setMessage({ text, error: true });
+      return { ok: false, error: text };
     }
   };
 
+  const moveTag = async (tagId: number, parentId: number | null) => {
+    if (!canReparentTag(tags, tagId, parentId)) return;
+    const dragged = tags.find((t) => t.id === tagId);
+    const parent = parentId === null ? null : (tags.find((t) => t.id === parentId) ?? null);
+    const label = parent ? `Moved ${dragged?.name ?? "tag"} under ${parent.name}` : `Moved ${dragged?.name ?? "tag"} to top level`;
+    await change(() => send("PATCH", `/api/tags/${String(tagId)}`, { parent_id: parentId ?? 0 }), label);
+  };
+
   const selected = selectedId === null ? null : (tags.find((t) => t.id === selectedId) ?? null);
+  const draggingTag = draggingId === null ? null : (tags.find((t) => t.id === draggingId) ?? null);
 
   const deleteTag = (t: Tag) => {
     const childCount = tagChildren(tags, t.id).length;
@@ -95,7 +126,7 @@ export function TagsSection({ onChanged }: { onChanged: () => void }) {
             : "No files use this tag.",
         confirmLabel: "Delete tag",
         onConfirm: () => {
-          void change(send("DELETE", `/api/tags/${String(t.id)}`), `Deleted tag ${t.name}`);
+          void change(() => send("DELETE", `/api/tags/${String(t.id)}`), `Deleted tag ${t.name}`);
           setEditing(null);
           if (selectedId === t.id) setSelectedId(null);
         },
@@ -108,7 +139,7 @@ export function TagsSection({ onChanged }: { onChanged: () => void }) {
       confirmLabel: "Delete with children",
       onConfirm: () => {
         void change(
-          send("DELETE", `/api/tags/${String(t.id)}?mode=delete_children`),
+          () => send("DELETE", `/api/tags/${String(t.id)}?mode=delete_children`),
           `Deleted tag ${t.name} and children`,
         );
         setEditing(null);
@@ -118,7 +149,7 @@ export function TagsSection({ onChanged }: { onChanged: () => void }) {
         label: "Move children up",
         onClick: () => {
           void change(
-            send("DELETE", `/api/tags/${String(t.id)}?mode=reparent_children`),
+            () => send("DELETE", `/api/tags/${String(t.id)}?mode=reparent_children`),
             `Deleted tag ${t.name}`,
           );
           setEditing(null);
@@ -132,19 +163,28 @@ export function TagsSection({ onChanged }: { onChanged: () => void }) {
     const kids = tagChildren(tags, t.id);
     const count = t.total_count ?? t.media_count;
     const direct = t.direct_count ?? t.media_count;
+    const isDragging = draggingId === t.id;
+    const isDropOver = dropTarget === t.id;
     return (
       <div key={t.id} className="tag-group" style={{ marginLeft: depth === 0 ? 0 : 16 }}>
         {editing === t.id ? (
           <TagEditor
+            key={t.id}
             tag={t}
             tags={tags}
             onCancel={() => {
               setEditing(null);
             }}
             onSave={async (changes, slot) => {
-              const requests: Promise<unknown>[] = [send("PATCH", `/api/tags/${String(t.id)}`, changes)];
-              if (slot !== t.pinned_slot) requests.push(send("POST", "/api/tags/pinned", { tag_id: t.id, slot }));
-              if (await change(Promise.all(requests), `Saved tag ${t.name}`)) setEditing(null);
+              const nextName = typeof changes.name === "string" && changes.name.trim() ? changes.name.trim() : t.name;
+              const result = await change(async () => {
+                await send("PATCH", `/api/tags/${String(t.id)}`, changes);
+                if (slot !== t.pinned_slot) {
+                  await send("POST", "/api/tags/pinned", { tag_id: t.id, slot });
+                }
+              }, `Saved tag ${nextName}`);
+              if (result.ok) setEditing(null);
+              return result;
             }}
             onMerge={(targetId) => {
               const target = tags.find((x) => x.id === targetId);
@@ -154,7 +194,7 @@ export function TagsSection({ onChanged }: { onChanged: () => void }) {
                 confirmLabel: "Merge",
                 onConfirm: () => {
                   void change(
-                    send("POST", `/api/tags/${String(t.id)}/merge`, { target_tag_id: targetId }),
+                    () => send("POST", `/api/tags/${String(t.id)}/merge`, { target_tag_id: targetId }),
                     `Merged ${t.name} into ${target?.name ?? ""}`,
                   );
                   setEditing(null);
@@ -167,10 +207,49 @@ export function TagsSection({ onChanged }: { onChanged: () => void }) {
             }}
           />
         ) : (
-          <div className={`tag-group-head${selectedId === t.id ? " selected" : ""}`}>
+          <div
+            className={`tag-group-head${selectedId === t.id ? " selected" : ""}${isDragging ? " tag-row-dragging" : ""}${isDropOver ? " drop-over" : ""}`}
+            data-tag-id={t.id}
+            draggable
+            onDragStart={(e) => {
+              e.stopPropagation();
+              e.dataTransfer.setData(TAG_DRAG_TYPE, String(t.id));
+              e.dataTransfer.setData("text/plain", String(t.id));
+              e.dataTransfer.effectAllowed = "move";
+              setDraggingId(t.id);
+              setDropTarget(null);
+            }}
+            onDragOver={(e) => {
+              if (draggingId === null || !canReparentTag(tags, draggingId, t.id)) return;
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = "move";
+              if (dropTarget !== t.id) setDropTarget(t.id);
+            }}
+            onDragLeave={(e) => {
+              if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+              if (dropTarget === t.id) setDropTarget(null);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const sourceId = readDraggedTagId(e.dataTransfer, draggingId);
+              setDraggingId(null);
+              setDropTarget(null);
+              if (sourceId !== null) void moveTag(sourceId, t.id);
+            }}
+            onDragEnd={() => {
+              setDraggingId(null);
+              setDropTarget(null);
+            }}
+          >
+            <span className="tag-drag-handle" aria-hidden="true" title="Drag onto another tag to nest">
+              <GripVertical size={14} strokeWidth={1.5} />
+            </span>
             <button
               type="button"
               className="ghost"
+              draggable
               aria-pressed={selectedId === t.id}
               onClick={() => {
                 setSelectedId((cur) => (cur === t.id ? null : t.id));
@@ -215,24 +294,48 @@ export function TagsSection({ onChanged }: { onChanged: () => void }) {
     <section aria-labelledby="tags">
       <h2 id="tags">Tags</h2>
       <p className="muted">
-        Tags nest under other tags. Names are unique across the vault. Click to select a parent for new tags; double-click or Edit
-        to change one. Path form: People/Family/Alice.
+        Tags nest under other tags. Names are unique across the vault. Drag tags onto each other to nest them, click to select a
+        parent for new tags, or double-click / Edit to change one.
       </p>
       {message && (
-        <p role="status" style={{ color: "var(--hl)" }}>
-          {message}
+        <p role={message.error ? "alert" : "status"} style={{ color: message.error ? "var(--danger)" : "var(--hl)" }}>
+          {message.text}
         </p>
       )}
       <div className="tag-tree">
         {roots.map((t) => renderNode(t, 0))}
         {tags.length === 0 && <p className="muted">No tags yet.</p>}
       </div>
+      {draggingTag?.parent_id != null && (
+        <div
+          className={`tag-drop-root${dropTarget === "root" ? " drop-over" : ""}`}
+          onDragOver={(e) => {
+            if (!canReparentTag(tags, draggingTag.id, null)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+            if (dropTarget !== "root") setDropTarget("root");
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+            if (dropTarget === "root") setDropTarget(null);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            const sourceId = readDraggedTagId(e.dataTransfer, draggingId);
+            setDraggingId(null);
+            setDropTarget(null);
+            if (sourceId !== null) void moveTag(sourceId, null);
+          }}
+        >
+          Drop here to move to top level
+        </div>
+      )}
       <NewTagForm
         key={selected?.id ?? "root"}
         tags={tags}
         defaultParentId={selected?.id ?? null}
         parentHint={selected ? `Under ${selected.name}` : "Top level"}
-        onCreate={(body) => change(send("POST", "/api/tags", body), `Created tag ${body.name}`)}
+        onCreate={async (body) => (await change(() => send("POST", "/api/tags", body), `Created tag ${body.name}`)).ok}
       />
       {confirm && (
         <ConfirmModal
@@ -257,33 +360,49 @@ function TagEditor({
 }: {
   tag: Tag;
   tags: Tag[];
-  onSave: (changes: Record<string, unknown>, slot: number | null) => Promise<void>;
+  onSave: (changes: Record<string, unknown>, slot: number | null) => Promise<{ ok: boolean; error?: string }>;
   onCancel: () => void;
   onMerge: (targetId: number) => void;
   onDelete: () => void;
 }) {
   const [name, setName] = useState(tag.name);
   const [parentId, setParentId] = useState(tag.parent_id);
-  const [color, setColor] = useState(tag.custom_color ?? "");
+  const [color, setColor] = useState(tag.custom_color ? normalizeHexColor(tag.custom_color) : "");
   const [slot, setSlot] = useState(tag.pinned_slot);
   const [exclusive, setExclusive] = useState(Boolean(tag.exclusive));
   const [implies, setImplies] = useState(tag.implies_important);
   const [mergeTarget, setMergeTarget] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async () => {
+    const trimmed = name.trim();
+    if (!trimmed || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await onSave(
+        {
+          name: trimmed,
+          parent_id: parentId ?? 0,
+          color,
+          exclusive,
+          implies_important: implies,
+        },
+        slot,
+      );
+      if (!result.ok) setError(result.error ?? "Couldn't save tag.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <form
       className="tag-editor"
       onSubmit={(e) => {
         e.preventDefault();
-        void onSave(
-          {
-            name,
-            parent_id: parentId ?? 0,
-            color,
-            exclusive,
-            implies_important: implies,
-          },
-          slot,
-        );
+        void submit();
       }}
     >
       <input
@@ -292,6 +411,7 @@ function TagEditor({
         autoFocus
         onChange={(e) => {
           setName(e.target.value);
+          if (error) setError(null);
         }}
       />
       <ParentSelect
@@ -306,7 +426,7 @@ function TagEditor({
           type="checkbox"
           checked={color !== ""}
           onChange={(e) => {
-            setColor(e.target.checked ? (tag.color ?? "#df3c85") : "");
+            setColor(e.target.checked ? normalizeHexColor(tag.color) : "");
           }}
         />
         Own color
@@ -315,7 +435,7 @@ function TagEditor({
         <input
           type="color"
           aria-label="Tag color"
-          value={color}
+          value={normalizeHexColor(color)}
           onChange={(e) => {
             setColor(e.target.value);
           }}
@@ -356,11 +476,16 @@ function TagEditor({
         <Star size={12} strokeWidth={1.75} fill="currentColor" style={{ color: "var(--hl)" }} aria-hidden="true" />
         Implies Favorite
       </label>
+      {error && (
+        <p className="tag-editor-error" role="alert">
+          {error}
+        </p>
+      )}
       <div className="tag-editor-actions">
-        <button type="submit" className="primary" disabled={!name.trim()}>
-          Save
+        <button type="submit" className="primary" disabled={!name.trim() || saving}>
+          {saving ? "Saving…" : "Save"}
         </button>
-        <button type="button" onClick={onCancel}>
+        <button type="button" disabled={saving} onClick={onCancel}>
           Cancel
         </button>
         <select
@@ -381,14 +506,14 @@ function TagEditor({
         </select>
         <button
           type="button"
-          disabled={mergeTarget === null}
+          disabled={mergeTarget === null || saving}
           onClick={() => {
             if (mergeTarget !== null) onMerge(mergeTarget);
           }}
         >
           Merge
         </button>
-        <button type="button" className="danger" onClick={onDelete}>
+        <button type="button" className="danger" disabled={saving} onClick={onDelete}>
           Delete
         </button>
       </div>

@@ -24,7 +24,7 @@ test.afterEach(async ({ page }) => {
 
 async function openParis(page: Page, enter: () => Promise<void>) {
   await enter();
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Google Drive" }).click();
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
 }
 

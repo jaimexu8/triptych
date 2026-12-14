@@ -64,9 +64,8 @@ def list_duplicate_groups(conn: Connection) -> list[DuplicateGroup]:
         copies_rows = conn.execute(
             f"""
             SELECT m.id, m.name, m.rel_path, m.source, m.mtime, m.size_bytes,
-                   m.important_effective, m.folder_id, lf.host_path
+                   m.important_effective, m.folder_id
             FROM media m
-            LEFT JOIN local_folder lf ON lf.id = m.local_folder_id
             WHERE m.content_hash = ? AND m.size_bytes = ? AND m.status = 'ok' AND NOT {archived_media()}
             ORDER BY m.id ASC
             """,
@@ -81,16 +80,14 @@ def list_duplicate_groups(conn: Connection) -> list[DuplicateGroup]:
                 (mid,),
             ).fetchall()
             tag_names = [str(tr["name"]) for tr in tag_rows]
-            host_path = cr["host_path"] or ""
-            rel = cr["rel_path"] or cr["name"]
-            full_path = f"{host_path}/{rel}".lstrip("/") if host_path else str(rel)
+            rel = str(cr["rel_path"] or cr["name"])
 
             copies.append(
                 DuplicateCopy(
                     id=mid,
                     name=str(cr["name"]),
-                    path=full_path,
-                    rel_path=str(cr["rel_path"] or cr["name"]),
+                    path=rel,
+                    rel_path=rel,
                     source=str(cr["source"]),
                     mtime=int(cr["mtime"] or 0),
                     size_bytes=int(cr["size_bytes"]),
@@ -140,7 +137,7 @@ def resolve_duplicate_group(
         if missing_tags:
             before_tags = sorted(current_tags)
             after_tags = sorted(current_tags | set(missing_tags))
-            tags.assign_tags(conn, [keep_id], missing_tags, services.folder_stores)
+            tags.assign_tags(conn, [keep_id], missing_tags)
             with transaction(conn):
                 actions.log_action(
                     conn,

@@ -27,8 +27,8 @@ function makePdf(pages: number, width = 612, height = 792): Buffer {
 }
 
 async function parisId(page: Page): Promise<number> {
-  const sources = (await (await page.request.get("/api/browse?view=sources")).json()) as { items: { id: number }[] };
-  const root = sources.items[0]?.id ?? 0;
+  const drive = (await (await page.request.get("/api/drive")).json()) as { root_folder_id: number | null };
+  const root = drive.root_folder_id ?? 0;
   const items = (await (await page.request.get(`/api/browse?view=folder&folder_id=${String(root)}`)).json()) as {
     items: { id: number; kind: string; name: string }[];
   };
@@ -58,7 +58,7 @@ test("a multi-page pdf scrolls in the viewer and beside other media", async ({ p
 async function viewPdf(page: Page) {
   await page.request.put("/api/settings", { data: { focus_info_visible: false, sort_field: "name", sort_desc: false } });
   await page.reload();
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Google Drive" }).click();
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
   await page.getByRole("gridcell", { name: "a-guide.pdf", exact: true }).dblclick();
 
@@ -129,3 +129,64 @@ async function browseTags(page: Page) {
   await sidebar.getByRole("button", { name: "Tags", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Tags" }).getByRole("button", { name: /^France/ })).toBeVisible();
 }
+
+test("tag editor saves changes and drag-and-drop reparents tags in settings and sidebar modal", async ({ page, enter }) => {
+  await enter();
+  const makeTag = async (name: string) => {
+    const res = await page.request.post("/api/tags", { data: { name } });
+    expect(res.ok()).toBe(true);
+    return ((await res.json()) as { id: number }).id;
+  };
+  const alphaId = await makeTag("Alpha");
+  const betaId = await makeTag("Beta");
+  const gammaId = await makeTag("Gamma");
+  try {
+    const sidebar = page.getByRole("navigation", { name: "Library" });
+    await sidebar.getByRole("button", { name: "Settings" }).click();
+
+    const tagsRegion = page.getByRole("region", { name: "Tags" });
+    const alphaRow = tagsRegion.locator(`.tag-group-head[data-tag-id="${String(alphaId)}"]`);
+    await expect(alphaRow).toBeVisible();
+    await alphaRow.getByRole("button", { name: "Edit" }).click();
+
+    const editor = tagsRegion.locator("form.tag-editor");
+    await editor.getByLabel("Tag name", { exact: true }).fill("AlphaRenamed");
+    await editor.getByLabel("Pinned slot").selectOption("3");
+    await editor.getByRole("button", { name: "Save" }).click();
+
+    await expect(tagsRegion.getByRole("status")).toHaveText("Saved tag AlphaRenamed");
+    await expect(editor).toHaveCount(0);
+    await expect(tagsRegion.locator(`.tag-group-head[data-tag-id="${String(alphaId)}"]`)).toContainText("AlphaRenamed");
+    await expect(tagsRegion.locator(`.tag-group-head[data-tag-id="${String(alphaId)}"] kbd`)).toHaveText("3");
+
+    const betaRow = tagsRegion.locator(`.tag-group-head[data-tag-id="${String(betaId)}"]`);
+    await betaRow.dragTo(tagsRegion.locator(`.tag-group-head[data-tag-id="${String(alphaId)}"]`));
+    await expect(tagsRegion.getByRole("status")).toHaveText("Moved Beta under AlphaRenamed");
+
+    await expect
+      .poll(async () => {
+        const res = (await (await page.request.get("/api/tags")).json()) as { tags: { id: number; path: string }[] };
+        return res.tags.find((t) => t.id === betaId)?.path;
+      })
+      .toBe("AlphaRenamed/Beta");
+
+    await sidebar.getByRole("button", { name: "Tags", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Tags" });
+    const modalGamma = dialog.locator(`.tag-browser-row[data-tag-id="${String(gammaId)}"]`);
+    const modalAlpha = dialog.locator(`.tag-browser-row[data-tag-id="${String(alphaId)}"]`);
+    await expect(modalGamma).toBeVisible();
+    await modalGamma.dragTo(modalAlpha);
+
+    await expect
+      .poll(async () => {
+        const res = (await (await page.request.get("/api/tags")).json()) as { tags: { id: number; path: string }[] };
+        return res.tags.find((t) => t.id === gammaId)?.path;
+      })
+      .toBe("AlphaRenamed/Gamma");
+    await expect(dialog.locator(`.tag-browser-row[data-tag-id="${String(gammaId)}"]`)).toBeVisible();
+  } finally {
+    for (const id of [gammaId, betaId, alphaId]) {
+      await page.request.delete(`/api/tags/${String(id)}`);
+    }
+  }
+});

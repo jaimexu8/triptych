@@ -110,7 +110,7 @@ fingerprint() {
     hash_files "${deps[@]}"
   else
     deps+=(compose.serve.yaml)
-    hash_files "${deps[@]}" server web/src web/index.html web/vite.config.ts web/tsconfig.json
+    hash_files "${deps[@]}" server web/src web/public web/index.html web/vite.config.ts web/tsconfig.json
   fi
 }
 

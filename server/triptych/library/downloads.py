@@ -73,7 +73,7 @@ _MEDIA_COLUMNS = "m.id, m.name, m.rel_path, m.source, m.blob_id, m.size_bytes, m
 
 
 def _folder_name(row: Row) -> str:
-    parts = _safe_parts(str(row["name"] or "")) or _safe_parts(str(row["host_path"] or "").rstrip("/"))[-1:]
+    parts = _safe_parts(str(row["name"] or ""))
     return "_".join(parts) or "folder"
 
 
@@ -85,8 +85,7 @@ def plan(conn: Connection, media_ids: Iterable[int], folder_ids: Iterable[int]) 
 
     for folder_id in dict.fromkeys(folder_ids):
         folder = conn.execute(
-            "SELECT f.id, f.name, f.source, f.local_folder_id, f.rel_path, lf.host_path FROM folder f "
-            "LEFT JOIN local_folder lf ON lf.id = f.local_folder_id WHERE f.id = ?",
+            "SELECT f.id, f.name, f.source, f.rel_path FROM folder f WHERE f.id = ?",
             (folder_id,),
         ).fetchone()
         if folder is None:

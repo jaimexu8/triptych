@@ -182,6 +182,41 @@ def test_drive_trash_list_restore_and_delete_forever(api: tuple[TestClient, AppS
     assert drive_id not in {f.id for f in drive.list_all()}
 
 
+def test_drive_trash_thumbnails_and_file_preview(api: tuple[TestClient, AppState], drive: FakeDrive) -> None:
+    client, state = api
+    srv = state.services()
+    assert srv.drive_outbox is not None
+    status = client.post("/api/drive/sync").json()
+    top = client.get("/api/browse", params={"view": "folder", "folder_id": status["root_folder_id"]}).json()
+    square = next(i for i in top["items"] if i["name"] == "square.png")
+    live_id = next(f.id for f in drive.list_all() if f.name == "square.png")
+
+    assert client.get(f"/api/trash/drive/{live_id}/file").status_code == 404
+
+    assert client.post("/api/actions/trash", json={"media_ids": [square["id"]], "folder_ids": []}).status_code == 200
+    srv.drive_outbox.flush()
+
+    listed = client.get("/api/trash/drive").json()["items"]
+    trashed = next(i for i in listed if i["name"] == "square.png")
+    assert trashed["type"] == "image"
+    assert trashed["ext"] == "png"
+    assert trashed["has_thumb"] is True
+    assert trashed["width"] and trashed["height"]
+
+    thumb = client.get(f"/api/trash/drive/{trashed['drive_id']}/thumb")
+    assert thumb.status_code == 200
+    assert thumb.headers["content-type"].startswith("image/")
+    assert len(thumb.content) > 0
+
+    preview = client.get(f"/api/trash/drive/{trashed['drive_id']}/file")
+    assert preview.status_code == 200
+    assert preview.headers["content-type"] == "image/png"
+    assert preview.content.startswith(b"\x89PNG")
+
+    assert client.get("/api/trash/drive/does-not-exist/thumb").status_code == 404
+    assert client.get("/api/trash/drive/does-not-exist/file").status_code == 404
+
+
 def test_archive_endpoint_moves_drive_items_and_reports_the_archive_folder(api: tuple[TestClient, AppState]) -> None:
     client, _ = api
     status = client.post("/api/drive/sync").json()

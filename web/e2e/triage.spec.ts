@@ -2,7 +2,7 @@ import { expect, type Page, test } from "./fixtures";
 
 async function openFolder(page: Page, enter: () => Promise<void>, ...path: string[]) {
   await enter();
-  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "library" }).click();
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Google Drive" }).click();
   for (const name of path) {
     await page.getByRole("gridcell", { name, exact: true }).dblclick();
     await expect(page.getByLabel("Path").getByRole("button", { name, exact: true })).toBeVisible();
@@ -26,7 +26,7 @@ test("a pinned tag toggles with its number key and undoes with Ctrl+Z", async ({
   await openSettings(page);
   await page.getByLabel("New tag name").fill("Keep");
   await page.getByRole("button", { name: "Add tag" }).click();
-  await page.getByRole("region", { name: "Tags" }).getByRole("button", { name: /^Keep/ }).click();
+  await page.getByRole("region", { name: "Tags" }).getByRole("button", { name: /^Keep/ }).dblclick();
   await page.getByLabel("Pinned slot").selectOption("1");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("status")).toHaveText("Saved tag Keep");
@@ -69,7 +69,7 @@ test("copy and paste puts a copy in another folder", async ({ page, enter }) => 
   await openFolder(page, enter, "Paris");
   await tile(page, "eiffel.png").click();
   await page.keyboard.press("ControlOrMeta+c");
-  await page.getByLabel("Path").getByRole("button", { name: "library" }).click();
+  await page.getByLabel("Path").getByRole("button", { name: "Google Drive" }).click();
   await tile(page, "Family").dblclick();
   await page.keyboard.press("ControlOrMeta+v");
   await expect(toast(page, "Copied 1 item")).toBeVisible();
@@ -303,7 +303,7 @@ test("a folder can be tagged, and searching the tag finds the files inside it", 
   await openSettings(page);
   await page.getByLabel("New tag name").fill("Europe");
   await page.getByRole("button", { name: "Add tag" }).click();
-  await page.getByRole("region", { name: "Tags" }).getByRole("button", { name: /^Europe/ }).click();
+  await page.getByRole("region", { name: "Tags" }).getByRole("button", { name: /^Europe/ }).dblclick();
   await page.getByLabel("Pinned slot").selectOption("2");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("status")).toHaveText("Saved tag Europe");

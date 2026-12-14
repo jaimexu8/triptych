@@ -170,3 +170,31 @@ def test_drive_poller_keeps_running_after_a_locked_catalog() -> None:
         time.sleep(0.05)
     poller.stop()
     assert calls["n"] >= 2
+
+
+def test_sync_definitions_does_not_overwrite_pending_local_tag_edits(catalog: Catalog, drive: FakeDrive) -> None:
+    from triptych.drive.outbox import Outbox
+    from triptych.drive.shared import DEFINITIONS
+    from triptych.library import tags as tag_lib
+
+    sync = DriveSync(catalog, drive, lambda: None)
+    outbox = Outbox(catalog, drive, lambda: None, sync.refresh_one)
+    sync.run_once()
+
+    conn = catalog.conn()
+    tid = tag_lib.create_tag(conn, "OldName")
+    outbox.flush()
+    assert drive.read_appdata(DEFINITIONS) is not None
+
+    tag_lib.update_tag(conn, tid, name="NewName")
+
+    sync.run_once()
+    row = conn.execute("SELECT name FROM tag WHERE id = ?", (tid,)).fetchone()
+    assert row["name"] == "NewName"
+
+    outbox.flush()
+    sync.run_once()
+    row = conn.execute("SELECT name FROM tag WHERE id = ?", (tid,)).fetchone()
+    assert row["name"] == "NewName"
+    raw = drive.read_appdata(DEFINITIONS)
+    assert raw is not None and b"NewName" in raw

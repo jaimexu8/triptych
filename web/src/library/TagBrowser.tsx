@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { Modal } from "./Modal";
 import { tagChildren } from "./tagTree";
 import type { Tag } from "./types";
@@ -60,7 +61,7 @@ export function TagBrowser({
                   });
                 }}
               >
-                {open ? "▾" : "▸"}
+                {open ? <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" /> : <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />}
               </button>
             ) : (
               <span className="tag-browser-toggle" />

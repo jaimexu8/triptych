@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useRef, useState } from "react";
+import { Search, Star, X } from "lucide-react";
 import { send } from "../api";
 import { appendClause, hasClause, toggleClause } from "./filterQuery";
 import { tagClause, tagDisplayPath } from "./tagTree";
@@ -109,12 +110,15 @@ export function FilterPanel({ inputRef, search, onSearch, tags, onSavedViewCreat
 
   return (
     <div className="search-container" ref={panelRef}>
-      <span className="search-icon">🔍</span>
+      <span className="search-icon" aria-hidden="true">
+        <Search size={15} strokeWidth={1.5} />
+      </span>
       <TagQueryInput
         inputRef={inputRef}
         type="text"
         className="search-input"
-        placeholder="Search or filter (e.g. tag:portrait size>10MB)…"
+        placeholder="Search"
+        aria-label="Search"
         value={draft}
         tags={tags}
         onChange={(val) => {
@@ -138,9 +142,10 @@ export function FilterPanel({ inputRef, search, onSearch, tags, onSavedViewCreat
           onClick={() => {
             commitDraft("");
           }}
+          aria-label="Clear search"
           title="Clear search"
         >
-          ✕
+          <X size={14} strokeWidth={1.5} aria-hidden="true" />
         </button>
       )}
       <button
@@ -168,7 +173,8 @@ export function FilterPanel({ inputRef, search, onSearch, tags, onSavedViewCreat
                   toggle("is:favorite");
                 }}
               >
-                ★ Favorite
+                <Star size={12} strokeWidth={1.75} aria-hidden="true" />
+                <span>Favorite</span>
               </button>
               <button
                 type="button"
@@ -256,7 +262,7 @@ export function FilterPanel({ inputRef, search, onSearch, tags, onSavedViewCreat
             </div>
           </div>
 
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 4 }}>
+          <div className="filter-actions">
             <button
               type="button"
               className="ghost"
@@ -275,22 +281,22 @@ export function FilterPanel({ inputRef, search, onSearch, tags, onSavedViewCreat
               }}
               disabled={!draft.trim()}
             >
-              Save as view…
+              Save as view
             </button>
           </div>
 
           {showSave && (
             <form
+              className="filter-save-form"
               onSubmit={(e) => {
                 void saveCurrentView(e);
               }}
-              style={{ display: "grid", gap: 6, borderTop: "1px solid var(--border)", paddingTop: 8 }}
             >
-              <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+              <label>
                 <span>Saved view name</span>
                 <input
                   type="text"
-                  placeholder="e.g. Vacation Highlights"
+                  placeholder="Vacation highlights"
                   value={viewName}
                   onChange={(e) => {
                     setViewName(e.target.value);
@@ -303,7 +309,7 @@ export function FilterPanel({ inputRef, search, onSearch, tags, onSavedViewCreat
                   {saveError}
                 </p>
               )}
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+              <div className="filter-save-actions">
                 <button
                   type="button"
                   className="ghost"

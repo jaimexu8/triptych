@@ -11,12 +11,12 @@ test("Projects workflow: create, drag-drop, fill slide, inspect, custom layout, 
   await sidebar.getByRole("button", { name: "Projects" }).click();
   await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
 
-  await page.getByRole("button", { name: "+ New Project" }).click();
-  const dialog = page.getByRole("dialog", { name: "New Project" });
+  await page.getByRole("button", { name: "New project" }).click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
   await expect(dialog).toBeVisible();
   await dialog.getByText("Slides", { exact: true }).click();
-  await dialog.getByLabel("Project Name").fill("My Vacation Slideshow");
-  await dialog.getByLabel("Canvas Size").selectOption("4:3");
+  await dialog.getByLabel("Project name").fill("My Vacation Slideshow");
+  await dialog.getByLabel("Canvas size").selectOption("4:3");
   await dialog.getByRole("button", { name: "Create", exact: true }).click();
 
   await expect(page.getByText("My Vacation Slideshow", { exact: true })).toBeVisible();
@@ -74,7 +74,7 @@ test("Projects workflow: create, drag-drop, fill slide, inspect, custom layout, 
   await expect(page.locator(".slide-thumb-btn").nth(0)).toHaveAttribute("aria-current", "true");
   await expect(page.locator('.editor-panel[data-panel-index="0"]').locator(`img[alt="${firstTileName}"]`)).toBeVisible();
 
-  await page.getByRole("button", { name: "← Projects" }).click();
+  await page.locator(".editor-header").getByRole("button", { name: "Projects" }).click();
   await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Open project My Vacation Slideshow" }).click();
   await expect(page.locator('.editor-panel[data-panel-index="0"]').locator(`img[alt="${firstTileName}"]`)).toBeVisible();
@@ -111,7 +111,7 @@ test("Projects workflow: create, drag-drop, fill slide, inspect, custom layout, 
   await page.getByRole("button", { name: "Rename project My Vacation Slideshow" }).click();
   const renameDialog = page.getByRole("dialog", { name: "Rename Project" });
   await expect(renameDialog).toBeVisible();
-  await renameDialog.getByLabel("Project Name").fill("Holiday Deck");
+  await renameDialog.getByLabel("Project name").fill("Holiday Deck");
   await renameDialog.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("button", { name: "Rename project Holiday Deck" })).toBeVisible();
 
@@ -129,10 +129,10 @@ test("Vertical 9:16 project keeps 9:16 aspect ratio inside editor and player vie
 
   const sidebar = page.getByRole("navigation", { name: "Library" });
   await sidebar.getByRole("button", { name: "Projects" }).click();
-  await page.getByRole("button", { name: "+ New Project" }).click();
-  const dialog = page.getByRole("dialog", { name: "New Project" });
-  await dialog.getByLabel("Project Name").fill("Vertical Story");
-  await dialog.getByLabel("Canvas Size").selectOption("9:16");
+  await page.getByRole("button", { name: "New project" }).click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  await dialog.getByLabel("Project name").fill("Vertical Story");
+  await dialog.getByLabel("Canvas size").selectOption("9:16");
   await dialog.getByRole("button", { name: "Create", exact: true }).click();
 
   await expect(page.getByText("Vertical Story", { exact: true })).toBeVisible();
@@ -180,9 +180,9 @@ test("Auto-placement dialog configures panel rules, runs placement, swaps, and r
 
   const sidebar = page.getByRole("navigation", { name: "Library" });
   await sidebar.getByRole("button", { name: "Projects" }).click();
-  await page.getByRole("button", { name: "+ New Project" }).click();
-  await page.getByRole("dialog", { name: "New Project" }).getByText("Slides", { exact: true }).click();
-  await page.getByLabel("Project Name").fill("Auto Place Demo");
+  await page.getByRole("button", { name: "New project" }).click();
+  await page.getByRole("dialog", { name: "New project" }).getByText("Slides", { exact: true }).click();
+  await page.getByLabel("Project name").fill("Auto Place Demo");
   await page.getByRole("button", { name: "Create", exact: true }).click();
 
   await expect(page.getByText("Auto Place Demo", { exact: true })).toBeVisible();
@@ -211,9 +211,9 @@ test("Export dialog opens on seeded slide, runs background export, and displays 
 
   const sidebar = page.getByRole("navigation", { name: "Library" });
   await sidebar.getByRole("button", { name: "Projects" }).click();
-  await page.getByRole("button", { name: "+ New Project" }).click();
-  await page.getByRole("dialog", { name: "New Project" }).getByText("Slides", { exact: true }).click();
-  await page.getByLabel("Project Name").fill("Export Test Deck");
+  await page.getByRole("button", { name: "New project" }).click();
+  await page.getByRole("dialog", { name: "New project" }).getByText("Slides", { exact: true }).click();
+  await page.getByLabel("Project name").fill("Export Test Deck");
   await page.getByRole("button", { name: "Create", exact: true }).click();
 
   await expect(page.getByText("Export Test Deck", { exact: true })).toBeVisible();
@@ -236,7 +236,7 @@ test("Export dialog opens on seeded slide, runs background export, and displays 
   await expect(startBtn).toBeVisible();
   await startBtn.click();
 
-  const downloadLink = exportDialog.getByRole("link", { name: "Download Export", exact: true });
+  const downloadLink = exportDialog.getByRole("link", { name: "Download export", exact: true });
   await expect(downloadLink).toBeVisible({ timeout: 15000 });
   await expect(downloadLink).toHaveAttribute("href", /\/api\/projects\/exports\/\d+\/download/);
   await expect(exportDialog.getByText(/Saved to Google Drive: Triptych Exports\//)).toBeVisible();
@@ -257,10 +257,10 @@ test("Export dialog opens on seeded slide, runs background export, and displays 
 test("double-clicking media in the project editor opens a preview", async ({ page }) => {
   await page.goto(ENTER);
   await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Projects" }).click();
-  await page.getByRole("button", { name: "+ New Project" }).click();
-  const create = page.getByRole("dialog", { name: "New Project" });
+  await page.getByRole("button", { name: "New project" }).click();
+  const create = page.getByRole("dialog", { name: "New project" });
   await create.getByText("Slides", { exact: true }).click();
-  await create.getByLabel("Project Name").fill("Preview Check");
+  await create.getByLabel("Project name").fill("Preview Check");
   await create.getByRole("button", { name: "Create", exact: true }).click();
 
   const drawer = page.getByRole("complementary", { name: "Library media" });
@@ -285,10 +285,10 @@ test("double-clicking media in the project editor opens a preview", async ({ pag
 test("video project: build a timeline, set durations in m:ss, undo and redo, play", async ({ page }) => {
   await page.goto(ENTER);
   await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Projects" }).click();
-  await page.getByRole("button", { name: "+ New Project" }).click();
-  const create = page.getByRole("dialog", { name: "New Project" });
+  await page.getByRole("button", { name: "New project" }).click();
+  const create = page.getByRole("dialog", { name: "New project" });
   await expect(create.getByRole("radio", { name: /^Video/ })).toBeChecked();
-  await create.getByLabel("Project Name").fill("Holiday Cut");
+  await create.getByLabel("Project name").fill("Holiday Cut");
   await create.getByRole("button", { name: "Create", exact: true }).click();
   await expect(page.getByText("Video · 1920 × 1080")).toBeVisible();
 

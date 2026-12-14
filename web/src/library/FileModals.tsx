@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
 import { getJson, send } from "../api";
 import { formatDate } from "./format";
 import { ACTIONS, bindingsFor, displayBinding } from "./keymap";
@@ -54,8 +55,8 @@ export function SingleRenameModal({
         <form onSubmit={(e) => { void submit(e); }}>
           <div className="modal-head">
             <h2>Rename item</h2>
-            <button type="button" className="ghost" onClick={onClose}>
-              ✕
+            <button type="button" className="ghost icon-btn" aria-label="Close" onClick={onClose}>
+              <X size={16} strokeWidth={1.5} aria-hidden="true" />
             </button>
           </div>
           <div className="modal-body">
@@ -166,8 +167,8 @@ export function BatchRenameModal({
       <div className="modal-dialog wide" onClick={(e) => { e.stopPropagation(); }}>
         <div className="modal-head">
           <h2>Batch rename ({mediaIds.length} items)</h2>
-          <button type="button" className="ghost" onClick={onClose}>
-            ✕
+          <button type="button" className="ghost icon-btn" aria-label="Close" onClick={onClose}>
+            <X size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
         <div className="modal-body">
@@ -340,8 +341,8 @@ export function MoveModal({
       <div className="modal-dialog" role="dialog" aria-label="Move" onClick={(e) => { e.stopPropagation(); }}>
         <div className="modal-head">
           <h2>Move {plural(targetCount(targets), "item")}</h2>
-          <button type="button" className="ghost" onClick={onClose}>
-            ✕
+          <button type="button" className="ghost icon-btn" aria-label="Close" onClick={onClose}>
+            <X size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
         <div className="modal-body">
@@ -428,8 +429,8 @@ export function NewFolderModal({
         <form onSubmit={(e) => { void submit(e); }}>
           <div className="modal-head">
             <h2>New folder</h2>
-            <button type="button" className="ghost" onClick={onClose}>
-              ✕
+            <button type="button" className="ghost icon-btn" aria-label="Close" onClick={onClose}>
+              <X size={16} strokeWidth={1.5} aria-hidden="true" />
             </button>
           </div>
           <div className="modal-body">
@@ -496,8 +497,8 @@ export function HistoryModal({
       <div className="modal-dialog wide" onClick={(e) => { e.stopPropagation(); }}>
         <div className="modal-head">
           <h2>Action history</h2>
-          <button type="button" className="ghost" onClick={onClose}>
-            ✕
+          <button type="button" className="ghost icon-btn" aria-label="Close" onClick={onClose}>
+            <X size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
         <div className="modal-body">
@@ -636,8 +637,8 @@ export function CheatSheetModal({ overrides, onClose }: { overrides: Readonly<Re
       <div className="modal-dialog wide" role="dialog" aria-label="Hotkeys" onClick={(e) => { e.stopPropagation(); }}>
         <div className="modal-head">
           <h2>Hotkeys</h2>
-          <button type="button" className="ghost" onClick={onClose}>
-            ✕
+          <button type="button" className="ghost icon-btn" aria-label="Close" onClick={onClose}>
+            <X size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
         <div className="modal-body" style={{ maxHeight: 460, overflowY: "auto" }}>

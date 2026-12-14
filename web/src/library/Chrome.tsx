@@ -1,4 +1,33 @@
 import { type RefObject, useRef, useState } from "react";
+import {
+  Archive,
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  Bookmark,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Clock,
+  Cloud,
+  Copy,
+  Files,
+  Folder,
+  FolderOpen,
+  History,
+  LayoutGrid,
+  Lock,
+  PanelLeft,
+  Power,
+  Redo2,
+  Settings,
+  Star,
+  Tag as TagIcon,
+  Trash2,
+  Undo2,
+  X,
+} from "lucide-react";
 import { formatBytes, formatCount } from "./format";
 import { FilterPanel } from "./FilterPanel";
 import { hasFiles, UPLOAD_ACCEPT } from "./upload";
@@ -143,7 +172,7 @@ export function Sidebar({
     <nav className="sidebar" aria-label="Library">
       {drive?.connected &&
         (drive.root_folder_id === null ? (
-          <span className="muted" title={drive.last_error ?? undefined}>
+          <span className="sidebar-status" title={drive.last_error ?? undefined}>
             {drive.last_error ? "Can't reach Google Drive" : "Reading Google Drive…"}
           </span>
         ) : (
@@ -156,7 +185,8 @@ export function Sidebar({
               onNavigate({ view: "folder", folderId: drive.root_folder_id, flat: false });
             }}
           >
-            Google Drive
+            <Cloud size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+            <span>Google Drive</span>
           </FolderButton>
         ))}
       <button
@@ -165,7 +195,8 @@ export function Sidebar({
           onNavigate({ view: "all", folderId: null, flat: true });
         }}
       >
-        All files
+        <Files size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+        <span>All files</span>
       </button>
       <div className="group" />
       <button
@@ -174,7 +205,8 @@ export function Sidebar({
           onNavigate({ view: "sources", folderId: null, flat: false });
         }}
       >
-        Local folders
+        <FolderOpen size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+        <span>Local folders</span>
       </button>
       {sources.map((s) =>
         s.root_folder_id === null ? null : (
@@ -189,7 +221,8 @@ export function Sidebar({
               onNavigate({ view: "folder", folderId: s.root_folder_id, flat: false });
             }}
           >
-            {s.path.split("/").filter(Boolean).pop() ?? s.path}
+            <Folder size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+            <span>{s.path.split("/").filter(Boolean).pop() ?? s.path}</span>
           </FolderButton>
         ),
       )}
@@ -200,7 +233,8 @@ export function Sidebar({
           onNavigate({ view: "recent", folderId: null, flat: true });
         }}
       >
-        Recent
+        <Clock size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+        <span>Recent</span>
       </button>
       <button
         aria-current={current("important")}
@@ -208,7 +242,8 @@ export function Sidebar({
           onNavigate({ view: "important", folderId: null, flat: true });
         }}
       >
-        ★ Favorites
+        <Star size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+        <span>Favorites</span>
       </button>
       <button
         aria-current={current("projects") ?? current("project_editor")}
@@ -216,7 +251,8 @@ export function Sidebar({
           onNavigate({ view: "projects", folderId: null, flat: false });
         }}
       >
-        Projects
+        <LayoutGrid size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+        <span>Projects</span>
       </button>
       {drive?.connected && (
         <button
@@ -226,7 +262,8 @@ export function Sidebar({
             onNavigate({ view: "archive", folderId: null, flat: false });
           }}
         >
-          Archive
+          <Archive size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+          <span>Archive</span>
         </button>
       )}
       {drive?.connected && (
@@ -237,7 +274,8 @@ export function Sidebar({
             onNavigate({ view: "trash", folderId: null, flat: false });
           }}
         >
-          Drive trash
+          <Trash2 size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+          <span>Drive trash</span>
         </button>
       )}
       <button
@@ -246,73 +284,81 @@ export function Sidebar({
           onNavigate({ view: "duplicates", folderId: null, flat: true });
         }}
       >
-        Duplicates
+        <Copy size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+        <span>Duplicates</span>
       </button>
 
       {savedViews.length > 0 && (
         <>
           <div className="group">Saved views</div>
           {savedViews.map((v) => (
-            <div
-              key={v.id}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                paddingRight: 4,
-              }}
-            >
+            <div key={v.id} className="sidebar-saved-row">
               <button
-                style={{ flex: 1, textAlign: "left" }}
                 title={v.query}
                 onClick={() => { onSelectSavedView(v); }}
               >
-                {v.name}
+                <Bookmark size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+                <span>{v.name}</span>
               </button>
               <button
                 type="button"
-                className="ghost"
+                className="ghost sidebar-saved-action"
                 aria-pressed={v.important}
-                style={{ padding: "0 4px", fontSize: 11, color: v.important ? "var(--hl)" : "var(--muted)" }}
+                aria-label={v.important ? "Remove saved view from Favorites" : "Make files in this view Favorites"}
                 title={v.important ? "Files in this view are Favorites. Click to stop." : "Make files in this view Favorites"}
                 onClick={() => {
                   onToggleSavedViewImportant(v);
                 }}
               >
-                {v.important ? "★" : "☆"}
+                <Star size={14} strokeWidth={1.5} fill={v.important ? "currentColor" : "none"} aria-hidden="true" />
               </button>
               <button
                 type="button"
-                className="ghost"
-                style={{ padding: "0 4px", fontSize: 11, color: "var(--muted)" }}
+                className="ghost sidebar-saved-action"
+                aria-label="Delete saved view"
                 title="Delete saved view"
                 onClick={() => {
                   onDeleteSavedView(v);
                 }}
               >
-                ✕
+                <X size={14} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </div>
           ))}
         </>
       )}
 
-      {tags.length > 0 && <button onClick={onOpenTags}>Tags</button>}
+      {tags.length > 0 && (
+        <button onClick={onOpenTags}>
+          <TagIcon size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+          <span>Tags</span>
+        </button>
+      )}
 
       <div className="spacer" />
-      <button onClick={onOpenHistory}>History</button>
+      <button onClick={onOpenHistory}>
+        <History size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+        <span>History</span>
+      </button>
       <button
         aria-current={current("settings")}
         onClick={() => {
           onNavigate({ view: "settings", folderId: null, flat: false });
         }}
       >
-        Settings
+        <Settings size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+        <span>Settings</span>
       </button>
       <button onClick={onLock} title="Lock (L)">
-        Lock
+        <Lock size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+        <span>Lock</span>
       </button>
-      {onQuit && <button onClick={onQuit}>Quit</button>}
+      {onQuit && (
+        <button onClick={onQuit}>
+          <Power size={16} strokeWidth={1.5} className="icon" aria-hidden="true" />
+          <span>Quit</span>
+        </button>
+      )}
     </nav>
   );
 }
@@ -364,7 +410,7 @@ const TITLES: Record<Place, string> = {
   settings: "Settings",
   duplicates: "Duplicates",
   projects: "Projects",
-  project_editor: "Project Editor",
+  project_editor: "Project editor",
   zip: "Zip archive",
 };
 
@@ -380,20 +426,33 @@ export function TopBar(props: TopBarProps) {
   return (
     <header className="topbar">
       <button
-        className="ghost"
+        className="ghost icon-btn"
+        aria-label="Toggle sidebar"
         aria-pressed={props.sidebarVisible}
         title="Toggle sidebar (\)"
         onClick={props.onToggleSidebar}
       >
-        ☰
+        <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
       </button>
       {browsing && (
         <div className="history-buttons">
-          <button className="ghost" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!props.canUndo} onClick={props.onUndo}>
-            ↶
+          <button
+            className="ghost icon-btn"
+            aria-label="Undo"
+            title="Undo (Ctrl+Z)"
+            disabled={!props.canUndo}
+            onClick={props.onUndo}
+          >
+            <Undo2 size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
-          <button className="ghost" aria-label="Redo" title="Redo (Ctrl+Y)" disabled={!props.canRedo} onClick={props.onRedo}>
-            ↷
+          <button
+            className="ghost icon-btn"
+            aria-label="Redo"
+            title="Redo (Ctrl+Y)"
+            disabled={!props.canRedo}
+            onClick={props.onRedo}
+          >
+            <Redo2 size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       )}
@@ -409,7 +468,9 @@ export function TopBar(props: TopBarProps) {
         {inFolder &&
           (onDrive ? crumbs.slice(1) : crumbs).map((c) => (
             <span key={c.id} style={{ display: "contents" }}>
-              <span className="sep">›</span>
+              <span className="sep" aria-hidden="true">
+                <ChevronRight size={14} strokeWidth={1.5} />
+              </span>
               <FolderButton
                 folderId={c.id}
                 target={target}
@@ -492,7 +553,12 @@ export function TopBar(props: TopBarProps) {
                 setSortOpen((open) => !open);
               }}
             >
-              Sort: {SORT_LABELS[sortField]} {sortDesc ? "↓" : "↑"}
+              <span>Sort: {SORT_LABELS[sortField]}</span>
+              {sortDesc ? (
+                <ArrowDown size={14} strokeWidth={1.5} aria-hidden="true" />
+              ) : (
+                <ArrowUp size={14} strokeWidth={1.5} aria-hidden="true" />
+              )}
             </button>
             {sortOpen && (
               <div className="menu-panel" role="menu">
@@ -506,7 +572,14 @@ export function TopBar(props: TopBarProps) {
                       setSortOpen(false);
                     }}
                   >
-                    {SORT_LABELS[field]}
+                    <Check
+                      size={14}
+                      strokeWidth={1.5}
+                      className="icon-sm"
+                      style={{ visibility: field === sortField ? "visible" : "hidden" }}
+                      aria-hidden="true"
+                    />
+                    <span>{SORT_LABELS[field]}</span>
                   </button>
                 ))}
                 <hr />
@@ -518,7 +591,14 @@ export function TopBar(props: TopBarProps) {
                     setSortOpen(false);
                   }}
                 >
-                  Ascending
+                  <Check
+                    size={14}
+                    strokeWidth={1.5}
+                    className="icon-sm"
+                    style={{ visibility: !sortDesc ? "visible" : "hidden" }}
+                    aria-hidden="true"
+                  />
+                  <span>Ascending</span>
                 </button>
                 <button
                   role="menuitemradio"
@@ -528,7 +608,14 @@ export function TopBar(props: TopBarProps) {
                     setSortOpen(false);
                   }}
                 >
-                  Descending
+                  <Check
+                    size={14}
+                    strokeWidth={1.5}
+                    className="icon-sm"
+                    style={{ visibility: sortDesc ? "visible" : "hidden" }}
+                    aria-hidden="true"
+                  />
+                  <span>Descending</span>
                 </button>
                 {sortField === "random" && (
                   <button
@@ -599,15 +686,16 @@ export function StatusBar({
       )}
       <span className="spacer" />
       {current && (
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <span className="statusbar-group">
           <span>
             {jobProgressText(current.job)}
             {current.more > 0 ? ` · ${formatCount(current.more)} more queued` : ""}
           </span>
-          <progress value={current.job.done} max={Math.max(1, current.job.total)} style={{ width: 72, height: 8 }} />
+          <progress value={current.job.done} max={Math.max(1, current.job.total)} />
           {onCancelJob && (
             <button
               type="button"
+              className="status-warn"
               onClick={() => {
                 onCancelJob(current.job.id);
               }}
@@ -618,7 +706,7 @@ export function StatusBar({
         </span>
       )}
       {status && status.errors > 0 && (
-        <button onClick={onShowErrors}>
+        <button className="status-warn" onClick={onShowErrors}>
           {formatCount(status.errors)} file{status.errors === 1 ? "" : "s"} couldn't be read
         </button>
       )}
@@ -630,7 +718,7 @@ export function StatusBar({
       )}
       {syncing && <span>Syncing, {formatCount(drive.waiting)} waiting</span>}
       {showLocalSync && (
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <span className="statusbar-group">
           <span>
             {localSync.paused
               ? `Local copies paused, ${formatCount(localSync.remaining_files)} left`
@@ -641,6 +729,7 @@ export function StatusBar({
           {onToggleLocalSync && (
             <button
               type="button"
+              className="status-warn"
               onClick={() => {
                 onToggleLocalSync(!localSync.paused);
               }}
@@ -665,7 +754,8 @@ export function StatusBar({
           onClick={onToggleAutoAdvance}
           title="After trashing, moving, or tagging, go to the next file (A)"
         >
-          Auto-advance {autoAdvance ? "on" : "off"}
+          <span className="status-dot" aria-hidden="true" />
+          <span>Auto-advance {autoAdvance ? "on" : "off"}</span>
         </button>
       )}
     </footer>
@@ -751,12 +841,21 @@ export function Hotbar(props: HotbarProps) {
       </button>
 
       <button
+        className="accent-toggle"
+        aria-label="Favorite"
         aria-pressed={props.isImportant}
         onClick={props.onToggleImportant}
         disabled={!props.hasSelection}
         title="Toggle Favorite (F)"
       >
-        ★<kbd>F</kbd>
+        <Star
+          size={15}
+          strokeWidth={1.5}
+          className="icon"
+          fill={props.isImportant ? "currentColor" : "none"}
+          aria-hidden="true"
+        />
+        <kbd>F</kbd>
       </button>
 
       <button
@@ -852,8 +951,8 @@ export function Hotbar(props: HotbarProps) {
 
       <span className="spacer" />
 
-      <button className="ghost" aria-label="Hide hotbar" title="Hide hotbar (H)" onClick={props.onHide}>
-        ▾
+      <button className="ghost icon-btn" aria-label="Hide hotbar" title="Hide hotbar (H)" onClick={props.onHide}>
+        <ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" />
       </button>
     </div>
   );
@@ -881,9 +980,10 @@ export function ViewerBar(props: ViewerBarProps) {
   return (
     <div className="viewer-bar" role="toolbar" aria-label="Viewer">
       <button className="ghost" onClick={props.onClose} title="Back to the grid (Esc)">
-        ← Back
+        <ArrowLeft size={16} strokeWidth={1.5} aria-hidden="true" />
+        <span>Back</span>
       </button>
-      <span className="muted">{props.position}</span>
+      <span className="viewer-count">{props.position}</span>
       <span className="spacer" />
       {props.isVideo && (
         <>
@@ -925,7 +1025,9 @@ export function HotbarTab({ onShow }: { onShow: () => void }) {
   return (
     <div className="hotbar-tab">
       <button className="ghost" aria-label="Show hotbar" title="Show hotbar (H)" onClick={onShow}>
-        ▴ Hotbar<kbd>H</kbd>
+        <ChevronUp size={14} strokeWidth={1.5} aria-hidden="true" />
+        <span>Hotbar</span>
+        <kbd>H</kbd>
       </button>
     </div>
   );

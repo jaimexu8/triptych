@@ -144,7 +144,7 @@ export function LibraryDrawer({ mode, onAdd, onPreviewMedia }: Props) {
         </label>
         <TagQueryInput
           id={searchId}
-          placeholder="Filter library (e.g. tag:beach or tag:Trips/beach)…"
+          placeholder="Filter library"
           value={search}
           onChange={setSearch}
         />

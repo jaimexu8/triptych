@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Play } from "lucide-react";
 import { loadFolderPreview } from "./FolderPopover";
 import { thumbUrl } from "./media";
 import type { FolderItem, FolderPreview, MediaItem } from "./types";
@@ -25,7 +26,7 @@ function MosaicGrid({ cells, kind }: { cells: Cell[]; kind: "folder" | "zip" }) 
           <img src={c.src} alt="" draggable={false} loading="lazy" />
           {c.video && (
             <span className="mosaic-video" role="img" aria-label="Video">
-              ▶
+              <Play size={10} strokeWidth={1.5} fill="currentColor" aria-hidden="true" />
             </span>
           )}
         </div>

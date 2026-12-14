@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { requestThumbs, thumbUrl } from "./media";
 import { isFocusableMedia } from "./mediaSequence";
 import type { PagedList } from "./pagedList";
@@ -87,7 +88,7 @@ export function Filmstrip({ list, index, mediaIndices: mediaIdxs, collapsed, onS
     <div className={collapsed ? "filmstrip collapsed" : "filmstrip"}>
       <button
         type="button"
-        className="ghost filmstrip-toggle"
+        className={collapsed ? "ghost filmstrip-toggle" : "ghost icon-btn filmstrip-toggle"}
         aria-expanded={!collapsed}
         aria-label={collapsed ? "Expand thumbnails" : "Collapse thumbnails"}
         title={collapsed ? "Expand thumbnails" : "Collapse thumbnails"}
@@ -95,7 +96,14 @@ export function Filmstrip({ list, index, mediaIndices: mediaIdxs, collapsed, onS
           onCollapse(!collapsed);
         }}
       >
-        {collapsed ? "▴ Thumbnails" : "▾"}
+        {collapsed ? (
+          <>
+            <ChevronUp size={14} strokeWidth={1.5} aria-hidden="true" />
+            <span>Thumbnails</span>
+          </>
+        ) : (
+          <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+        )}
       </button>
       {!collapsed && (
         <div ref={strip} className="filmstrip-track" role="group" aria-label="Thumbnails">

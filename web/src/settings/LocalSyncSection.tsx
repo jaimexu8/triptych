@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Star } from "lucide-react";
 import { ApiError, getJson, send } from "../api";
 import { formatBytes, formatCount } from "../library/format";
 import type { LocalSyncProgress, Tag } from "../library/types";
@@ -238,13 +239,14 @@ export function LocalSyncSection() {
           <div className="tag-chips local-sync-chips">
             <button
               type="button"
-             
+              className="tag-badge"
               aria-pressed={draft.favorites}
               onClick={() => {
                 change({ favorites: !draft.favorites });
               }}
             >
-              ★ Favorites
+              <Star size={12} strokeWidth={1.75} fill={draft.favorites ? "currentColor" : "none"} aria-hidden="true" />
+              <span>Favorites</span>
             </button>
             {tags.map((t) => {
               const on = draft.tag_ids.includes(t.id);
@@ -252,7 +254,7 @@ export function LocalSyncSection() {
                 <button
                   key={t.id}
                   type="button"
-                 
+                  className="tag-badge"
                   aria-pressed={on}
                   onClick={() => {
                     change({ tag_ids: on ? draft.tag_ids.filter((id) => id !== t.id) : [...draft.tag_ids, t.id] });
@@ -418,7 +420,7 @@ export function LocalSyncSection() {
             </span>
           )}
           {!blobDir.can_change && !restarting && (
-            <small className="muted" style={{ maxWidth: 240 }}>
+            <small className="muted" style={{ maxWidth: 260, textAlign: "right", flex: "none" }}>
               {blobDir.pending_move
                 ? "A move is waiting for Triptych to restart."
                 : "Run ./triptych blob-dir set <path> to change it."}

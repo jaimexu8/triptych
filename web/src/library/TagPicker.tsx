@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronRight, Minus } from "lucide-react";
 import { send } from "../api";
 import { matchTagQuery, tagChildren, tagDisplayPath } from "./tagTree";
 import type { Tag } from "./types";
@@ -85,7 +86,7 @@ export function TagPicker({
       const some = !all && someTagIds.has(t.id);
       const match = !searching || filteredIds.has(t.id);
       return (
-        <div key={t.id} className="tag-picker-node" style={{ marginLeft: depth * 10 }}>
+        <div key={t.id} className="tag-picker-node" style={{ marginLeft: depth * 12 }}>
           <div className="tag-picker-row">
             {hasKids ? (
               <button
@@ -96,7 +97,7 @@ export function TagPicker({
                   toggleCollapse(t.id);
                 }}
               >
-                {open ? "▾" : "▸"}
+                {open ? <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" /> : <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />}
               </button>
             ) : (
               <span className="tag-picker-twist spacer" />
@@ -114,7 +115,11 @@ export function TagPicker({
                 <span>{t.name}</span>
                 {t.exclusive && <span className="muted">excl.</span>}
               </span>
-              <span>{all ? "✓" : some ? "–" : ""}</span>
+              {all ? (
+                <Check size={14} strokeWidth={1.75} aria-hidden="true" />
+              ) : some ? (
+                <Minus size={14} strokeWidth={1.75} aria-hidden="true" />
+              ) : null}
             </button>
           </div>
           {hasKids && open && renderTree(t.id, depth + 1)}
@@ -127,7 +132,7 @@ export function TagPicker({
     <div className="tag-picker-popover" ref={containerRef}>
       <input
         type="text"
-        placeholder="Search or add tag…"
+        placeholder="Search or add tag"
         value={query}
         autoFocus
         onChange={(e) => {
@@ -168,7 +173,7 @@ export function TagPicker({
             ))}
           </select>
           <button type="button" className="primary" onClick={() => void handleCreate()} disabled={creating}>
-            + Create "{query.trim()}"
+            Create "{query.trim()}"
           </button>
         </div>
       )}

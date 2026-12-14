@@ -6,7 +6,7 @@ describe("orderedColumns", () => {
     const cols = orderedColumns({});
     expect(cols.map((c) => c.id)).toEqual(["name", "type", "size", "dimensions", "duration", "modified", "tags"]);
     expect(cols.find((c) => c.id === "name")?.width).toBe(320);
-    expect(cols.find((c) => c.id === "size")?.width).toBe(90);
+    expect(cols.find((c) => c.id === "size")?.width).toBe(96);
   });
 
   it("applies custom order, appends omitted columns, and ignores unknown ids", () => {
@@ -23,7 +23,7 @@ describe("orderedColumns", () => {
     const resized = orderedColumns({ widths: { name: 480, size: 140 } });
     expect(resized.find((c) => c.id === "name")?.width).toBe(480);
     expect(resized.find((c) => c.id === "size")?.width).toBe(140);
-    expect(resized.find((c) => c.id === "type")?.width).toBe(90);
+    expect(resized.find((c) => c.id === "type")?.width).toBe(100);
 
     const defaults = orderedColumns({});
     expect(defaults.find((c) => c.id === "name")?.width).toBe(320);

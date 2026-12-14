@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { X } from "lucide-react";
 import { getJson, send } from "../api";
 import { formatBytes, formatDate } from "./format";
 import { LoadingInline } from "./Loading";
@@ -141,85 +142,85 @@ export function TrashPage({ onToast }: Props) {
   }
 
   return (
-    <div className="trash-page" style={{ padding: "20px 24px", overflowY: "auto", height: "100%" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20, gap: 12 }}>
-        <div>
-          <h1 style={{ margin: "0 0 6px 0", fontSize: 22 }}>Drive trash</h1>
-          <p className="muted" style={{ margin: 0 }}>
-            Items in Google Drive trash. Restore brings them back; delete forever cannot be undone.
-          </p>
+    <div className="trash-page">
+      <div className="page-inner">
+        <div className="page-header">
+          <div>
+            <h1>Drive trash</h1>
+            <p>Items in Google Drive trash. Restore brings them back; delete forever cannot be undone.</p>
+          </div>
+          <div className="page-header-actions">
+            <button type="button" disabled={selected.size === 0 || busy} onClick={() => void restore()}>
+              Restore
+            </button>
+            <button
+              type="button"
+              className="danger"
+              disabled={selected.size === 0 || busy}
+              onClick={() => {
+                setConfirmDelete(true);
+                setConfirmText("");
+              }}
+            >
+              Delete forever
+            </button>
+          </div>
         </div>
-        <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
-          <button type="button" disabled={selected.size === 0 || busy} onClick={() => void restore()}>
-            Restore
-          </button>
-          <button
-            type="button"
-            className="danger"
-            disabled={selected.size === 0 || busy}
-            onClick={() => {
-              setConfirmDelete(true);
-              setConfirmText("");
-            }}
-          >
-            Delete forever…
-          </button>
-        </div>
-      </div>
 
-      {items.length === 0 ? (
-        <div className="empty">Drive trash is empty.</div>
-      ) : (
-        <>
-          <table className="list-table" style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead>
-              <tr>
-                <th style={{ width: 36, textAlign: "left" }}>
-                  <input
-                    type="checkbox"
-                    checked={selected.size === items.length && items.length > 0}
-                    onChange={toggleAll}
-                    aria-label="Select all"
-                  />
-                </th>
-                <th style={{ textAlign: "left" }}>Name</th>
-                <th style={{ textAlign: "left", width: 100 }}>Type</th>
-                <th style={{ textAlign: "right", width: 100 }}>Size</th>
-                <th style={{ textAlign: "right", width: 140 }}>Modified</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((item) => (
-                <tr key={item.drive_id}>
-                  <td>
+        {items.length === 0 ? (
+          <div className="projects-empty">
+            <p style={{ margin: 0 }}>Drive trash is empty</p>
+          </div>
+        ) : (
+          <>
+            <table className="list-table">
+              <thead>
+                <tr>
+                  <th style={{ width: 40 }}>
                     <input
                       type="checkbox"
-                      checked={selected.has(item.drive_id)}
-                      onChange={() => {
-                        toggle(item.drive_id);
-                      }}
-                      aria-label={`Select ${item.name}`}
+                      checked={selected.size === items.length && items.length > 0}
+                      onChange={toggleAll}
+                      aria-label="Select all"
                     />
-                  </td>
-                  <td>{item.name}</td>
-                  <td className="muted">{item.is_folder ? "Folder" : "File"}</td>
-                  <td style={{ textAlign: "right" }}>{item.is_folder ? "—" : formatBytes(item.size_bytes)}</td>
-                  <td style={{ textAlign: "right" }} className="muted">
-                    {item.mtime ? formatDate(item.mtime) : "—"}
-                  </td>
+                  </th>
+                  <th>Name</th>
+                  <th style={{ width: 100 }}>Type</th>
+                  <th className="num" style={{ width: 104 }}>Size</th>
+                  <th className="num" style={{ width: 156 }}>Modified</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-          {nextToken && (
-            <div style={{ marginTop: 16 }}>
-              <button type="button" disabled={loadingMore} onClick={loadMore}>
-                {loadingMore ? "Loading…" : "Load more"}
-              </button>
-            </div>
-          )}
-        </>
-      )}
+              </thead>
+              <tbody>
+                {items.map((item) => (
+                  <tr key={item.drive_id}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={selected.has(item.drive_id)}
+                        onChange={() => {
+                          toggle(item.drive_id);
+                        }}
+                        aria-label={`Select ${item.name}`}
+                      />
+                    </td>
+                    <td>{item.name}</td>
+                    <td className="muted">{item.is_folder ? "Folder" : "File"}</td>
+                    <td className="num">{item.is_folder ? "-" : formatBytes(item.size_bytes)}</td>
+                    <td className="num muted">{item.mtime ? formatDate(item.mtime) : "-"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {nextToken && (
+              <div style={{ marginTop: 16 }}>
+                <button type="button" disabled={loadingMore} onClick={loadMore}>
+                  {loadingMore ? "Loading…" : "Load more"}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
 
       {confirmDelete && (
         <div className="modal-backdrop" onClick={() => { setConfirmDelete(false); }}>
@@ -233,8 +234,8 @@ export function TrashPage({ onToast }: Props) {
           >
             <div className="modal-head">
               <h2 id="delete-forever-title">Delete forever?</h2>
-              <button type="button" className="ghost" onClick={() => { setConfirmDelete(false); }}>
-                ✕
+              <button type="button" className="ghost icon-btn" aria-label="Close" onClick={() => { setConfirmDelete(false); }}>
+                <X size={16} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </div>
             <div className="modal-body">
@@ -242,9 +243,10 @@ export function TrashPage({ onToast }: Props) {
                 Permanently delete {String(selected.size)} item{selected.size === 1 ? "" : "s"} from Google Drive.
                 This cannot be undone.
               </p>
-              <label style={{ display: "grid", gap: 6 }}>
-                <span>Type DELETE to confirm</span>
+              <div className="field">
+                <label htmlFor="delete-confirm-input">Type DELETE to confirm</label>
                 <input
+                  id="delete-confirm-input"
                   type="text"
                   autoFocus
                   value={confirmText}
@@ -252,7 +254,7 @@ export function TrashPage({ onToast }: Props) {
                     setConfirmText(e.target.value);
                   }}
                 />
-              </label>
+              </div>
             </div>
             <div className="modal-foot">
               <button type="button" className="ghost" onClick={() => { setConfirmDelete(false); }}>

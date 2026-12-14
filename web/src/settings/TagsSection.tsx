@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Star } from "lucide-react";
 import { getJson, send } from "../api";
 import { ConfirmModal } from "../library/FileModals";
 import { tagChildren, tagDescendants, tagDisplayPath } from "../library/tagTree";
@@ -182,7 +183,12 @@ export function TagsSection({ onChanged }: { onChanged: () => void }) {
               <strong>{t.name}</strong>
             </button>
             {t.exclusive && <span className="chip">one child per file</span>}
-            {t.implies_important && <span className="chip">★ implies Favorite</span>}
+            {t.implies_important && (
+              <span className="chip">
+                <Star size={11} strokeWidth={1.75} fill="currentColor" style={{ color: "var(--hl)" }} aria-hidden="true" />
+                <span>implies Favorite</span>
+              </span>
+            )}
             {t.pinned_slot && <kbd>{t.pinned_slot}</kbd>}
             <span className="muted" title={`${String(direct)} direct · ${String(count)} total`}>
               {count}
@@ -347,7 +353,8 @@ function TagEditor({
             setImplies(e.target.checked);
           }}
         />
-        ★ Implies Favorite
+        <Star size={12} strokeWidth={1.75} fill="currentColor" style={{ color: "var(--hl)" }} aria-hidden="true" />
+        Implies Favorite
       </label>
       <div className="tag-editor-actions">
         <button type="submit" className="primary" disabled={!name.trim()}>
@@ -453,7 +460,8 @@ function NewTagForm({
             setImplies(e.target.checked);
           }}
         />
-        ★ Implies Favorite
+        <Star size={12} strokeWidth={1.75} fill="currentColor" style={{ color: "var(--hl)" }} aria-hidden="true" />
+        Implies Favorite
       </label>
       <button type="submit" className="primary" disabled={!name.trim()}>
         Add tag

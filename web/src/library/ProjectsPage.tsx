@@ -1,4 +1,5 @@
 import { useEffect, useId, useState, type SyntheticEvent } from "react";
+import { Plus, Trash2 } from "lucide-react";
 import { getJson, send } from "../api";
 import { ExportsList } from "./ExportsList";
 import { ConfirmModal } from "./FileModals";
@@ -144,10 +145,11 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
         <div className="projects-header">
           <div>
             <h1>Projects</h1>
-            <p>Cut videos and images from your library into one video, or lay out image slides.</p>
+            <p>Cut videos and images from your library into one video, or lay out image slides</p>
           </div>
           <button type="button" className="primary" onClick={openNewModal}>
-            + New Project
+            <Plus size={15} strokeWidth={1.75} aria-hidden="true" />
+            <span>New project</span>
           </button>
         </div>
 
@@ -158,9 +160,10 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
         ) : projects.length === 0 ? (
           <div className="projects-empty">
             <h2>No projects yet</h2>
-            <p>Create a video to combine and trim clips, or a slide deck of images.</p>
-            <button type="button" className="primary" onClick={openNewModal}>
-              Create Project
+            <p>Create a video to combine and trim clips, or a slide deck of images</p>
+            <button type="button" onClick={openNewModal}>
+              <Plus size={15} strokeWidth={1.75} aria-hidden="true" />
+              <span>Create project</span>
             </button>
           </div>
         ) : (
@@ -228,7 +231,7 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
                       </button>
                       <button
                         type="button"
-                        className="danger"
+                        className="danger icon-btn"
                         disabled={busy}
                         aria-label={`Delete project ${p.name}`}
                         title="Delete project"
@@ -236,7 +239,7 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
                           setDeleteTarget(p);
                         }}
                       >
-                        ×
+                        <Trash2 size={15} strokeWidth={1.5} aria-hidden="true" />
                       </button>
                     </div>
                   </div>
@@ -251,7 +254,7 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
 
       {newModalOpen && (
         <Modal
-          title="New Project"
+          title="New project"
           onClose={() => {
             setNewModalOpen(false);
           }}
@@ -303,7 +306,7 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
           </fieldset>
 
           <div className="field">
-            <label htmlFor={nameInputId}>Project Name</label>
+            <label htmlFor={nameInputId}>Project name</label>
             <input
               id={nameInputId}
               type="text"
@@ -316,7 +319,7 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
           </div>
 
           <div className="field">
-            <label htmlFor={aspectSelectId}>Canvas Size</label>
+            <label htmlFor={aspectSelectId}>Canvas size</label>
             <select
               id={aspectSelectId}
               value={presetId}
@@ -368,7 +371,7 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
 
       {renameTarget && (
         <Modal
-          title="Rename Project"
+          title="Rename project"
           onClose={() => {
             setRenameTarget(null);
           }}
@@ -393,7 +396,7 @@ export function ProjectsPage({ onNavigate, onOpenProject, onToast }: Props) {
           }
         >
           <div className="field">
-            <label htmlFor={renameInputId}>Project Name</label>
+            <label htmlFor={renameInputId}>Project name</label>
             <input
               id={renameInputId}
               type="text"

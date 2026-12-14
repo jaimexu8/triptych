@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
 import logging
 import threading
 import time
@@ -9,7 +10,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import TypedDict
 
-from triptych.blobs import BlobStore
+from triptych.blobs import BlobCorruptError, BlobStore
 from triptych.catalog.db import Catalog, transaction
 from triptych.drive.client import RETRYABLE, DriveClient, DriveError
 from triptych.drive.console_progress import shared_progress
@@ -62,7 +63,8 @@ def fetch_blob(
 ) -> str | None:
     conn = catalog.conn()
     row = conn.execute(
-        "SELECT drive_file_id, size_bytes, blob_id FROM media WHERE id = ? AND source = 'drive'", (media_id,)
+        "SELECT drive_file_id, size_bytes, content_hash, blob_id FROM media WHERE id = ? AND source = 'drive'",
+        (media_id,),
     ).fetchone()
     if row is None:
         return None
@@ -72,6 +74,22 @@ def fetch_blob(
     if not file_id or file_id.startswith(PENDING_PREFIX):
         return None
     size = int(row["size_bytes"])
+    expected_md5 = str(row["content_hash"]) if row["content_hash"] else None
+    with contextlib.suppress(DriveError):
+        meta = client.get(file_id)
+        live_size = int(meta.size)
+        if meta.md5:
+            expected_md5 = meta.md5
+        hash_stale = meta.md5 is not None and row["content_hash"] is not None and meta.md5 != row["content_hash"]
+        if live_size != size or hash_stale:
+            with transaction(conn):
+                conn.execute(
+                    "UPDATE media SET size_bytes = ?, content_hash = COALESCE(?, content_hash) WHERE id = ?",
+                    (live_size, meta.md5, media_id),
+                )
+        size = live_size
+
+    digest = hashlib.md5(usedforsecurity=False)
 
     def pieces() -> Iterator[bytes]:
         offset = 0
@@ -81,6 +99,7 @@ def fetch_blob(
             data = client.download(file_id, offset, min(size, offset + DOWNLOAD_CHUNK) - 1)
             if not data:
                 raise DriveError("Drive returned fewer bytes than expected")
+            digest.update(data)
             yield data
             offset += len(data)
             if on_bytes is not None:
@@ -92,12 +111,23 @@ def fetch_blob(
             held.enter_context(lanes.network.slot())
             held.enter_context(lanes.disk.slot())
         blob_id = blobs.put_stream(pieces(), observe=observe)
+    try:
+        got = blobs.plain_size(blob_id)
+    except BlobCorruptError as exc:
+        blobs.delete(blob_id)
+        raise DriveError("downloaded blob is corrupt") from exc
+    if got != size:
+        blobs.delete(blob_id)
+        raise DriveError("downloaded fewer bytes than expected")
+    if expected_md5 and digest.hexdigest() != expected_md5:
+        blobs.delete(blob_id)
+        raise DriveError("downloaded content did not match Drive checksum")
     with transaction(conn):
         updated = conn.execute(
-            "UPDATE media SET blob_id = ?, "
+            "UPDATE media SET blob_id = ?, size_bytes = ?, content_hash = COALESCE(?, content_hash), "
             "sync_state = CASE WHEN sync_state = 'pinned' THEN 'pinned' ELSE 'cached' END "
             "WHERE id = ? AND blob_id IS NULL AND drive_file_id = ?",
-            (blob_id, media_id, file_id),
+            (blob_id, size, expected_md5, media_id, file_id),
         ).rowcount
     if updated:
         return blob_id

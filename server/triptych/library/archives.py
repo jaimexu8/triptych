@@ -1,19 +1,22 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import logging
 import os
 import stat
+import struct
 import time
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any, Literal
 
-from triptych.catalog.db import Connection, Row
+from triptych.blobs import BlobCorruptError
+from triptych.catalog.db import Connection, Row, transaction
 from triptych.contained import open_contained_dir, open_contained_fd
 from triptych.drive.client import DriveError
 from triptych.drive.downloader import fetch_blob
@@ -41,6 +44,15 @@ READ_AHEAD_BYTES = 8 * 1024 * 1024
 _COPY_CHUNK = 1024 * 1024
 _JUNK_ROOTS = frozenset({"__MACOSX"})
 _JUNK_NAMES = frozenset({".DS_Store"})
+_EOCD_SIG = b"PK\x05\x06"
+_EOCD_SIZE = 22
+_EOCD64_LOC_SIG = b"PK\x06\x07"
+_EOCD64_LOC_SIZE = 20
+_EOCD64_SIG = b"PK\x06\x06"
+_EOCD64_SIZE = 56
+_LOCAL_HEADER_SIG = b"PK\x03\x04"
+_LOCAL_HEADER_SIZE = 30
+_MAX_GAP_SCAN = 32 * 1024 * 1024
 
 
 class RangeSeekableFile(io.BufferedIOBase):
@@ -94,6 +106,11 @@ class RangeSeekableFile(io.BufferedIOBase):
         if offset < 0 or offset + length > len(self._buf):
             fetch = min(max(length, self._block_size), self._size - self._pos)
             self._buf = self._read_range(self._pos, fetch)
+            if len(self._buf) < fetch:
+                raise OSError(
+                    errno.EIO,
+                    f"short read at offset {self._pos}: got {len(self._buf)}, want {fetch}",
+                )
             self._buf_start = self._pos
             offset = 0
         data = self._buf[offset : offset + length]
@@ -135,7 +152,199 @@ def _decode_filename(info: zipfile.ZipInfo) -> str:
         return info.filename
 
 
+def _eocd_offset_cd(fp: IO[bytes]) -> int | None:
+    fp.seek(0, os.SEEK_END)
+    filesize = fp.tell()
+    if filesize < _EOCD_SIZE:
+        return None
+    fp.seek(filesize - _EOCD_SIZE)
+    tail = fp.read(_EOCD_SIZE)
+    if len(tail) == _EOCD_SIZE and tail[:4] == _EOCD_SIG and tail[-2:] == b"\x00\x00":
+        ecd_loc = filesize - _EOCD_SIZE
+        eocd = tail
+    else:
+        search_start = max(0, filesize - 0xFFFF - _EOCD_SIZE)
+        fp.seek(search_start)
+        window = fp.read(filesize - search_start)
+        pos = window.rfind(_EOCD_SIG)
+        if pos < 0 or pos + _EOCD_SIZE > len(window):
+            return None
+        ecd_loc = search_start + pos
+        eocd = window[pos : pos + _EOCD_SIZE]
+    offset_cd = int(struct.unpack("<4sHHHHIIH", eocd)[6])
+    if ecd_loc >= _EOCD64_LOC_SIZE:
+        fp.seek(ecd_loc - _EOCD64_LOC_SIZE)
+        loc = fp.read(_EOCD64_LOC_SIZE)
+        if len(loc) == _EOCD64_LOC_SIZE and loc[:4] == _EOCD64_LOC_SIG:
+            reloff = int(struct.unpack("<4sIQI", loc)[2])
+            offset64 = ecd_loc - _EOCD64_LOC_SIZE - _EOCD64_SIZE
+            eocd64 = b""
+            if 0 <= reloff <= offset64:
+                fp.seek(reloff)
+                eocd64 = fp.read(_EOCD64_SIZE)
+            if not eocd64.startswith(_EOCD64_SIG) and offset64 >= 0 and offset64 != reloff:
+                fp.seek(offset64)
+                eocd64 = fp.read(_EOCD64_SIZE)
+            if len(eocd64) == _EOCD64_SIZE and eocd64.startswith(_EOCD64_SIG):
+                offset_cd = int(struct.unpack("<4sQHHIIQQQQ", eocd64)[9])
+    return offset_cd
+
+
+def _matches_local_header(
+    fp: IO[bytes],
+    start_dir: int,
+    offset: int,
+    info: zipfile.ZipInfo,
+) -> bool:
+    if offset < 0 or offset + _LOCAL_HEADER_SIZE > start_dir:
+        return False
+    fp.seek(offset)
+    raw = fp.read(_LOCAL_HEADER_SIZE)
+    if len(raw) != _LOCAL_HEADER_SIZE or raw[:4] != _LOCAL_HEADER_SIG:
+        return False
+    hdr = struct.unpack("<4sHHHHHIIIHH", raw)
+    flags = int(hdr[3])
+    name_len = int(hdr[9])
+    if offset + _LOCAL_HEADER_SIZE + name_len > start_dir:
+        return False
+    fname = fp.read(name_len)
+    if len(fname) != name_len:
+        return False
+    encoding = "utf-8" if (flags & 0x800) else "cp437"
+    try:
+        decoded = fname.decode(encoding)
+    except UnicodeDecodeError:
+        return False
+    return decoded == info.orig_filename
+
+
+def _find_local_header(
+    fp: IO[bytes],
+    start_dir: int,
+    low: int,
+    high: int,
+    info: zipfile.ZipInfo,
+) -> int | None:
+    if high < low or low < 0:
+        return None
+    end = min(start_dir, high + len(_LOCAL_HEADER_SIG))
+    pos = low
+    step = _COPY_CHUNK
+    while pos < end:
+        fp.seek(pos)
+        buf = fp.read(min(step, end - pos))
+        if not buf:
+            break
+        search_from = 0
+        while True:
+            idx = buf.find(_LOCAL_HEADER_SIG, search_from)
+            if idx < 0:
+                break
+            candidate = pos + idx
+            if candidate <= high and _matches_local_header(fp, start_dir, candidate, info):
+                return candidate
+            search_from = idx + 1
+        if pos + len(buf) >= end or len(buf) < len(_LOCAL_HEADER_SIG):
+            break
+        pos += len(buf) - (len(_LOCAL_HEADER_SIG) - 1)
+    return None
+
+
+def _recompute_end_offsets(filelist: list[zipfile.ZipInfo], start_dir: int) -> None:
+    end_offset = start_dir
+    for zinfo in sorted(filelist, key=lambda item: item.header_offset, reverse=True):
+        zinfo._end_offset = end_offset
+        end_offset = zinfo.header_offset
+
+
+def _reconcile_header_offsets(zf: zipfile.ZipFile) -> None:
+    fp = zf.fp
+    if fp is None or not zf.filelist:
+        return
+    offset_cd = _eocd_offset_cd(fp)
+    if offset_cd is None:
+        return
+    start_dir = int(zf.start_dir)
+    concat = start_dir - offset_cd
+    if concat == 0:
+        return
+    ordered = sorted(zf.filelist, key=lambda item: item.header_offset)
+
+    def matches(info: zipfile.ZipInfo, delta: int) -> bool:
+        return _matches_local_header(fp, start_dir, info.header_offset + delta, info)
+
+    first, last = ordered[0], ordered[-1]
+    if matches(first, 0) and matches(last, 0):
+        return
+
+    if matches(first, -concat):
+        if matches(last, -concat):
+            for info in ordered:
+                info.header_offset -= concat
+            _recompute_end_offsets(zf.filelist, start_dir)
+            return
+        if matches(last, 0):
+            lo, hi = 0, len(ordered) - 1
+            while lo + 1 < hi:
+                mid = (lo + hi) // 2
+                if matches(ordered[mid], -concat):
+                    lo = mid
+                elif matches(ordered[mid], 0):
+                    hi = mid
+                else:
+                    break
+            if lo + 1 == hi:
+                for info in ordered[:hi]:
+                    info.header_offset -= concat
+                _recompute_end_offsets(zf.filelist, start_dir)
+                return
+
+    if concat <= 0 or concat > _MAX_GAP_SCAN:
+        return
+
+    resolved: list[tuple[zipfile.ZipInfo, int]] = []
+    shift = 0
+    for info in ordered:
+        raw = info.header_offset - concat
+        if _matches_local_header(fp, start_dir, raw + shift, info):
+            resolved.append((info, raw + shift))
+        elif _matches_local_header(fp, start_dir, raw + concat, info):
+            shift = concat
+            resolved.append((info, raw + shift))
+        else:
+            found = _find_local_header(fp, start_dir, raw + shift, raw + concat, info)
+            if found is None:
+                return
+            shift = found - raw
+            resolved.append((info, found))
+    for info, new_offset in resolved:
+        info.header_offset = new_offset
+    _recompute_end_offsets(zf.filelist, start_dir)
+
+
 class _OwnedZipFile(zipfile.ZipFile):
+    def __init__(self, stream: io.BufferedIOBase) -> None:
+        super().__init__(stream)
+        self._offsets_checked = False
+
+    def ensure_header_offsets(self) -> None:
+        if self._offsets_checked:
+            return
+        self._offsets_checked = True
+        _reconcile_header_offsets(self)
+
+    def open(
+        self,
+        name: str | zipfile.ZipInfo,
+        mode: Literal["r", "w"] = "r",
+        pwd: bytes | None = None,
+        *,
+        force_zip64: bool = False,
+    ) -> IO[bytes]:
+        if mode == "r":
+            self.ensure_header_offsets()
+        return super().open(name, mode=mode, pwd=pwd, force_zip64=force_zip64)
+
     def close(self) -> None:
         stream = self.fp
         try:
@@ -159,8 +368,12 @@ def open_zip_archive(services: Services, media_id: int) -> tuple[zipfile.ZipFile
     on_close: Callable[[], None] | None = None
     if row["source"] == "drive":
         blob_id = row["blob_id"] if "blob_id" in row.keys() else None  # noqa: SIM118
-        if blob_id and services.blobs is not None:
+        if blob_id and services.blobs is not None and services.blobs.exists(str(blob_id)):
             blobs = services.blobs
+            try:
+                size = blobs.plain_size(str(blob_id))
+            except BlobCorruptError as exc:
+                raise DriveError("local zip copy is corrupt") from exc
 
             def read_blob(start: int, length: int) -> bytes:
                 return blobs.read_range(str(blob_id), int(start), int(length))
@@ -177,7 +390,13 @@ def open_zip_archive(services: Services, media_id: int) -> tuple[zipfile.ZipFile
                     size = int(services.drive.get(file_id).size)
 
             def read_drive(start: int, length: int) -> bytes:
-                return b"".join(reader.read(file_id, int(start), int(start + length - 1)))
+                data = b"".join(reader.read(file_id, int(start), int(start + length - 1)))
+                if len(data) < length and start + len(data) < size:
+                    raise OSError(
+                        errno.EIO,
+                        f"short Drive read at offset {start}: got {len(data)}, want {length}",
+                    )
+                return data
 
             read_fn = read_drive
     else:
@@ -365,10 +584,8 @@ def extract_archive(
     resume: ResumePoint | None = None,
     on_folder: Callable[[int], None] = lambda _: None,
 ) -> dict[str, Any]:
-    _make_local(services, media_id, is_cancelled)
-    zf, row = open_zip_archive(services, media_id)
+    zf, row, plan = _open_extract_plan(services, media_id, media_only, is_cancelled)
     with zf:
-        plan = plan_extraction(zf, media_only)
         bid = batch_id or generate_batch_id()
         if row["source"] == "drive":
             created_files, created_bytes = _extract_to_drive(
@@ -402,15 +619,176 @@ def extract_archive(
     }
 
 
-def _make_local(services: Services, media_id: int, is_cancelled: Callable[[], bool]) -> None:
-    if services.drive is None or services.blobs is None:
+def _probe_local_headers(zf: zipfile.ZipFile, plan: list[_PlannedEntry]) -> None:
+    if isinstance(zf, _OwnedZipFile):
+        zf.ensure_header_offsets()
+    fp = zf.fp
+    if fp is None:
+        raise zipfile.BadZipFile("zip has no underlying stream")
+    for entry in plan:
+        if entry.is_dir:
+            continue
+        offset = int(entry.info.header_offset)
+        if offset < 0:
+            raise zipfile.BadZipFile(f"Negative file header offset {offset} for {entry.entry_path!r}")
+        fp.seek(offset)
+        magic = fp.read(4)
+        if magic != _LOCAL_HEADER_SIG:
+            raise zipfile.BadZipFile(
+                f"Bad magic number for file header at {offset} for {entry.entry_path!r}: got {magic!r}"
+            )
+
+
+def _zip_failure_detail(services: Services, media_id: int, exc: BaseException) -> str:
+    row = (
+        services.catalog.conn()
+        .execute("SELECT name, size_bytes, content_hash, blob_id FROM media WHERE id = ?", (media_id,))
+        .fetchone()
+    )
+    name = str(row["name"]) if row else str(media_id)
+    size = int(row["size_bytes"] or 0) if row else 0
+    blob_id = str(row["blob_id"]) if row and row["blob_id"] else None
+    head = tail = plain = "?"
+    if blob_id and services.blobs is not None and services.blobs.exists(blob_id):
+        try:
+            plain_n = services.blobs.plain_size(blob_id)
+            plain = str(plain_n)
+            head = services.blobs.read_range(blob_id, 0, 4).hex()
+            tail = services.blobs.read_range(blob_id, max(0, plain_n - 22), 22).hex() if plain_n else ""
+        except BlobCorruptError as corrupt:
+            plain = f"corrupt:{corrupt}"
+    return (
+        f"{name}: {type(exc).__name__}: {exc} "
+        f"(catalog_size={size} plain_size={plain} head={head} tail={tail} hash={row['content_hash'] if row else None})"
+    )
+
+
+def _open_extract_plan(
+    services: Services,
+    media_id: int,
+    media_only: bool,
+    is_cancelled: Callable[[], bool],
+) -> tuple[zipfile.ZipFile, Row, list[_PlannedEntry]]:
+    retried = False
+    while True:
+        ensure_local_zip(services, media_id, is_cancelled)
+        zf: zipfile.ZipFile | None = None
+        try:
+            zf, row = open_zip_archive(services, media_id)
+            plan = plan_extraction(zf, media_only)
+            _probe_local_headers(zf, plan)
+        except (zipfile.BadZipFile, BlobCorruptError, OSError) as exc:
+            if zf is not None:
+                zf.close()
+            detail = _zip_failure_detail(services, media_id, exc)
+            source = services.catalog.conn().execute("SELECT source FROM media WHERE id = ?", (media_id,)).fetchone()
+            if retried or source is None or source["source"] != "drive":
+                log.warning("zip open failed after retry: %s", detail)
+                raise DriveError(f"cannot open zip ({detail})") from exc
+            log.warning("zip open failed; dropping local copy and retrying: %s", detail)
+            _drop_drive_blob(services, media_id)
+            retried = True
+            continue
+        return zf, row, plan
+
+
+def _drop_drive_blob(services: Services, media_id: int) -> None:
+    conn = services.catalog.conn()
+    row = conn.execute(
+        "SELECT drive_file_id, blob_id FROM media WHERE id = ? AND source = 'drive'", (media_id,)
+    ).fetchone()
+    if row is None:
         return
-    try:
-        fetch_blob(
-            services.catalog, services.drive, services.blobs, media_id, lanes=services.lanes, cancelled=is_cancelled
+    blob_id = row["blob_id"]
+    with transaction(conn):
+        conn.execute(
+            "UPDATE media SET blob_id = NULL, sync_state = CASE WHEN sync_state = 'pinned' THEN 'pinned' "
+            "ELSE 'cloud' END WHERE id = ?",
+            (media_id,),
         )
-    except DriveError as exc:
-        log.info("could not copy the zip locally before extracting: %s", type(exc).__name__)
+    if blob_id and services.blobs is not None:
+        services.blobs.delete(str(blob_id))
+    file_id = row["drive_file_id"]
+    if file_id and services.drive_reader is not None:
+        services.drive_reader.invalidate(str(file_id))
+
+
+def _sync_drive_zip_meta(services: Services, media_id: int) -> int:
+    if services.drive is None:
+        raise DriveError("Google Drive is not connected")
+    conn = services.catalog.conn()
+    row = conn.execute(
+        "SELECT drive_file_id, size_bytes, content_hash, blob_id FROM media WHERE id = ? AND source = 'drive'",
+        (media_id,),
+    ).fetchone()
+    if row is None:
+        raise FileNotFoundError(f"Media {media_id} not found")
+    file_id = str(row["drive_file_id"] or "")
+    if not file_id:
+        raise DriveError("zip has no Drive file id")
+    meta = services.drive.get(file_id)
+    live_size = int(meta.size)
+    stale = live_size != int(row["size_bytes"] or 0) or (
+        meta.md5 is not None and row["content_hash"] is not None and meta.md5 != row["content_hash"]
+    )
+    if stale:
+        with transaction(conn):
+            conn.execute(
+                "UPDATE media SET size_bytes = ?, content_hash = COALESCE(?, content_hash) WHERE id = ?",
+                (live_size, meta.md5, media_id),
+            )
+        if row["blob_id"] is not None:
+            _drop_drive_blob(services, media_id)
+    return live_size
+
+
+def _zip_blob_usable(services: Services, blob_id: str, expected_size: int) -> bool:
+    if services.blobs is None or not services.blobs.exists(blob_id):
+        return False
+    try:
+        if services.blobs.plain_size(blob_id) != expected_size:
+            return False
+        head = services.blobs.read_range(blob_id, 0, 4)
+        if head.startswith(b"PK"):
+            return True
+        tail_start = max(0, expected_size - 0xFFFF - _EOCD_SIZE)
+        tail = services.blobs.read_range(blob_id, tail_start, expected_size - tail_start)
+    except BlobCorruptError:
+        return False
+    return _EOCD_SIG in tail
+
+
+def ensure_local_zip(services: Services, media_id: int, is_cancelled: Callable[[], bool] = lambda: False) -> None:
+    conn = services.catalog.conn()
+    row = conn.execute("SELECT source, blob_id, size_bytes FROM media WHERE id = ?", (media_id,)).fetchone()
+    if row is None:
+        raise FileNotFoundError(f"Media {media_id} not found")
+    if row["source"] != "drive":
+        return
+    if services.drive is None or services.blobs is None:
+        raise DriveError("Google Drive is not connected")
+    expected = int(row["size_bytes"] or 0)
+    blob_id = str(row["blob_id"]) if row["blob_id"] else None
+    try:
+        expected = _sync_drive_zip_meta(services, media_id)
+    except DriveError:
+        if blob_id and _zip_blob_usable(services, blob_id, expected):
+            return
+        raise
+    row = conn.execute("SELECT blob_id FROM media WHERE id = ?", (media_id,)).fetchone()
+    blob_id = str(row["blob_id"]) if row and row["blob_id"] else None
+    if blob_id and not _zip_blob_usable(services, blob_id, expected):
+        _drop_drive_blob(services, media_id)
+        blob_id = None
+    if blob_id is not None:
+        return
+    fetched = fetch_blob(
+        services.catalog, services.drive, services.blobs, media_id, lanes=services.lanes, cancelled=is_cancelled
+    )
+    if not fetched or not _zip_blob_usable(services, fetched, expected):
+        if fetched:
+            _drop_drive_blob(services, media_id)
+        raise DriveError("could not download a complete zip for extraction")
 
 
 def _extract_to_drive(
@@ -620,6 +998,7 @@ def extract_single_entry(
     password: str | None = None,
 ) -> dict[str, Any]:
     with services.edits:
+        ensure_local_zip(services, media_id)
         zf, row = open_zip_archive(services, media_id)
         with zf:
             data = read_zip_entry(zf, entry_path, password)

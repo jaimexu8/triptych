@@ -61,7 +61,7 @@ def test_stale_chunk_cache_breaks_zip_until_invalidated() -> None:
 
     with (
         zipfile.ZipFile(RangeSeekableFile(len(second), read_range)) as zf,
-        pytest.raises(zipfile.BadZipFile, match=r"Bad magic number|File name"),
+        pytest.raises((zipfile.BadZipFile, OSError)),
     ):
         for info in zf.infolist():
             zf.read(info)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import struct
 import threading
 import time
 import zipfile
@@ -15,6 +16,7 @@ import pytest
 from PIL import Image
 
 from conftest import PASSPHRASE, FakeClock
+from triptych.catalog.db import transaction
 from triptych.config import Config
 from triptych.drive.cache import evict_cached_files
 from triptych.drive.fake import ROOT_ID, FakeDrive
@@ -131,6 +133,162 @@ def test_drive_extraction_is_usable_before_anything_is_uploaded(state: AppState,
     srv.work.drain()
     assert thumb.result() is True
     assert drive.uploads == 0
+
+
+def test_extract_drops_truncated_blob_and_redownloads(state: AppState, drive: SlowDrive) -> None:
+    srv = state.services()
+    assert srv.blobs is not None
+    full = _zip(ENTRIES)
+    file = drive.add_file("pack.zip", full, ROOT_ID)
+    _sync(srv)
+    row = srv.catalog.conn().execute("SELECT id FROM media WHERE drive_file_id = ?", (file.id,)).fetchone()
+    zip_id = int(row["id"])
+    bad_id = srv.blobs.put(full[: max(64, len(full) // 4)])
+    with transaction(srv.catalog.conn()):
+        srv.catalog.conn().execute(
+            "UPDATE media SET blob_id = ?, size_bytes = ? WHERE id = ?",
+            (bad_id, srv.blobs.plain_size(bad_id), zip_id),
+        )
+
+    result = archives.extract_archive(srv, zip_id)
+
+    assert result["extracted_files"] == 3
+    again = srv.catalog.conn().execute("SELECT blob_id, size_bytes FROM media WHERE id = ?", (zip_id,)).fetchone()
+    assert again["blob_id"] != bad_id
+    assert int(again["size_bytes"]) == len(full)
+    assert not srv.blobs.exists(bad_id)
+
+
+def test_extract_redownloads_when_local_headers_are_corrupt(state: AppState, drive: SlowDrive) -> None:
+    srv = state.services()
+    assert srv.blobs is not None
+    full = _zip(ENTRIES)
+    file = drive.add_file("pack.zip", full, ROOT_ID)
+    _sync(srv)
+    row = (
+        srv.catalog.conn().execute("SELECT id, content_hash FROM media WHERE drive_file_id = ?", (file.id,)).fetchone()
+    )
+    zip_id = int(row["id"])
+    damaged = bytearray(full)
+    second = damaged.find(b"PK\x03\x04", 4)
+    assert second > 0
+    damaged[second : second + 4] = b"XXXX"
+    bad_id = srv.blobs.put(bytes(damaged))
+    with transaction(srv.catalog.conn()):
+        srv.catalog.conn().execute(
+            "UPDATE media SET blob_id = ?, size_bytes = ?, content_hash = ? WHERE id = ?",
+            (bad_id, len(damaged), row["content_hash"], zip_id),
+        )
+
+    result = archives.extract_archive(srv, zip_id)
+
+    assert result["extracted_files"] == 3
+    again = srv.catalog.conn().execute("SELECT blob_id FROM media WHERE id = ?", (zip_id,)).fetchone()
+    assert again["blob_id"] != bad_id
+    assert not srv.blobs.exists(bad_id)
+
+
+def _zip_with_dir(entries: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("pack/", b"")
+        for name, data in entries.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def _eocd_offset(data: bytes) -> int:
+    return int(struct.unpack("<4sHHHHIIH", data[-22:])[6])
+
+
+def _insert_gap_before_cd(raw: bytes, gap: bytes) -> bytes:
+    offset_cd = _eocd_offset(raw)
+    return raw[:offset_cd] + gap + raw[offset_cd:]
+
+
+def _entry_offsets(raw: bytes) -> list[int]:
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        return [info.header_offset for info in zf.infolist()]
+
+
+def test_extract_and_archive_zip_with_gap_before_central_directory(state: AppState, drive: SlowDrive) -> None:
+    srv = state.services()
+    entries = {f"pack/img_{i}.png": _png((i * 40 % 256, i * 20 % 256, 100)) for i in range(6)}
+    base = _zip_with_dir(entries)
+    padded = _insert_gap_before_cd(base, b"\x1d\x82\xd1\xd6" * 64)
+
+    with zipfile.ZipFile(io.BytesIO(padded)) as raw_zf, pytest.raises(zipfile.BadZipFile, match="Bad magic number"):
+        raw_zf.read("pack/img_0.png")
+
+    drive.add_file("pack.zip", padded, ROOT_ID)
+    _sync(srv)
+    row = srv.catalog.conn().execute("SELECT id FROM media WHERE source = 'drive' AND name = 'pack.zip'").fetchone()
+    zip_id = int(row["id"])
+
+    job = batch_jobs.enqueue_extract(srv, [zip_id], media_only=True, archive=True, password=None)
+    srv.work.drain()
+    assert srv.batch_jobs is not None
+    done = srv.batch_jobs.get(job["id"])
+    assert done is not None
+    assert done["status"] == "completed"
+    assert done["result"]["failed"] == []
+    assert done["result"]["archive_failed"] == []
+    assert done["result"]["extracted"] == [{"media_id": zip_id, "folder_name": "pack", "files": 6}]
+
+    _flush(srv)
+    remote = _remote(drive)
+    assert "Archive/pack.zip" in remote
+    assert {p for p in remote if p.startswith("pack/")} == set(entries)
+
+
+def test_extract_zip_with_mid_archive_gap_multiple_gaps_sfx_and_negative_concat(
+    state: AppState, drive: SlowDrive
+) -> None:
+    srv = state.services()
+    entries = {f"pack/img_{i}.png": _png((i * 30 % 256, 50, 200)) for i in range(6)}
+    base = _zip_with_dir(entries)
+    offsets = _entry_offsets(base)
+    offset_cd = _eocd_offset(base)
+
+    mid_pos = offsets[3]
+    mid_gap = base[:mid_pos] + (b"\xaa" * 512) + base[mid_pos:]
+
+    two_gaps = (
+        base[: offsets[2]]
+        + (b"\xbb" * 300)
+        + base[offsets[2] : offsets[5]]
+        + (b"\xcc" * 400)
+        + base[offsets[5] : offset_cd]
+        + (b"\xdd" * 200)
+        + base[offset_cd:]
+    )
+
+    sfx = b"MZ\x90\x00SFX_STUB" + (b"\x00" * 1024) + base
+
+    eocd = list(struct.unpack("<4sHHHHIIH", base[-22:]))
+    eocd[6] = int(eocd[6]) + 128
+    neg_concat = base[:-22] + struct.pack("<4sHHHHIIH", *eocd)
+
+    for label, payload in [
+        ("mid_gap.zip", mid_gap),
+        ("two_gaps.zip", two_gaps),
+        ("sfx.zip", sfx),
+        ("neg_concat.zip", neg_concat),
+    ]:
+        drive.add_file(label, payload, ROOT_ID)
+    _sync(srv)
+
+    for label in ("mid_gap.zip", "two_gaps.zip", "sfx.zip", "neg_concat.zip"):
+        row = (
+            srv.catalog.conn().execute("SELECT id FROM media WHERE source = 'drive' AND name = ?", (label,)).fetchone()
+        )
+        zip_id = int(row["id"])
+        res = archives.extract_archive(srv, zip_id)
+        assert res["extracted_files"] == 6
+        zf, _ = archives.open_zip_archive(srv, zip_id)
+        with zf:
+            for name, expected in entries.items():
+                assert archives.read_zip_entry(zf, name) == expected
 
 
 def test_queued_uploads_run_in_parallel_and_land_in_the_right_folders(state: AppState, drive: SlowDrive) -> None:

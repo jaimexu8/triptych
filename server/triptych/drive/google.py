@@ -411,10 +411,27 @@ class GoogleDriveClient:
         if resp.status == 206:
             if len(resp.body) < 1:
                 raise DriveError(f"empty ranged body for {file_id}")
-            return resp.body[:want]
+            cr = resp.headers.get("content-range", "")
+            if cr.startswith("bytes "):
+                try:
+                    span = cr[6:].split("/", 1)[0]
+                    got_start = int(span.split("-", 1)[0])
+                except ValueError as exc:
+                    raise DriveError(f"malformed Content-Range for {file_id}: {cr}") from exc
+                if got_start != start:
+                    raise DriveError(f"unexpected Content-Range {cr} for request {start}-{end}")
+                return resp.body[:want]
+            if len(resp.body) == want:
+                return resp.body
+            raise DriveError(f"206 response missing Content-Range for {file_id} range {start}-{end}")
         if resp.status == 200:
-            return resp.body[start : end + 1]
-        return resp.body
+            body = resp.body
+            if len(body) == want:
+                return body
+            if len(body) > end:
+                return body[start : end + 1]
+            raise DriveError(f"unexpected 200 body length {len(body)} for range {start}-{end}")
+        raise DriveError(f"unexpected download status {resp.status} for {file_id}")
 
     def get(self, file_id: str) -> DriveFile:
         params = urllib.parse.urlencode({"fields": FILE_FIELDS})

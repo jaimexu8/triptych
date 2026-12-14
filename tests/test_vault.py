@@ -87,6 +87,7 @@ def test_decrypt_range_reads_only_needed_chunks(tmp_path: Path) -> None:
     data = bytes(i % 253 for i in range(blobs.CHUNK * 3 + 100))
     blob_id = store.put(data)
     path = store.path_for(blob_id)
+    assert store.plain_size(blob_id) == len(data)
     assert blobs.decrypt_range(key, path, blobs.CHUNK - 5, 10) == data[blobs.CHUNK - 5 : blobs.CHUNK + 5]
     assert blobs.decrypt_range(key, path, len(data) - 3, 100) == data[-3:]
     assert blobs.decrypt_range(key, path, len(data) + 5, 10) == b""

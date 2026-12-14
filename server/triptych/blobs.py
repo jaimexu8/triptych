@@ -5,6 +5,7 @@ import secrets
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import BinaryIO
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
@@ -230,6 +231,23 @@ class BlobStore:
     def exists(self, blob_id: str) -> bool:
         return self.path_for(blob_id).is_file()
 
+    def plain_size(self, blob_id: str) -> int:
+        path = self.path_for(blob_id)
+        step = CHUNK + TAG
+        with path.open("rb") as fh:
+            cipher, header = _reader(self._key, fh.read(SEALED_HEADER))
+            size = os.fstat(fh.fileno()).st_size - header
+            count = max(1, -(-size // step))
+            plain = size - count * TAG
+            if size < TAG or plain < 0:
+                raise BlobCorruptError("blob too short")
+            fh.seek(header + (count - 1) * step)
+            try:
+                cipher.decrypt(_nonce(count - 1, True), fh.read(step), None)
+            except Exception as exc:
+                raise BlobCorruptError("blob is truncated") from exc
+            return plain
+
     def sweep_partials(self) -> int:
         if not self.root.is_dir():
             return 0
@@ -243,6 +261,26 @@ class BlobStore:
 
     def get(self, blob_id: str) -> bytes:
         return decrypt(self._key, self.path_for(blob_id).read_bytes())
+
+    def copy_plain(self, blob_id: str, dest: BinaryIO) -> int:
+        path = self.path_for(blob_id)
+        step = CHUNK + TAG
+        written = 0
+        with path.open("rb") as fh:
+            cipher, header = _reader(self._key, fh.read(SEALED_HEADER))
+            size = os.fstat(fh.fileno()).st_size - header
+            count = max(1, -(-size // step))
+            if size < TAG or size - count * TAG < 0:
+                raise BlobCorruptError("blob too short")
+            for i in range(count):
+                fh.seek(header + i * step)
+                try:
+                    chunk = cipher.decrypt(_nonce(i, i == count - 1), fh.read(step), None)
+                except Exception as exc:
+                    raise BlobCorruptError("blob failed authentication") from exc
+                dest.write(chunk)
+                written += len(chunk)
+        return written
 
     def read_range(self, blob_id: str, start: int, length: int) -> bytes:
         return decrypt_range(self._key, self.path_for(blob_id), start, length)

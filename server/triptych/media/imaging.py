@@ -20,7 +20,7 @@ def register_openers() -> None:
     pillow_heif.register_heif_opener()
 
 
-def _encode_jpeg(img: Image.Image, quality: int) -> bytes:
+def encode_jpeg(img: Image.Image, quality: int) -> bytes:
     if img.mode not in ("RGB", "L"):
         background = Image.new("RGB", img.size, (14, 11, 25))
         rgba = img.convert("RGBA")
@@ -29,6 +29,10 @@ def _encode_jpeg(img: Image.Image, quality: int) -> bytes:
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=quality, optimize=True)
     return buf.getvalue()
+
+
+def _encode_jpeg(img: Image.Image, quality: int) -> bytes:
+    return encode_jpeg(img, quality)
 
 
 def render_jpeg(src: BinaryIO, edge: int, quality: int) -> bytes:

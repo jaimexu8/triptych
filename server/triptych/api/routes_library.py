@@ -184,17 +184,24 @@ def media_info(media_id: int, services: ServicesDep) -> dict[str, object]:
         "important_direct": bool(row["important"]),
         "importance_reason": row["important_reason"],
         "view": view,
-        "pages": _pdf_pages(services, media_id) if view == "pdf" else None,
+        "pages": _pdf_pages(services, row) if view == "pdf" else None,
     }
 
 
-def _pdf_pages(services: Services, media_id: int) -> list[dict[str, float]] | None:
+def _pdf_pages(services: Services, row: Row) -> list[dict[str, float]] | None:
+    media_id = int(row["id"])
+    cache_key = (media_id, int(row["mtime"] or 0), int(row["size_bytes"] or 0))
+    cached = services.pdf_size_cache.get(cache_key)
+    if cached is not None:
+        return cached
     try:
         with open_media_stream(services, media_id) as src:
             sizes = pdf.page_sizes(src)
     except (pdf.PdfError, OSError, DriveError, RuntimeError, UnsafePathError):
         return None
-    return [{"w": size.width, "h": size.height} for size in sizes]
+    result = [{"w": size.width, "h": size.height} for size in sizes]
+    services.pdf_size_cache.put(cache_key, result)
+    return result
 
 
 class PdfPagesBody(BaseModel):
@@ -222,13 +229,17 @@ def pdf_page(media_id: int, page: int, request: Request, services: ServicesDep, 
     if row["type"] != "pdf":
         raise HTTPException(status_code=400, detail="not a pdf")
     bucket = next((w for w in PDF_PAGE_WIDTHS if w >= width), PDF_PAGE_WIDTHS[-1])
-    try:
-        with open_media_stream(services, media_id) as src:
-            data = pdf.render_page(src, page - 1, bucket)
-    except pdf.PdfError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (OSError, DriveError, RuntimeError, UnsafePathError) as exc:
-        raise HTTPException(status_code=404, detail="pdf is not available") from exc
+    cache_key = (media_id, int(row["mtime"] or 0), int(row["size_bytes"] or 0), page, bucket)
+    data = services.pdf_page_cache.get(cache_key)
+    if data is None:
+        try:
+            with open_media_stream(services, media_id) as src:
+                data = pdf.render_page(src, page - 1, bucket)
+        except pdf.PdfError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (OSError, DriveError, RuntimeError, UnsafePathError) as exc:
+            raise HTTPException(status_code=404, detail="pdf is not available") from exc
+        services.pdf_page_cache.put(cache_key, data)
     return bytes_response(request, data, "image/jpeg")
 
 
@@ -270,19 +281,19 @@ class ThumbRequest(BaseModel):
 
 @router.post("/thumbs/request", status_code=204)
 def request_thumbs(body: ThumbRequest, services: ServicesDep) -> None:
-    for media_id in body.ids:
-        if services.assets.get(media_id, "thumb") is None:
-            services.assets.ensure(media_id, "thumb", Priority.INTERACTIVE)
+    for media_id in services.assets.missing_many(body.ids, "thumb"):
+        services.assets.ensure(media_id, "thumb", Priority.INTERACTIVE)
 
 
 def _drive_response(services: Services, row: Row, request: Request) -> Response:
     blob_id = row["blob_id"]
     blobs = services.blobs
-    if blob_id is not None and blobs is not None:
+    if blob_id is not None and blobs is not None and blobs.exists(str(blob_id)):
         size = int(row["size_bytes"])
+        bid = str(blob_id)
 
         def blob_body(start: int, end: int) -> Iterator[bytes]:
-            yield blobs.read_range(str(blob_id), start, end - start + 1)
+            return blobs.iter_range(bid, start, end)
 
         return range_response(request, size, MIME.get(row["ext"], "application/octet-stream"), blob_body)
 
@@ -378,14 +389,7 @@ def media_stream(media_id: int, request: Request, services: ServicesDep) -> Resp
     blob_id = blob.blob_id
 
     def body(start: int, end: int) -> Iterator[bytes]:
-        offset = start
-        while offset <= end:
-            length = min(_PROXY_READ_CHUNK, end - offset + 1)
-            piece = services.assets.read_range(blob_id, offset, length)
-            if not piece:
-                return
-            yield piece
-            offset += len(piece)
+        return services.assets.iter_range(blob_id, start, end, chunk_size=_PROXY_READ_CHUNK)
 
     return range_response(request, blob.size_bytes, "video/mp4", body)
 

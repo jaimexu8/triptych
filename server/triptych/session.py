@@ -7,7 +7,8 @@ import os
 import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -83,6 +84,52 @@ class AlreadySetUpError(Exception):
     pass
 
 
+class LruCache[V]:
+    def __init__(self, capacity: int) -> None:
+        self._capacity = capacity
+        self._items: OrderedDict[Hashable, V] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: Hashable) -> V | None:
+        with self._lock:
+            found = self._items.get(key)
+            if found is not None:
+                self._items.move_to_end(key)
+            return found
+
+    def put(self, key: Hashable, value: V) -> None:
+        with self._lock:
+            self._items[key] = value
+            self._items.move_to_end(key)
+            while len(self._items) > self._capacity:
+                self._items.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+
+
+def sweep_orphan_blobs(catalog: Catalog, blobs: BlobStore) -> int:
+    candidates = blobs.all_ids()
+    if not candidates:
+        return 0
+    conn = catalog.conn()
+    referenced: set[str] = {str(r[0]) for r in conn.execute("SELECT blob_id FROM media WHERE blob_id IS NOT NULL")}
+    referenced.update(
+        str(r[0])
+        for r in conn.execute(
+            "SELECT json_extract(payload, '$.blob') FROM sync_queue "
+            "WHERE op = 'upload' AND status IN ('pending', 'failed') "
+            "AND json_extract(payload, '$.blob') IS NOT NULL"
+        )
+    )
+    removed = 0
+    for blob_id in candidates - referenced:
+        blobs.delete(blob_id)
+        removed += 1
+    return removed
+
+
 @dataclass
 class Services:
     key: SecretKey
@@ -101,6 +148,10 @@ class Services:
     warmer: Warmer | None = None
     batch_jobs: BatchJobManager | None = None
     zip_thumbs: LruBytes = field(default_factory=lambda: LruBytes(512))
+    pdf_page_cache: LruBytes = field(default_factory=lambda: LruBytes(64))
+    pdf_size_cache: LruCache[list[dict[str, float]]] = field(
+        default_factory=lambda: LruCache[list[dict[str, float]]](256)
+    )
     lanes: Lanes = field(default_factory=Lanes)
     drive_downloader: SyncDownloader | None = None
     downloads: DownloadTickets = field(default_factory=DownloadTickets)
@@ -116,6 +167,11 @@ class Services:
     def reel_settings(self) -> ReelSettings:
         return ReelSettings(int(self.settings["reel_clip_ms"]), int(self.settings["reel_max_clips"]))
 
+    def sweep_orphan_blobs(self) -> int:
+        if self.blobs is None:
+            return 0
+        return sweep_orphan_blobs(self.catalog, self.blobs)
+
     def close(self) -> None:
         self.stopping.set()
         if self.batch_jobs is not None:
@@ -128,11 +184,14 @@ class Services:
             self.drive_outbox.close()
         self.lanes.stop()
         self.work.stop()
+        self.assets.close()
         self.catalog.close()
         self.thumbs.close()
         if self.blobs is not None:
             self.blobs.close()
         self.zip_thumbs.clear()
+        self.pdf_page_cache.clear()
+        self.pdf_size_cache.clear()
         self.downloads.clear()
         self.key.wipe()
 
@@ -366,6 +425,7 @@ class AppState:
             threading.Thread(target=self._finish_open, args=(services,), name="unlock-warm", daemon=True).start()
         else:
             assets.sweep_orphans()
+            services.sweep_orphan_blobs()
             warmer.warm_all()
 
     def _finish_open(self, services: Services) -> None:
@@ -373,6 +433,9 @@ class AppState:
             if self._services is not services:
                 return
             services.assets.sweep_orphans()
+            if self._services is not services:
+                return
+            services.sweep_orphan_blobs()
             if self._services is not services:
                 return
             if services.warmer is not None:

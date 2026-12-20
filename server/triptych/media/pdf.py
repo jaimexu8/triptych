@@ -96,9 +96,8 @@ def render_page(source: Source, index: int, width_px: int) -> bytes:
 def thumbnail(source: Source) -> bytes:
     with _document(source) as doc:
         img = _render(doc, 0, imaging.THUMB_EDGE * 2)
-    out = io.BytesIO()
-    img.save(out, "PNG")
-    return imaging.thumbnail_from_bytes(out.getvalue())
+    img.thumbnail((imaging.THUMB_EDGE, imaging.THUMB_EDGE), Image.Resampling.LANCZOS)
+    return imaging.encode_jpeg(img, 82)
 
 
 def page_count(source: Source) -> int:

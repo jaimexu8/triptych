@@ -3,8 +3,9 @@ from __future__ import annotations
 import io
 import json
 import logging
+import threading
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator, Sequence
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -47,10 +48,22 @@ class Asset:
     meta: dict[str, object]
 
 
-@dataclass(frozen=True)
 class _VideoReaders:
-    blobs: BlobStore | None
-    drive_reader: DriveReader | None
+    def __init__(
+        self,
+        blobs: Callable[[], BlobStore | None],
+        drive_reader: Callable[[], DriveReader | None],
+    ) -> None:
+        self._blobs = blobs
+        self._drive_reader = drive_reader
+
+    @property
+    def blobs(self) -> BlobStore | None:
+        return self._blobs()
+
+    @property
+    def drive_reader(self) -> DriveReader | None:
+        return self._drive_reader()
 
 
 @dataclass(frozen=True)
@@ -61,6 +74,9 @@ class BlobAsset:
 
 
 _EVICTABLE = f"m.important_effective = 0 AND m.sync_state != 'pinned' AND NOT {local_copy()}"
+_SQL_IN_CHUNK = 900
+_EVICT_EVERY_STORES = 32
+_EVICT_EVERY_BYTES = 16 * (1 << 20)
 
 
 class NotGeneratedError(ExpectedJobError):
@@ -90,6 +106,25 @@ class Assets:
         self._transcode = transcode
         self._reel_settings = reel_settings
         self._on_change = on_change
+        self._range_lock = threading.Lock()
+        self._range_server: MediaRangeServer | None = None
+        self._evict_lock = threading.Lock()
+        self._stores_since_evict = 0
+        self._bytes_since_evict = 0
+
+    def close(self) -> None:
+        with self._range_lock:
+            server = self._range_server
+            self._range_server = None
+        if server is not None:
+            server.close()
+
+    def _get_range_server(self) -> MediaRangeServer:
+        with self._range_lock:
+            if self._range_server is None:
+                readers = _VideoReaders(lambda: self._file_blobs, lambda: self._drive_reader)
+                self._range_server = MediaRangeServer(readers)
+            return self._range_server
 
     def set_drive(self, drive: DriveClient | None, drive_reader: DriveReader | None) -> None:
         self._drive = drive
@@ -138,6 +173,38 @@ class Assets:
 
     def read_range(self, blob_id: str, start: int, length: int) -> bytes:
         return self._blobs.read_range(blob_id, start, length)
+
+    def iter_range(self, blob_id: str, start: int, end: int, chunk_size: int = 256 * 1024) -> Iterator[bytes]:
+        return self._blobs.iter_range(blob_id, start, end, chunk_size=chunk_size)
+
+    def missing_many(self, media_ids: Sequence[int], kind: AssetKind) -> list[int]:
+        unique = list(dict.fromkeys(media_ids))
+        if not unique:
+            return []
+        fresh = self._fresh_meta(kind)
+        conn = self._catalog.conn()
+        present: set[int] = set()
+        for offset in range(0, len(unique), _SQL_IN_CHUNK):
+            batch = unique[offset : offset + _SQL_IN_CHUNK]
+            placeholders = ",".join("?" for _ in batch)
+            rows = conn.execute(
+                f"SELECT a.media_id, a.blob_id, a.meta FROM asset a JOIN media m ON m.id = a.media_id "
+                f"WHERE a.kind = ? AND a.media_id IN ({placeholders}) "
+                f"AND a.source_mtime = m.mtime AND a.source_size = m.size_bytes",
+                (kind, *batch),
+            ).fetchall()
+            for row in rows:
+                meta: dict[str, object] = json.loads(row["meta"]) if row["meta"] else {}
+                if any(meta.get(k) != v for k, v in fresh.items()):
+                    continue
+                blob_id = str(row["blob_id"])
+                try:
+                    if not self._blobs.path_for(blob_id).is_file():
+                        continue
+                except ValueError:
+                    continue
+                present.add(int(row["media_id"]))
+        return [mid for mid in unique if mid not in present]
 
     def get(self, media_id: int, kind: AssetKind) -> Asset | None:
         blob = self.get_blob(media_id, kind)
@@ -331,9 +398,12 @@ class Assets:
             blob_id=blob_id,
             drive_file_id=str(row["drive_file_id"]),
         )
-        readers = _VideoReaders(self._file_blobs, self._drive_reader)
-        with MediaRangeServer(readers) as server:
-            yield server.register(src)
+        server = self._get_range_server()
+        url = server.register(src)
+        try:
+            yield url
+        finally:
+            server.unregister(src.media_id)
 
     def _drive_bytes(self, row: Row) -> bytes | None:
         if row["blob_id"] is not None and self._file_blobs is not None:
@@ -371,13 +441,25 @@ class Assets:
                 "created_at = excluded.created_at",
                 (media_id, kind, blob_id, len(data), json.dumps(meta), mtime, size, int(time.time() * 1000)),
             )
-        self.collect_removed()
+        if conn.execute("SELECT 1 FROM asset_removed LIMIT 1").fetchone() is not None:
+            self.collect_removed()
         self._on_change()
-        self.evict()
+        should_evict = False
+        with self._evict_lock:
+            self._stores_since_evict += 1
+            self._bytes_since_evict += len(data)
+            if self._stores_since_evict >= _EVICT_EVERY_STORES or self._bytes_since_evict >= _EVICT_EVERY_BYTES:
+                self._stores_since_evict = 0
+                self._bytes_since_evict = 0
+                should_evict = True
+        if should_evict:
+            self.evict()
 
     def collect_removed(self) -> int:
         conn = self._catalog.conn()
         removed = [str(r["blob_id"]) for r in conn.execute("SELECT blob_id FROM asset_removed")]
+        if not removed:
+            return 0
         for blob_id in removed:
             self._blobs.delete(blob_id)
         with transaction(conn):

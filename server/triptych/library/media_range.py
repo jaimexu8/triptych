@@ -63,11 +63,12 @@ class MediaRangeServer:
         self._readers = readers
         self._token = secrets.token_urlsafe(24)
         self._sources: dict[int, MediaSource] = {}
+        self._refcounts: dict[int, int] = {}
         self._lock = threading.Lock()
         self._server: http.server.ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
-    def _ensure_started(self) -> int:
+    def _ensure_started_locked(self) -> int:
         if self._server is not None:
             return int(self._server.server_address[1])
 
@@ -155,19 +156,17 @@ class MediaRangeServer:
         return int(server.server_address[1])
 
     def _stream_range(self, src: MediaSource, start: int, end: int, out: io.BufferedIOBase | BinaryIO) -> None:
-        if src.blob_id is not None and self._readers.blobs is not None:
-            offset = start
-            while offset <= end:
-                chunk_len = min(_STREAM_CHUNK_BYTES, end - offset + 1)
-                chunk = self._readers.blobs.read_range(src.blob_id, offset, chunk_len)
+        blobs = self._readers.blobs
+        if src.blob_id is not None and blobs is not None:
+            for chunk in blobs.iter_range(src.blob_id, start, end, chunk_size=_STREAM_CHUNK_BYTES):
                 if not chunk:
                     break
                 out.write(chunk)
-                offset += len(chunk)
             return
 
-        if self._readers.drive_reader is not None and src.drive_file_id is not None:
-            for piece in self._readers.drive_reader.read(src.drive_file_id, start, end):
+        reader = self._readers.drive_reader
+        if reader is not None and src.drive_file_id is not None:
+            for piece in reader.read(src.drive_file_id, start, end):
                 if not piece:
                     continue
                 out.write(piece)
@@ -176,16 +175,29 @@ class MediaRangeServer:
         raise RuntimeError("Drive reader not available")
 
     def register(self, src: MediaSource) -> str:
-        port = self._ensure_started()
         with self._lock:
+            port = self._ensure_started_locked()
             self._sources[src.media_id] = src
+            self._refcounts[src.media_id] = self._refcounts.get(src.media_id, 0) + 1
         return f"http://127.0.0.1:{port}/{self._token}/{src.media_id}"
 
+    def unregister(self, media_id: int) -> None:
+        with self._lock:
+            count = self._refcounts.get(media_id, 0)
+            if count <= 1:
+                self._refcounts.pop(media_id, None)
+                self._sources.pop(media_id, None)
+            else:
+                self._refcounts[media_id] = count - 1
+
     def close(self) -> None:
-        server = self._server
-        thread = self._thread
-        self._server = None
-        self._thread = None
+        with self._lock:
+            server = self._server
+            thread = self._thread
+            self._server = None
+            self._thread = None
+            self._sources.clear()
+            self._refcounts.clear()
         if server is not None:
             server.shutdown()
             server.server_close()

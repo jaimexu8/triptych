@@ -4,7 +4,7 @@ import io
 import os
 import secrets
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from types import TracebackType
 from typing import BinaryIO, Self
@@ -24,6 +24,7 @@ SEALED_MAGIC = b"TRPTSEAL"
 PUBLIC_LEN = 32
 SEALED_HEADER = len(SEALED_MAGIC) + PUBLIC_LEN
 _SEAL_INFO = b"triptych sealed blob v1"
+_HEX = frozenset("0123456789abcdef")
 
 
 class BlobCorruptError(Exception):
@@ -151,20 +152,25 @@ def _write_chunks(
         with tmp.open("wb") as fh:
             fh.write(header)
             index = 0
-            pending = b""
+            pending = bytearray()
             for piece in pieces:
-                pending += piece
+                pending.extend(piece)
                 start = 0
                 while len(pending) - start > CHUNK:
-                    sealed = cipher.encrypt(_nonce(index, False), pending[start : start + CHUNK], None)
+                    sealed = cipher.encrypt(_nonce(index, False), memoryview(pending)[start : start + CHUNK], None)
                     began = time.monotonic()
                     fh.write(sealed)
                     if observe is not None:
                         observe(time.monotonic() - began, len(sealed))
                     start += CHUNK
                     index += 1
-                pending = pending[start:]
-            fh.write(cipher.encrypt(_nonce(index, True), pending, None))
+                if start:
+                    del pending[:start]
+            sealed = cipher.encrypt(_nonce(index, True), pending, None)
+            began = time.monotonic()
+            fh.write(sealed)
+            if observe is not None:
+                observe(time.monotonic() - began, len(sealed))
         tmp.replace(path)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -174,7 +180,7 @@ def _write_chunks(
 
 
 def blob_path(root: Path, blob_id: str) -> Path:
-    if len(blob_id) != 32 or any(c not in "0123456789abcdef" for c in blob_id):
+    if len(blob_id) != 32 or any(c not in _HEX for c in blob_id):
         raise ValueError("invalid blob id")
     return root / blob_id[:2] / blob_id
 
@@ -211,7 +217,7 @@ class BlobStream:
                 raise BlobCorruptError("blob too short")
             fh.seek(header + (count - 1) * step)
             try:
-                cipher.decrypt(_nonce(count - 1, True), fh.read(step), None)
+                last_chunk = cipher.decrypt(_nonce(count - 1, True), fh.read(step), None)
             except Exception as exc:
                 raise BlobCorruptError("blob is truncated") from exc
         except BaseException:
@@ -223,6 +229,9 @@ class BlobStream:
         self._count = count
         self.size = plain
         self._pos = 0
+        self._cached_index: int | None = count - 1
+        self._cached_chunk: bytes = last_chunk
+        self.chunks_decrypted = 1
 
     def __enter__(self) -> Self:
         return self
@@ -236,6 +245,8 @@ class BlobStream:
         self.close()
 
     def close(self) -> None:
+        self._cached_index = None
+        self._cached_chunk = b""
         self._fh.close()
 
     def tell(self) -> int:
@@ -255,21 +266,35 @@ class BlobStream:
         self._pos = target
         return self._pos
 
+    def _decrypt_chunk(self, index: int) -> bytes:
+        step = CHUNK + TAG
+        self._fh.seek(self._header + index * step)
+        try:
+            plain = self._cipher.decrypt(_nonce(index, index == self._count - 1), self._fh.read(step), None)
+        except Exception as exc:
+            raise BlobCorruptError("blob failed authentication") from exc
+        self.chunks_decrypted += 1
+        return plain
+
+    def _read_chunk(self, index: int) -> bytes:
+        if self._cached_index != index:
+            self._cached_chunk = self._decrypt_chunk(index)
+            self._cached_index = index
+        return self._cached_chunk
+
     def read(self, size: int = -1, /) -> bytes:
         if self._pos >= self.size or size == 0:
             return b""
         want = self.size - self._pos if size < 0 else min(size, self.size - self._pos)
         start = self._pos
         end = start + want
-        step = CHUNK + TAG
         first, last = start // CHUNK, (end - 1) // CHUNK
-        out: list[bytes] = []
-        for i in range(first, last + 1):
-            self._fh.seek(self._header + i * step)
-            try:
-                out.append(self._cipher.decrypt(_nonce(i, i == self._count - 1), self._fh.read(step), None))
-            except Exception as exc:
-                raise BlobCorruptError("blob failed authentication") from exc
+        if first == last:
+            chunk = self._read_chunk(first)
+            offset = start - first * CHUNK
+            self._pos = end
+            return chunk[offset : offset + want]
+        out = [self._read_chunk(i) for i in range(first, last + 1)]
         joined = b"".join(out)
         offset = start - first * CHUNK
         self._pos = end
@@ -368,10 +393,36 @@ class BlobStore:
     def read_range(self, blob_id: str, start: int, length: int) -> bytes:
         return decrypt_range(self._key, self.path_for(blob_id), start, length)
 
+    def iter_range(self, blob_id: str, start: int, end: int, chunk_size: int = 256 * 1024) -> Iterator[bytes]:
+        if chunk_size <= 0:
+            raise ValueError("chunk_size must be positive")
+        if start > end:
+            return
+        if start < 0:
+            raise ValueError("start must be non-negative")
+        with self.open_plain(blob_id) as stream:
+            if start >= stream.size:
+                return
+            stop = min(end, stream.size - 1)
+            stream.seek(start)
+            remaining = stop - start + 1
+            while remaining > 0:
+                piece = stream.read(min(chunk_size, remaining))
+                if not piece:
+                    return
+                remaining -= len(piece)
+                yield piece
+
     def delete(self, blob_id: str) -> None:
         self.path_for(blob_id).unlink(missing_ok=True)
 
     def all_ids(self) -> set[str]:
         if not self.root.is_dir():
             return set()
-        return {p.name for shard in self.root.iterdir() if shard.is_dir() for p in shard.iterdir() if len(p.name) == 32}
+        return {
+            p.name
+            for shard in self.root.iterdir()
+            if shard.is_dir()
+            for p in shard.iterdir()
+            if len(p.name) == 32 and all(c in _HEX for c in p.name)
+        }

@@ -1,6 +1,7 @@
 import { useState, type CSSProperties, type DragEvent } from "react";
 import { DRAG_TYPE, parseDraggedMediaId } from "./drag";
 import { FrameVideo } from "./FrameVideo";
+import { panelMediaStyle } from "./panelFraming";
 import { computePanelCssRect } from "./projectGeometry";
 import { clipFrameAt } from "./timelineModel";
 import type { Project, ProjectSlide } from "./types";
@@ -42,11 +43,7 @@ export function SceneCanvas({ project, slide, local, selectedPanelId, scrub, onS
           <div className="editor-canvas-inner">
             {slide.panels.map((panel) => {
               const frame = clipFrameAt(panel, local);
-              const fit = panel.fit ?? project.default_fit;
-              const mediaStyle: CSSProperties = {
-                objectFit: fit,
-                objectPosition: `${String(panel.focal_x * 100)}% ${String(panel.focal_y * 100)}%`,
-              };
+              const mediaStyle = panelMediaStyle(panel, project.default_fit);
               const scrubbing = scrub?.panelId === panel.id ? scrub : null;
               const media = frame?.clip.media ?? null;
               const label = `Track ${String(panel.panel_index + 1)}`;

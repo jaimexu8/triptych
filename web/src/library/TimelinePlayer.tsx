@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { markActive } from "../activity";
 import { videoPlaybackUrl } from "./media";
+import { panelMediaStyle } from "./panelFraming";
 import { computePanelCssRect } from "./projectGeometry";
 import { clipFrameAt, sceneAt } from "./timelineModel";
 import { formatTimecode } from "./timecode";
@@ -161,10 +162,7 @@ export function TimelinePlayer({ project, startAt, onClose }: Props) {
               {at.slide.panels.map((panel) => {
                 const frame = clipFrameAt(panel, at.local);
                 const media = frame?.clip.media ?? null;
-                const style: CSSProperties = {
-                  objectFit: panel.fit ?? project.default_fit,
-                  objectPosition: `${String(panel.focal_x * 100)}% ${String(panel.focal_y * 100)}%`,
-                };
+                const style = panelMediaStyle(panel, project.default_fit);
                 return (
                   <div
                     key={panel.id}

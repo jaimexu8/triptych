@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { FocalPad } from "./FocalPad";
+import { FramingControls } from "./FramingControls";
 import { formatTimecode, parseTimecode } from "./timecode";
 import type { ProjectClip, ProjectPanel } from "./types";
 
@@ -19,7 +19,7 @@ type Field = "in_point" | "out_point" | "duration";
 
 export function ClipInspector({ panel, clip, sourceDuration, defaultFit, onUpdatePanel, onUpdateClip, onSplit, onDeleteClip, onClose }: Props) {
   const [draft, setDraft] = useState<{ clipId: number; field: Field; value: string } | null>(null);
-  const ids = { fit: useId(), in: useId(), out: useId(), dur: useId(), mute: useId() };
+  const ids = { in: useId(), out: useId(), dur: useId(), mute: useId() };
   const media = clip?.media ?? null;
   const isVideo = media?.type === "video";
 
@@ -114,29 +114,7 @@ export function ClipInspector({ panel, clip, sourceDuration, defaultFit, onUpdat
 
       <div className="inspector-section">
         <span className="field-group-title">Track {panel.panel_index + 1} framing</span>
-        <div className="field">
-          <label htmlFor={ids.fit}>Fit</label>
-          <select
-            id={ids.fit}
-            value={panel.fit ?? ""}
-            onChange={(e) => {
-              const v = e.target.value;
-              void onUpdatePanel(panel.id, { fit: v === "" ? null : v });
-            }}
-          >
-            <option value="">Project default ({defaultFit})</option>
-            <option value="cover">Cover (crop to fill)</option>
-            <option value="contain">Contain (letterbox)</option>
-          </select>
-        </div>
-        {media && (
-          <FocalPad
-            imageSrc={isVideo ? `/api/media/${String(media.id)}/thumb` : `/api/media/${String(media.id)}/file`}
-            focalX={panel.focal_x}
-            focalY={panel.focal_y}
-            onChange={(focal) => void onUpdatePanel(panel.id, focal)}
-          />
-        )}
+        <FramingControls panel={panel} media={media} defaultFit={defaultFit} onUpdatePanel={onUpdatePanel} />
       </div>
     </aside>
   );

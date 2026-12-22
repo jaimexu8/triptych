@@ -325,6 +325,15 @@ test("video project: build a timeline, set durations in m:ss, undo and redo, pla
   await page.keyboard.press("ControlOrMeta+z");
   await expect(clips).toHaveCount(2);
 
+  await clips.first().click();
+  const canvasMedia = page.locator(".editor-canvas .editor-panel-media");
+  await inspector.getByRole("button", { name: "Rotate right" }).click();
+  await expect(canvasMedia).toHaveAttribute("style", /rotate\(90deg\)/);
+  await inspector.getByRole("button", { name: "Flip horizontal" }).click();
+  await expect(canvasMedia).toHaveAttribute("style", /rotate\(270deg\) scaleX\(-1\)/);
+  await inspector.getByRole("button", { name: "Reset" }).click();
+  await expect(canvasMedia).not.toHaveAttribute("style", /rotate|scaleX/);
+
   await page.getByRole("button", { name: "Play", exact: true }).click();
   const player = page.getByRole("dialog", { name: "Playing Holiday Cut" });
   await expect(player.locator("img.player-panel-media")).toBeVisible();

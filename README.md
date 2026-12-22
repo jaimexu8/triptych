@@ -48,7 +48,7 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 
 **Projects and export**
 
-- Build slides from layouts of panels, by hand or automatically from tag rules that fill panels until matches run out. Double-click a panel or a file in the editor's library drawer to preview it, with video playback, in a large window.
+- Build slides from layouts of panels, by hand or automatically from tag rules that fill panels until matches run out. Rotate, flip, zoom, and set the focal point of each panel or track; playback and exports show the same framing. Double-click a panel or a file in the editor's library drawer to preview it, with video playback, in a large window.
 - Play projects fullscreen in the browser, or export them as MP4, a PDF with one page per slide, or a single PNG or JPEG.
 - The Projects page lists past exports with their status, a download link, and Show in library, which opens the folder holding the file when it's on Drive or in a library folder.
 

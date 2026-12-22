@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { FocalPad } from "./FocalPad";
+import { FramingControls } from "./FramingControls";
 import { formatTimecode, parseTimecode } from "./timecode";
 import type { ProjectPanel } from "./types";
 
@@ -25,7 +25,6 @@ export function PanelInspector({
   const [inDraft, setInDraft] = useState<{ panelId: number; value: string } | null>(null);
   const [outDraft, setOutDraft] = useState<{ panelId: number; value: string } | null>(null);
 
-  const fitId = useId();
   const inId = useId();
   const outId = useId();
   const endBehaviorId = useId();
@@ -61,38 +60,9 @@ export function PanelInspector({
       </div>
 
       <div className="inspector-section">
-        <div className="field">
-          <label htmlFor={fitId}>Fit</label>
-          <select
-            id={fitId}
-            value={panel.fit ?? ""}
-            onChange={(e) => {
-              const v = e.target.value;
-              void onUpdatePanel(panel.id, { fit: v === "" ? null : v });
-            }}
-          >
-            <option value="">Project default ({defaultFit})</option>
-            <option value="cover">Cover (crop to fill)</option>
-            <option value="contain">Contain (letterbox)</option>
-          </select>
-        </div>
+        <span className="field-group-title">Framing</span>
+        <FramingControls panel={panel} media={panel.media} defaultFit={defaultFit} onUpdatePanel={onUpdatePanel} />
       </div>
-
-      {panel.media && (
-        <div className="inspector-section">
-          <span className="field-group-title">Focal point</span>
-          <FocalPad
-            imageSrc={
-              panel.media.type === "video"
-                ? `/api/media/${String(panel.media.id)}/thumb`
-                : `/api/media/${String(panel.media.id)}/file`
-            }
-            focalX={panel.focal_x}
-            focalY={panel.focal_y}
-            onChange={(focal) => void onUpdatePanel(panel.id, focal)}
-          />
-        </div>
-      )}
 
       {panel.media?.type === "video" && (
         <div className="inspector-section">

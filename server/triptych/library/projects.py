@@ -14,6 +14,9 @@ LayoutPreset = Literal["full", "row-2", "row-3", "row-4", "grid-2x2", "large-lef
 ProjectKind = Literal["video", "slides"]
 Fit = Literal["cover", "contain"]
 PickOrder = Literal["random", "name", "date", "duration"]
+Rotation = Literal[0, 90, 180, 270]
+MIN_ZOOM = 1.0
+MAX_ZOOM = 5.0
 
 
 class Rect(TypedDict):
@@ -67,6 +70,9 @@ _PANEL_FIELDS = frozenset(
         "fit",
         "focal_x",
         "focal_y",
+        "rotation",
+        "mirror",
+        "zoom",
         "in_point",
         "out_point",
         "loop",
@@ -287,6 +293,9 @@ def _panel_dict(pa: Row, layout: list[Rect]) -> tuple[dict[str, Any], float | No
         "fit": pa["fit"],
         "focal_x": float(pa["focal_x"]),
         "focal_y": float(pa["focal_y"]),
+        "rotation": int(pa["rotation"]),
+        "mirror": bool(pa["mirror"]),
+        "zoom": float(pa["zoom"]),
         "in_point": float(pa["in_point"]) if pa["in_point"] is not None else None,
         "out_point": float(pa["out_point"]) if pa["out_point"] is not None else None,
         "loop": bool(pa["loop"]),
@@ -374,7 +383,7 @@ def get_project(conn: Connection, project_id: int) -> dict[str, Any]:
     for pa in conn.execute(
         """
         SELECT pa.id, pa.slide_id, pa.panel_index, pa.media_id, pa.fit,
-               pa.focal_x, pa.focal_y, pa.in_point, pa.out_point,
+               pa.focal_x, pa.focal_y, pa.rotation, pa.mirror, pa.zoom, pa.in_point, pa.out_point,
                pa.loop, pa.unmuted, pa.locked, pa.rule, pa.pick_order, pa.manual_pick,
                m.name AS media_name, m.type AS media_type, m.ext AS media_ext,
                m.duration_ms AS media_duration_ms, m.width AS media_width,

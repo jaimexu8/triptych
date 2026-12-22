@@ -12,6 +12,7 @@ import {
   type PlaybackState,
 } from "./playerLogic";
 import { videoPlaybackUrl } from "./media";
+import { panelMediaStyle } from "./panelFraming";
 import { computePanelCssRect } from "./projectGeometry";
 import type { Project, ProjectPanel, ProjectSlide } from "./types";
 
@@ -237,8 +238,7 @@ export function ProjectPlayer({ project, initialSlideIndex = 0, onClose }: Props
             project.margin,
             project.gap,
           );
-          const fit = panel.fit ?? project.default_fit;
-          const objectPosition = `${String(panel.focal_x * 100)}% ${String(panel.focal_y * 100)}%`;
+          const mediaStyle = panelMediaStyle(panel, project.default_fit);
 
           return (
             <div key={panel.id} className="player-panel" style={cssRect}>
@@ -253,7 +253,7 @@ export function ProjectPlayer({ project, initialSlideIndex = 0, onClose }: Props
                     muted={!interactive || !audiblePanelIds.has(panel.id)}
                     playsInline
                     autoPlay={interactive && playing}
-                    style={{ objectFit: fit, objectPosition }}
+                    style={mediaStyle}
                     onLoadedMetadata={
                       interactive
                         ? (e) => {
@@ -285,7 +285,7 @@ export function ProjectPlayer({ project, initialSlideIndex = 0, onClose }: Props
                     className="player-panel-media"
                     src={`/api/media/${String(panel.media.id)}/file`}
                     alt={panel.media.name}
-                    style={{ objectFit: fit, objectPosition }}
+                    style={mediaStyle}
                   />
                 )
               ) : panel.source_deleted ? (

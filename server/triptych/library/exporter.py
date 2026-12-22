@@ -16,7 +16,7 @@ import threading
 import time
 import traceback
 import zipfile
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -67,6 +67,30 @@ class PanelRect:
 
 
 @dataclass(frozen=True)
+class Framing:
+    fit: str = "cover"
+    focal_x: float = 0.5
+    focal_y: float = 0.5
+    rotation: int = 0
+    mirror: bool = False
+    zoom: float = 1.0
+
+    @classmethod
+    def of(cls, panel: Mapping[str, Any], default_fit: str) -> Framing:
+        return cls(
+            fit=str(panel.get("fit") or default_fit),
+            focal_x=_clamp01(float(panel.get("focal_x", 0.5))),
+            focal_y=_clamp01(float(panel.get("focal_y", 0.5))),
+            rotation=int(panel.get("rotation") or 0) % 360,
+            mirror=bool(panel.get("mirror", False)),
+            zoom=max(1.0, float(panel.get("zoom") or 1.0)),
+        )
+
+    def unrotated_size(self, width: int, height: int) -> tuple[int, int]:
+        return (height, width) if self.rotation in (90, 270) else (width, height)
+
+
+@dataclass(frozen=True)
 class AudioPanelSpec:
     panel_id: int
     panel_index: int
@@ -97,9 +121,7 @@ class _VideoPanelPlan:
     panel_index: int
     rect: PanelRect
     source: MediaSource
-    fit: str
-    focal_x: float
-    focal_y: float
+    framing: Framing
     in_point: float
     out_point: float | None
     clip_duration: float
@@ -478,14 +500,11 @@ def _has_alpha(img: Image.Image) -> bool:
     return img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info)
 
 
-def _flatten_rgb(img: Image.Image, bg_color: tuple[int, int, int]) -> Image.Image:
-    if _has_alpha(img):
-        rgba = img.convert("RGBA")
-        bg = Image.new("RGBA", rgba.size, (*bg_color, 255))
-        return Image.alpha_composite(bg, rgba).convert("RGB")
-    if img.mode != "RGB":
-        return img.convert("RGB")
-    return img
+_PIL_ROTATIONS = {
+    90: Image.Transpose.ROTATE_270,
+    180: Image.Transpose.ROTATE_180,
+    270: Image.Transpose.ROTATE_90,
+}
 
 
 def fit_image_to_panel(
@@ -493,42 +512,41 @@ def fit_image_to_panel(
     target_w: int,
     target_h: int,
     *,
-    fit: str = "cover",
-    focal_x: float = 0.5,
-    focal_y: float = 0.5,
+    framing: Framing = Framing(),
     bg_color: tuple[int, int, int] = (0, 0, 0),
 ) -> Image.Image:
     iw, ih = img.size
     if iw <= 0 or ih <= 0:
         return Image.new("RGB", (target_w, target_h), bg_color)
 
-    fx = _clamp01(focal_x)
-    fy = _clamp01(focal_y)
+    box_w, box_h = framing.unrotated_size(target_w, target_h)
+    pick = min if framing.fit == "contain" else max
+    scale = pick(box_w / iw, box_h / ih) * framing.zoom
+    sw = max(1, round(iw * scale))
+    sh = max(1, round(ih * scale))
+    if framing.fit != "contain":
+        sw, sh = max(sw, box_w), max(sh, box_h)
+    left = round((box_w - sw) * framing.focal_x)
+    top = round((box_h - sh) * framing.focal_y)
 
-    if fit == "contain":
-        scale = min(target_w / iw, target_h / ih)
-        sw = max(1, min(target_w, round(iw * scale)))
-        sh = max(1, min(target_h, round(ih * scale)))
-        resized = img.resize((sw, sh), Image.Resampling.LANCZOS)  # pyright: ignore[reportUnknownMemberType]
-        panel_img = Image.new("RGB", (target_w, target_h), bg_color)
-        ox = max(0, min(target_w - sw, round((target_w - sw) * fx)))
-        oy = max(0, min(target_h - sh, round((target_h - sh) * fy)))
-        if _has_alpha(resized):
-            rgba = resized.convert("RGBA")
-            panel_img.paste(rgba, (ox, oy), mask=rgba)
+    vis_l, vis_t = max(0, -left), max(0, -top)
+    vis_r, vis_b = min(sw, box_w - left), min(sh, box_h - top)
+    panel_img = Image.new("RGB", (box_w, box_h), bg_color)
+    if vis_r > vis_l and vis_b > vis_t:
+        src_box = (vis_l * iw / sw, vis_t * ih / sh, vis_r * iw / sw, vis_b * ih / sh)
+        visible = img.resize((vis_r - vis_l, vis_b - vis_t), Image.Resampling.LANCZOS, box=src_box)  # pyright: ignore[reportUnknownMemberType]
+        offset = (left + vis_l, top + vis_t)
+        if _has_alpha(visible):
+            rgba = visible.convert("RGBA")
+            panel_img.paste(rgba, offset, mask=rgba)
         else:
-            panel_img.paste(resized.convert("RGB"), (ox, oy))
-        return panel_img
+            panel_img.paste(visible.convert("RGB"), offset)
 
-    scale = max(target_w / iw, target_h / ih)
-    sw = max(target_w, round(iw * scale))
-    sh = max(target_h, round(ih * scale))
-    resized = img.resize((sw, sh), Image.Resampling.LANCZOS)  # pyright: ignore[reportUnknownMemberType]
-
-    left = max(0, min(sw - target_w, round((sw - target_w) * fx)))
-    top = max(0, min(sh - target_h, round((sh - target_h) * fy)))
-    cropped = resized.crop((left, top, left + target_w, top + target_h))
-    return _flatten_rgb(cropped, bg_color)
+    if framing.mirror:
+        panel_img = ImageOps.mirror(panel_img)
+    if transpose := _PIL_ROTATIONS.get(framing.rotation):
+        panel_img = panel_img.transpose(transpose)
+    return panel_img
 
 
 def render_slide_image(
@@ -567,9 +585,7 @@ def render_slide_image(
             geom = pa.get("geometry", {})
             rect = compute_panel_rect(canvas_w, canvas_h, gap, margin, geom)
             mid = pa.get("media_id")
-            fit = pa.get("fit") or default_fit
-            focal_x = float(pa.get("focal_x", 0.5))
-            focal_y = float(pa.get("focal_y", 0.5))
+            framing = Framing.of(pa, default_fit)
 
             if mid is None or pa.get("source_deleted"):
                 continue
@@ -594,9 +610,7 @@ def render_slide_image(
                                 oriented_img,
                                 rect.width,
                                 rect.height,
-                                fit=fit,
-                                focal_x=focal_x,
-                                focal_y=focal_y,
+                                framing=framing,
                                 bg_color=bg_rgb,
                             )
                             slide_img.paste(panel_img, (rect.left, rect.top))
@@ -610,9 +624,7 @@ def render_slide_image(
                             oriented_img,
                             rect.width,
                             rect.height,
-                            fit=fit,
-                            focal_x=focal_x,
-                            focal_y=focal_y,
+                            framing=framing,
                             bg_color=bg_rgb,
                         )
                         slide_img.paste(panel_img, (rect.left, rect.top))
@@ -839,23 +851,34 @@ def _resolve_crossfade_seconds(project: dict[str, Any], crossfade: bool | float)
     return min(1.0, max(0.0, float(crossfade)))
 
 
-def _panel_fit_filter(rect: PanelRect, fit: str, focal_x: float, focal_y: float, bg_hex: str) -> str:
-    fx = _clamp01(focal_x)
-    fy = _clamp01(focal_y)
-    if fit == "contain":
-        return (
-            f"scale=w={rect.width}:h={rect.height}:force_original_aspect_ratio=decrease,"
-            f"setsar=1,"
-            f"pad=w={rect.width}:h={rect.height}"
-            f":x='round((ow-iw)*{fx:.6f})':y='round((oh-ih)*{fy:.6f})':color={bg_hex}"
-        )
-    return (
-        f"scale=w={rect.width}:h={rect.height}:force_original_aspect_ratio=increase,"
-        f"setsar=1,"
-        f"crop=w={rect.width}:h={rect.height}"
+_FFMPEG_ROTATIONS = {90: "transpose=clock", 180: "hflip,vflip", 270: "transpose=cclock"}
+
+
+def _panel_fit_filter(rect: PanelRect, framing: Framing, bg_hex: str) -> str:
+    fx, fy = framing.focal_x, framing.focal_y
+    box_w, box_h = framing.unrotated_size(rect.width, rect.height)
+    zoomed_w, zoomed_h = round(box_w * framing.zoom), round(box_h * framing.zoom)
+    crop = (
+        f"crop=w={box_w}:h={box_h}"
         f":x='max(0,min(iw-ow,round((iw-ow)*{fx:.6f})))'"
         f":y='max(0,min(ih-oh,round((ih-oh)*{fy:.6f})))'"
     )
+    if framing.fit == "contain":
+        steps = [
+            f"scale=w={zoomed_w}:h={zoomed_h}:force_original_aspect_ratio=decrease",
+            "setsar=1",
+            f"pad=w='max(iw,{box_w})':h='max(ih,{box_h})'"
+            f":x='round((ow-iw)*{fx:.6f})':y='round((oh-ih)*{fy:.6f})':color={bg_hex}",
+        ]
+        if framing.zoom > 1:
+            steps.append(crop)
+    else:
+        steps = [f"scale=w={zoomed_w}:h={zoomed_h}:force_original_aspect_ratio=increase", "setsar=1", crop]
+    if framing.mirror:
+        steps.append("hflip")
+    if rotate := _FFMPEG_ROTATIONS.get(framing.rotation):
+        steps.append(rotate)
+    return ",".join(steps)
 
 
 def _extract_loop_subclip(
@@ -871,7 +894,7 @@ def _extract_loop_subclip(
 ) -> Path:
     even_w = plan.rect.width + (plan.rect.width % 2)
     even_h = plan.rect.height + (plan.rect.height % 2)
-    fit_chain = _panel_fit_filter(plan.rect, plan.fit, plan.focal_x, plan.focal_y, bg_hex)
+    fit_chain = _panel_fit_filter(plan.rect, plan.framing, bg_hex)
     needs_even = even_w != plan.rect.width or even_h != plan.rect.height
     pad_even = f",pad={even_w}:{even_h}:0:0:color={bg_hex}" if needs_even else ""
     v_filter = f"[0:v]{fit_chain}{pad_even},fps={fps},setpts=PTS-STARTPTS,format=yuv420p[vout]"
@@ -979,9 +1002,7 @@ def _render_video_slide_clip(
                 panel_index=int(pa.get("panel_index", len(plans))),
                 rect=rect,
                 source=src,
-                fit=str(pa.get("fit") or default_fit),
-                focal_x=float(pa.get("focal_x", 0.5)),
-                focal_y=float(pa.get("focal_y", 0.5)),
+                framing=Framing.of(pa, default_fit),
                 in_point=in_pt,
                 out_point=out_pt,
                 clip_duration=clip_dur,
@@ -1155,7 +1176,7 @@ def _render_video_slide_clip(
                     f"fps={fps},trim=duration={slide_duration:.6f},setpts=PTS-STARTPTS,format=yuv420p[vp{k}]"
                 )
             else:
-                fit_chain = _panel_fit_filter(plan.rect, plan.fit, plan.focal_x, plan.focal_y, bg_hex)
+                fit_chain = _panel_fit_filter(plan.rect, plan.framing, bg_hex)
                 tpad = ""
                 if not plan.loop and plan.clip_duration < slide_duration - 1e-3:
                     pad_sec = max(0.05, slide_duration - plan.clip_duration + 0.1)
@@ -1256,9 +1277,7 @@ def _still_panel_image(
     clip: dict[str, Any],
     rect: PanelRect,
     *,
-    fit: str,
-    focal_x: float,
-    focal_y: float,
+    framing: Framing,
     bg_rgb: tuple[int, int, int],
 ) -> Image.Image:
     canvas = Image.new("RGB", (_even(rect.width), _even(rect.height)), bg_rgb)
@@ -1272,9 +1291,7 @@ def _still_panel_image(
                 ImageOps.exif_transpose(pil_img),
                 rect.width,
                 rect.height,
-                fit=fit,
-                focal_x=focal_x,
-                focal_y=focal_y,
+                framing=framing,
                 bg_color=bg_rgb,
             )
             canvas.paste(fitted, (0, 0))
@@ -1289,9 +1306,7 @@ def _render_clip_segment(
     rect: PanelRect,
     dest: Path,
     *,
-    fit: str,
-    focal_x: float,
-    focal_y: float,
+    framing: Framing,
     bg_rgb: tuple[int, int, int],
     fps: int,
     crf: str,
@@ -1308,9 +1323,7 @@ def _render_clip_segment(
 
     if src is None:
         still = dest.with_suffix(".png")
-        _still_panel_image(services, clip, rect, fit=fit, focal_x=focal_x, focal_y=focal_y, bg_rgb=bg_rgb).save(
-            still, format="PNG"
-        )
+        _still_panel_image(services, clip, rect, framing=framing, bg_rgb=bg_rgb).save(still, format="PNG")
         cmd = [
             ffmpeg_bin(),
             *("-y", "-v", "error", "-nostdin"),
@@ -1328,7 +1341,7 @@ def _render_clip_segment(
     even_w, even_h = _even(rect.width), _even(rect.height)
     pad_even = f",pad={even_w}:{even_h}:0:0:color={bg_hex}" if (even_w, even_h) != (rect.width, rect.height) else ""
     v_filter = (
-        f"[0:v]{_panel_fit_filter(rect, fit, focal_x, focal_y, bg_hex)}{pad_even},fps={fps},setpts=PTS-STARTPTS,"
+        f"[0:v]{_panel_fit_filter(rect, framing, bg_hex)}{pad_even},fps={fps},setpts=PTS-STARTPTS,"
         f"tpad=stop_mode=clone:stop_duration={dur},trim=duration={dur},setpts=PTS-STARTPTS,format=yuv420p[vout]"
     )
     audible = not clip.get("muted") and _probe_video_source(services, src, range_server).has_audio
@@ -1399,15 +1412,14 @@ def _render_track_scene_clip(
         if not clips:
             continue
         rect = compute_panel_rect(target_w, target_h, gap, margin, pa.get("geometry", {}))
+        framing = Framing.of(pa, default_fit)
         parts = [
             _render_clip_segment(
                 services,
                 clip,
                 rect,
                 temp_dir / f"seg_{slide_idx:03d}_{int(pa['panel_index']):02d}_{k:03d}.mp4",
-                fit=str(pa.get("fit") or default_fit),
-                focal_x=float(pa.get("focal_x", 0.5)),
-                focal_y=float(pa.get("focal_y", 0.5)),
+                framing=framing,
                 bg_rgb=bg_rgb,
                 fps=fps,
                 crf=crf,

@@ -417,6 +417,9 @@ def test_api_validates_enums_and_bounds(client: TestClient, conn: Connection) ->
         ("PATCH", f"/api/projects/{pid}/panels/{panel}", {"fit": "fill"}),
         ("PATCH", f"/api/projects/{pid}/panels/{panel}", {"pick_order": "size"}),
         ("PATCH", f"/api/projects/{pid}/panels/{panel}", {"focal_x": 1.2}),
+        ("PATCH", f"/api/projects/{pid}/panels/{panel}", {"rotation": 45}),
+        ("PATCH", f"/api/projects/{pid}/panels/{panel}", {"zoom": 0.5}),
+        ("PATCH", f"/api/projects/{pid}/panels/{panel}", {"zoom": 6}),
         ("POST", f"/api/projects/{pid}/auto-place", {"slide_id": sid, "scope": "everything"}),
         ("POST", f"/api/projects/{pid}/auto-place", {"slide_id": sid, "scope": "append_n", "count": 0}),
         ("POST", f"/api/projects/{pid}/auto-place", {"slide_id": sid, "scope": "append_n", "count": 10_000}),
@@ -642,6 +645,29 @@ def test_video_project_round_trips_through_drive(conn: Connection, videos: list[
         (videos[0], 1.0, True),
         (sample_media[0], 0.0, False),
     ]
+
+
+def test_panel_orientation_persists_undoes_and_round_trips_through_drive(client: TestClient, conn: Connection) -> None:
+    p = projects.create_project(conn, "Turned")
+    track = p["slides"][0]["panels"][0]
+    assert (track["rotation"], track["mirror"], track["zoom"]) == (0, False, 1.0)
+    res = client.patch(
+        f"/api/projects/{p['id']}/panels/{track['id']}", json={"rotation": 270, "mirror": True, "zoom": 2.5}
+    )
+    turned = res.json()["slides"][0]["panels"][0]
+    assert (turned["rotation"], turned["mirror"], turned["zoom"]) == (270, True, 2.5)
+
+    copy = projects.duplicate_slide(conn, p["id"], p["slides"][0]["id"])["slides"][1]["panels"][0]
+    assert (copy["rotation"], copy["mirror"], copy["zoom"]) == (270, True, 2.5)
+    client.post(f"/api/projects/{p['id']}/undo")
+
+    doc = json.loads(export_project(conn, p["id"]))
+    doc["slides"][0]["panels"][0].update(rotation=33, zoom=40)
+    conn.execute("DELETE FROM project WHERE id = ?", (p["id"],))
+    import_project(conn, json.dumps(doc).encode())
+    (summary,) = projects.list_projects(conn)
+    restored = projects.get_project(conn, summary["id"])["slides"][0]["panels"][0]
+    assert (restored["rotation"], restored["mirror"], restored["zoom"]) == (0, True, 5.0)
 
 
 def test_project_search_finds_clip_media(conn: Connection, videos: list[int]) -> None:

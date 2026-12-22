@@ -369,6 +369,8 @@ export interface ProjectClip {
   duration: number;
 }
 
+export type Rotation = 0 | 90 | 180 | 270;
+
 export interface ProjectPanel {
   id: number;
   panel_index: number;
@@ -379,6 +381,9 @@ export interface ProjectPanel {
   fit: "cover" | "contain" | null;
   focal_x: number;
   focal_y: number;
+  rotation: Rotation;
+  mirror: boolean;
+  zoom: number;
   in_point: number | null;
   out_point: number | null;
   loop: boolean;

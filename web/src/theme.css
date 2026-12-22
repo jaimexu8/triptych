@@ -3495,6 +3495,7 @@ table.hotkeys td {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  container-type: size;
 }
 
 .editor-panel-btn:hover:not(:disabled) {
@@ -3513,8 +3514,9 @@ table.hotkeys td {
 }
 
 .editor-panel-media {
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  left: 50%;
+  top: 50%;
   display: block;
   pointer-events: none;
 }
@@ -3705,7 +3707,10 @@ table.hotkeys td {
 .focal-pad {
   position: relative;
   width: 100%;
+  max-width: 100%;
+  margin: 0 auto;
   aspect-ratio: 16 / 10;
+  container-type: size;
   background: var(--bg-deep);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -3716,8 +3721,9 @@ table.hotkeys td {
 }
 
 .focal-pad img {
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  left: 50%;
+  top: 50%;
   object-fit: cover;
   opacity: 0.65;
   pointer-events: none;
@@ -3733,6 +3739,31 @@ table.hotkeys td {
   background: var(--bg);
   transform: translate(-50%, -50%);
   pointer-events: none;
+}
+
+.framing-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.framing-tools .framing-reset {
+  margin-left: auto;
+}
+
+.zoom-field {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.zoom-field output {
+  font: 400 11px / 16px var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  text-align: right;
 }
 
 .focal-meta {
@@ -4041,11 +4072,13 @@ table.hotkeys td {
   position: absolute;
   overflow: hidden;
   background: var(--surface);
+  container-type: size;
 }
 
 .player-panel-media {
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  left: 50%;
+  top: 50%;
   display: block;
 }
 

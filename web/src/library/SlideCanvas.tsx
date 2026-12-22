@@ -1,6 +1,7 @@
 import { useState, type CSSProperties, type DragEvent } from "react";
 import { DRAG_TYPE, parseDraggedMediaId } from "./drag";
 import { videoPlaybackUrl } from "./media";
+import { panelMediaStyle } from "./panelFraming";
 import { computePanelCssRect } from "./projectGeometry";
 import type { Project, ProjectPanel, ProjectSlide } from "./types";
 
@@ -69,7 +70,6 @@ export function SlideCanvas({
                 project.margin,
                 project.gap,
               );
-              const fit = panel.fit ?? project.default_fit;
               const isSelected = selectedPanelId === panel.id;
               const isDropOver = dropPanelId === panel.id;
               const panelClasses = [
@@ -122,20 +122,14 @@ export function SlideCanvas({
                           src={videoPlaybackUrl(panel.media.id, panel.media.ext)}
                           muted={!panel.unmuted}
                           loop={panel.loop}
-                          style={{
-                            objectFit: fit,
-                            objectPosition: `${String(panel.focal_x * 100)}% ${String(panel.focal_y * 100)}%`,
-                          }}
+                          style={panelMediaStyle(panel, project.default_fit)}
                         />
                       ) : (
                         <img
                           className="editor-panel-media"
                           src={`/api/media/${String(panel.media.id)}/file`}
                           alt={panel.media.name}
-                          style={{
-                            objectFit: fit,
-                            objectPosition: `${String(panel.focal_x * 100)}% ${String(panel.focal_y * 100)}%`,
-                          }}
+                          style={panelMediaStyle(panel, project.default_fit)}
                         />
                       )
                     ) : panel.source_deleted ? (

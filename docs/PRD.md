@@ -589,7 +589,7 @@ A project is an ordered list of slides. Each slide uses a layout made of panels,
 
 - The editor shows the library (with its filters) on one side, the slide canvas in the middle, and a strip of slides along the bottom.
 - Drag media from the library into a panel, or select several files and choose "Fill slide" to place them in order.
-- Per panel: fit (cover/contain), focal point for cropping (drag to set), mute, and, for videos, an in and out point.
+- Per panel: fit (cover/contain), focal point for cropping (drag to set), rotation in quarter turns, horizontal and vertical flip, zoom (100–500%, centered on the focal point), mute, and, for videos, an in and out point. These change only how the project shows the media, never the file.
 - Reorder slides by dragging; duplicate or delete slides.
 - **Deleted sources.** If a placed file is deleted or trashed, its panel is left empty with a "Source deleted" marker. Nothing refills it on its own. "Auto-fill" on the panel fills it from the panel's rule (or asks for one), and "Auto-fill empty panels" does the whole project.
 

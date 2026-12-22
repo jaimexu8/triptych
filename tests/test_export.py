@@ -298,16 +298,64 @@ def test_fit_cover_focal_point_matches_css_object_position() -> None:
         src.paste(color, (idx * 100, 0, (idx + 1) * 100, 100))
 
     # CSS object-fit: cover + object-position: (fx*100)% 50% crops at left = (400 - 100) * fx
-    at_0 = exporter.fit_image_to_panel(src, 100, 100, fit="cover", focal_x=0.0, focal_y=0.5)
+    at_0 = exporter.fit_image_to_panel(src, 100, 100, framing=exporter.Framing(focal_x=0.0))
     assert at_0.getpixel((50, 50)) == (255, 0, 0)
 
     # At fx=0.25, CSS left = 75 -> crop covers x=[75..175], so center pixel (50) maps to source x=125 (green)
-    at_25 = exporter.fit_image_to_panel(src, 100, 100, fit="cover", focal_x=0.25, focal_y=0.5)
+    at_25 = exporter.fit_image_to_panel(src, 100, 100, framing=exporter.Framing(focal_x=0.25))
     assert at_25.getpixel((10, 50)) == (255, 0, 0)
     assert at_25.getpixel((50, 50)) == (0, 255, 0)
 
-    at_100 = exporter.fit_image_to_panel(src, 100, 100, fit="cover", focal_x=1.0, focal_y=0.5)
+    at_100 = exporter.fit_image_to_panel(src, 100, 100, framing=exporter.Framing(focal_x=1.0))
     assert at_100.getpixel((50, 50)) == (255, 255, 0)
+
+
+_QUADRANTS = {(0, 0): (255, 0, 0), (1, 0): (0, 255, 0), (0, 1): (0, 0, 255), (1, 1): (255, 255, 0)}
+
+
+def _quadrant_image(width: int, height: int) -> Image.Image:
+    img = Image.new("RGB", (width, height))
+    for (qx, qy), color in _QUADRANTS.items():
+        img.paste(color, (qx * width // 2, qy * height // 2, (qx + 1) * width // 2, (qy + 1) * height // 2))
+    return img
+
+
+def test_rotation_and_mirror_match_shared_fixture() -> None:
+    fixture = json.loads((Path(__file__).parent / "fixtures" / "panel_orientation.json").read_text())
+    src = _quadrant_image(200, 100)
+    for case in fixture["cases"]:
+        framing = exporter.Framing(rotation=case["rotation"], mirror=case["mirror"])
+        out_w, out_h = framing.unrotated_size(200, 100)
+        out = exporter.fit_image_to_panel(src, out_w, out_h, framing=framing)
+        assert out.size == (out_w, out_h)
+        for point in case["points"]:
+            sx, sy = point["source"]
+            dx, dy = point["display"]
+            expected = _QUADRANTS[(int(sx * 2), int(sy * 2))]
+            assert out.getpixel((int(dx * out_w), int(dy * out_h))) == expected, case
+
+
+def test_zoom_scales_around_the_focal_point() -> None:
+    src = _quadrant_image(200, 200)
+    top_left = exporter.fit_image_to_panel(src, 100, 100, framing=exporter.Framing(zoom=2.0, focal_x=0.0, focal_y=0.0))
+    assert {top_left.getpixel((x, y)) for x in (5, 95) for y in (5, 95)} == {(255, 0, 0)}
+    bottom_right = exporter.fit_image_to_panel(
+        src, 100, 100, framing=exporter.Framing(zoom=2.0, focal_x=1.0, focal_y=1.0)
+    )
+    assert {bottom_right.getpixel((x, y)) for x in (5, 95) for y in (5, 95)} == {(255, 255, 0)}
+    centered = exporter.fit_image_to_panel(src, 100, 100, framing=exporter.Framing(zoom=4.0))
+    assert centered.getpixel((10, 10)) == (255, 0, 0)
+    assert centered.getpixel((90, 90)) == (255, 255, 0)
+
+
+def test_contain_zoom_keeps_letterbox_proportional() -> None:
+    src = Image.new("RGB", (200, 100), (255, 0, 0))
+    framing = exporter.Framing(fit="contain", zoom=1.5)
+    out = exporter.fit_image_to_panel(src, 100, 100, framing=framing, bg_color=(0, 0, 255))
+    # contained 100x50 grows to 150x75 centered: rows 12..87 are media, the rest letterbox
+    assert out.getpixel((50, 5)) == (0, 0, 255)
+    assert out.getpixel((50, 50)) == (255, 0, 0)
+    assert out.getpixel((50, 95)) == (0, 0, 255)
 
 
 def test_fit_contain_letterbox_uses_project_bg_color_and_focal_point(
@@ -763,6 +811,50 @@ def test_video_export_real_clip_playback_in_out_and_bg_letterbox(
     f2 = _extract_frame_rgb(out_mp4, 1.5)
     r2, g2, b2 = _rgb_pixel(f2, (80, 20))
     assert b2 > 160 and r2 < 80 and g2 < 80, f"expected blue at t=1.5s, got {(r2, g2, b2)}"
+
+
+def test_video_export_rotates_mirrors_and_zooms_like_the_player(services: Services, tmp_path: Path) -> None:
+    sub = tmp_path / "Rotate"
+    sub.mkdir(parents=True, exist_ok=True)
+    vid_path = sub / "halves.mp4"
+    subprocess.run(
+        [
+            *(_ffmpeg(), "-y", "-v", "error", "-nostdin"),
+            *("-f", "lavfi", "-i", "color=c=0xdd2020:s=80x80:r=10:d=1"),
+            *("-f", "lavfi", "-i", "color=c=0x20dd20:s=80x80:r=10:d=1"),
+            *("-filter_complex", "[0:v][1:v]hstack[v]", "-map", "[v]", "-an"),
+            *("-c:v", "libx264", "-pix_fmt", "yuv420p", str(vid_path)),
+        ],
+        check=True,
+    )
+    mid = _insert_drive_media(
+        services, vid_path, "Rotate/halves.mp4", media_type="video", width=160, height=80, duration_ms=1000
+    )
+    conn = services.catalog.conn()
+    proj = projects.create_project(conn, "Turned", width=80, height=160, gap=0, margin=0)
+    pid = int(proj["id"])
+    track = int(proj["slides"][0]["panels"][0]["id"])
+    projects.add_clips(conn, pid, track, [mid])
+
+    def render(updates: dict[str, object], name: str) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+        project = projects.update_panel(conn, pid, track, updates)
+        out = tmp_path / name
+        exporter.export_video_slideshow(services, project, out, resolution="canvas", fps=10)
+        frame = _extract_frame_rgb(out, 0.5)
+        return _rgb_pixel(frame, (40, 20)), _rgb_pixel(frame, (40, 140))
+
+    def is_red(px: tuple[int, int, int]) -> bool:
+        return px[0] > 160 and px[1] < 100
+
+    def is_green(px: tuple[int, int, int]) -> bool:
+        return px[1] > 160 and px[0] < 100
+
+    top, bottom = render({"rotation": 90}, "cw.mp4")
+    assert is_red(top) and is_green(bottom), (top, bottom)
+    top, bottom = render({"rotation": 90, "mirror": True}, "cw_mirror.mp4")
+    assert is_green(top) and is_red(bottom), (top, bottom)
+    top, bottom = render({"rotation": 270, "mirror": False, "zoom": 2.0, "focal_x": 1.0, "focal_y": 0.5}, "zoom.mp4")
+    assert is_green(top) and is_green(bottom), (top, bottom)
 
 
 def test_video_export_audio_arbitration_handoff_loop_and_unmute(

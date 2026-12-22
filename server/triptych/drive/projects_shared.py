@@ -31,6 +31,14 @@ def ensure_project_uid(conn: Connection, project_id: int) -> str:
     return uid
 
 
+def _rotation(value: object) -> int:
+    return value if isinstance(value, int) and value in (0, 90, 180, 270) else 0
+
+
+def _zoom(value: object) -> float:
+    return min(5.0, max(1.0, float(value))) if isinstance(value, int | float) else 1.0
+
+
 def _cancel_pending_appdata(conn: Connection, name: str) -> None:
     for row in conn.execute(
         "SELECT id, payload FROM sync_queue WHERE op = 'appdata' AND status = 'pending'"
@@ -94,6 +102,9 @@ def export_project(conn: Connection, project_id: int) -> bytes:
                     "fit": pa["fit"],
                     "focal_x": float(pa["focal_x"]),
                     "focal_y": float(pa["focal_y"]),
+                    "rotation": int(pa["rotation"]),
+                    "mirror": bool(pa["mirror"]),
+                    "zoom": float(pa["zoom"]),
                     "in_point": float(pa["in_point"]) if pa["in_point"] is not None else None,
                     "out_point": float(pa["out_point"]) if pa["out_point"] is not None else None,
                     "loop": bool(pa["loop"]),
@@ -233,9 +244,9 @@ def _replace_slides(conn: Connection, project_id: int, slides: list[dict[str, An
             panel_cur = conn.execute(
                 """
                 INSERT INTO panel (
-                    slide_id, panel_index, media_id, fit, focal_x, focal_y, in_point, out_point,
-                    loop, unmuted, locked, rule, pick_order, manual_pick
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    slide_id, panel_index, media_id, fit, focal_x, focal_y, rotation, mirror, zoom,
+                    in_point, out_point, loop, unmuted, locked, rule, pick_order, manual_pick
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sid,
@@ -244,6 +255,9 @@ def _replace_slides(conn: Connection, project_id: int, slides: list[dict[str, An
                     pa.get("fit"),
                     float(pa.get("focal_x", 0.5)),
                     float(pa.get("focal_y", 0.5)),
+                    _rotation(pa.get("rotation")),
+                    int(bool(pa.get("mirror", False))),
+                    _zoom(pa.get("zoom")),
                     float(pa["in_point"]) if pa.get("in_point") is not None else None,
                     float(pa["out_point"]) if pa.get("out_point") is not None else None,
                     int(bool(pa.get("loop", True))),

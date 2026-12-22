@@ -12,7 +12,7 @@ from triptych.api.http import NO_STORE
 from triptych.config import OutsideMountError
 from triptych.drive.client import DriveError, DriveNotFoundError
 from triptych.library import actions, auto_place, exporter, projects
-from triptych.library.projects import Fit, LayoutPreset, PickOrder, ProjectKind, Rect
+from triptych.library.projects import MAX_ZOOM, MIN_ZOOM, Fit, LayoutPreset, PickOrder, ProjectKind, Rect, Rotation
 
 router = APIRouter(prefix="/api/projects", dependencies=[RequireUnlocked])
 
@@ -112,6 +112,9 @@ class UpdatePanelBody(BaseModel):
     fit: Fit | None = None
     focal_x: Unit | None = None
     focal_y: Unit | None = None
+    rotation: Rotation | None = None
+    mirror: bool | None = None
+    zoom: Annotated[float, Field(ge=MIN_ZOOM, le=MAX_ZOOM)] | None = None
     in_point: Annotated[float, Field(ge=0)] | None = None
     out_point: Annotated[float, Field(ge=0)] | None = None
     loop: bool | None = None

@@ -9,6 +9,9 @@ import pytest
 from PIL import Image
 
 from conftest import PASSPHRASE, FakeClock, open_library
+from triptych import session as session_mod
+from triptych.catalog.db import Connection
+from triptych.catalog.migrations import Migration, load_migrations
 from triptych.config import Config, OutsideMountError, normalize_host_path, parse_mounts
 from triptych.drive.fake import FakeDrive
 from triptych.drive.model import ChangesPage, FilesPage
@@ -22,7 +25,7 @@ from triptych.session import (
     Services,
     ThrottledError,
 )
-from triptych.vault import WrongPassphraseError
+from triptych.vault import SecretKey, WrongPassphraseError
 
 
 def test_setup_then_lock_and_unlock(state: AppState) -> None:
@@ -69,6 +72,28 @@ def test_unlock_returns_before_background_warm_finishes(
     finally:
         release.set()
         state.lock(keep_syncing=False)
+
+
+def test_opening_reports_an_update_while_unlock_migrates(state: AppState, monkeypatch: pytest.MonkeyPatch) -> None:
+    state.setup(PASSPHRASE)
+    state.lock()
+    seen: list[str | None] = []
+    real_migrate = session_mod.migrate
+
+    def watching(conn: Connection, key: SecretKey, backups_dir: Path) -> list[int]:
+        seen.append(state.opening)
+        return real_migrate(conn, key, backups_dir)
+
+    def one_pending(conn: Connection) -> list[Migration]:
+        return load_migrations()[-1:]
+
+    monkeypatch.setattr(session_mod, "migrate", watching)
+    state.unlock(PASSPHRASE)
+    state.lock()
+    monkeypatch.setattr(session_mod, "pending_migrations", one_pending)
+    state.unlock(PASSPHRASE)
+    assert seen == ["unlocking", "updating"]
+    assert state.opening is None
 
 
 def test_wrong_passphrases_are_throttled_after_five(state: AppState, clock: FakeClock) -> None:

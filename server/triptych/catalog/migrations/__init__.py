@@ -71,6 +71,14 @@ def schema_version(conn: Connection) -> int:
     return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
 
+def pending_migrations(conn: Connection) -> list[Migration]:
+    migrations = load_migrations()
+    current = schema_version(conn)
+    if current > len(migrations):
+        raise SchemaTooNewError(f"catalog schema {current} is newer than this build ({len(migrations)})")
+    return [m for m in migrations if m.version > current]
+
+
 def backup(conn: Connection, key: SecretKey, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     version = schema_version(conn)
@@ -115,13 +123,10 @@ def _apply(conn: Connection, migration: Migration) -> None:
 
 
 def migrate(conn: Connection, key: SecretKey, backups_dir: Path) -> list[int]:
-    migrations = load_migrations()
-    current = schema_version(conn)
-    if current > len(migrations):
-        raise SchemaTooNewError(f"catalog schema {current} is newer than this build ({len(migrations)})")
-    pending = [m for m in migrations if m.version > current]
+    pending = pending_migrations(conn)
     if not pending:
         return []
+    current = schema_version(conn)
     if current > 0:
         backup(conn, key, next_backup_path(backups_dir, current))
         _prune(backups_dir)

@@ -1,11 +1,44 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, send } from "../api";
+import { ApiError, getJson, send } from "../api";
 
 interface Props {
   onUnlocked: () => void;
 }
 
 export const MIN_AUTO_UNLOCK_LENGTH = 8;
+const SLOW_UNLOCK_MS = 500;
+const OPENING_POLL_MS = 400;
+
+type Opening = "unlocking" | "updating";
+
+export function openingMessage(opening: Opening): string {
+  return opening === "updating" ? "Updating your library for this version. This can take a few seconds." : "Unlocking…";
+}
+
+function useSlowUnlockStatus(requesting: boolean): Opening | null {
+  const [opening, setOpening] = useState<Opening | null>(null);
+  useEffect(() => {
+    if (!requesting) return;
+    let cancelled = false;
+    let timer = 0;
+    const poll = async () => {
+      try {
+        const session = await getJson<{ opening: Opening | null }>("/api/session");
+        if (!cancelled) setOpening(session.opening ?? "unlocking");
+      } catch {
+        if (!cancelled) setOpening("unlocking");
+      }
+      if (!cancelled) timer = window.setTimeout(() => void poll(), OPENING_POLL_MS);
+    };
+    timer = window.setTimeout(() => void poll(), SLOW_UNLOCK_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      setOpening(null);
+    };
+  }, [requesting]);
+  return opening;
+}
 
 export function shouldAutoUnlock(
   value: string,
@@ -33,6 +66,8 @@ export function UnlockScreen({ onUnlocked }: Props) {
   const [shake, setShake] = useState(0);
   const [busy, setBusy] = useState(false);
   const [waitUntil, setWaitUntil] = useState(0);
+  const [requesting, setRequesting] = useState(false);
+  const opening = useSlowUnlockStatus(requesting);
 
   useEffect(() => {
     mounted.current = true;
@@ -71,6 +106,7 @@ export function UnlockScreen({ onUnlocked }: Props) {
         const candidate = latestValue.current;
         if (!shouldAutoUnlock(candidate, lastAttempted.current, busy, false, waitUntil)) return;
         lastAttempted.current = candidate;
+        setRequesting(true);
         try {
           await send("POST", "/api/unlock", { passphrase: candidate, auto: true });
           if (!isMounted()) return;
@@ -82,6 +118,8 @@ export function UnlockScreen({ onUnlocked }: Props) {
           if (!isMounted()) return;
           applyRetryHeader(error);
           if (error instanceof ApiError && error.status === 429) return;
+        } finally {
+          if (isMounted()) setRequesting(false);
         }
       }
     } finally {
@@ -92,6 +130,7 @@ export function UnlockScreen({ onUnlocked }: Props) {
   async function submit() {
     if (!value || busy || waitUntil) return;
     setBusy(true);
+    setRequesting(true);
     lastAttempted.current = value;
     try {
       await send("POST", "/api/unlock", { passphrase: value, auto: false });
@@ -107,7 +146,10 @@ export function UnlockScreen({ onUnlocked }: Props) {
       setShake((n) => n + 1);
       applyRetryHeader(error);
     } finally {
-      if (mounted.current) setBusy(false);
+      if (mounted.current) {
+        setBusy(false);
+        setRequesting(false);
+      }
     }
   }
 
@@ -144,6 +186,14 @@ export function UnlockScreen({ onUnlocked }: Props) {
         <span className="unlock-stars">{"*".repeat(value.length)}</span>
         <span className={waitUntil ? "unlock-cursor waiting" : "unlock-cursor"} />
       </div>
+      <p className="unlock-status" role="status">
+        {opening && (
+          <>
+            <span className="spinner" aria-hidden="true" />
+            {openingMessage(opening)}
+          </>
+        )}
+      </p>
     </div>
   );
 }

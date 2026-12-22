@@ -17,7 +17,7 @@ from triptych import settings as settings_mod
 from triptych.blobs import BlobStore, SealedWriter
 from triptych.catalog.db import Catalog, connect, transaction
 from triptych.catalog.files import catalog_path
-from triptych.catalog.migrations import migrate
+from triptych.catalog.migrations import migrate, pending_migrations
 from triptych.config import Config
 from triptych.drive.client import DriveClient
 from triptych.drive.downloader import SyncDownloader
@@ -58,6 +58,7 @@ from triptych.vault import FIXED_MTIME, SecretKey, VaultFile, WrongPassphraseErr
 log = logging.getLogger(__name__)
 
 State = Literal["setup", "locked", "unlocked"]
+Opening = Literal["unlocking", "updating"]
 FREE_ATTEMPTS = 5
 THROTTLE_STEP_S = 2.0
 MAX_AUTO_PREFIX_STEPS = 64
@@ -169,6 +170,7 @@ class AppState:
         self._browser_sessions: dict[str, BrowserSession] = {}
         self.generation = 0
         self.changes = Notifier()
+        self.opening: Opening | None = None
 
     @property
     def has_drive(self) -> bool:
@@ -292,11 +294,20 @@ class AppState:
             vault.rewrap(services.key, new, self.config.kdf)
 
     def _open(self, key: SecretKey) -> None:
+        self.opening = "unlocking"
+        try:
+            self._open_services(key)
+        finally:
+            self.opening = None
+
+    def _open_services(self, key: SecretKey) -> None:
         config = self.config
         catalog_key = key.derive("catalog")
         path = catalog_path(config.data_dir, versioned=config.mode == "dev")
         conn = connect(path, catalog_key)
         try:
+            if pending_migrations(conn):
+                self.opening = "updating"
             migrate(conn, catalog_key, config.backups_dir)
         finally:
             conn.close()

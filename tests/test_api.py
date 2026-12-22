@@ -53,6 +53,7 @@ def test_locked_server_answers_only_session_endpoints(client: TestClient, state:
     assert client.post("/api/unlock", json={"passphrase": "wrong one"}).status_code == 401
     assert client.post("/api/unlock", json={"passphrase": PASSPHRASE}).status_code == 204
     assert client.get("/api/session").json()["state"] == "unlocked"
+    assert client.get("/api/session").json()["opening"] is None
 
 
 def test_browse_media_and_thumbs(client: TestClient, state: AppState, library: Path) -> None:

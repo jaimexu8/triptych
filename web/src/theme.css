@@ -353,6 +353,27 @@ a {
   opacity: 0.35;
 }
 
+.unlock-status {
+  position: absolute;
+  top: calc(50% + 32px);
+  left: 16px;
+  right: 16px;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 20px;
+  font-size: 13px;
+  color: var(--text-2);
+  text-align: center;
+}
+
+.unlock-status .spinner {
+  position: static;
+  flex: none;
+}
+
 .shake {
   animation: shake 0.32s var(--ease);
 }

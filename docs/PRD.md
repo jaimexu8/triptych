@@ -90,6 +90,7 @@ Triptych has one dark theme: background #0E0B19 and highlight #DF3C85. There are
 - The only thing on screen is a blinking cursor in the center, in the highlight color. Each typed character adds an asterisk to the left of the cursor; Backspace removes one; Enter submits.
 - A wrong passphrase clears the asterisks and the cursor shakes briefly; no message appears. After 5 wrong attempts, each further attempt waits a few seconds longer.
 - The correct passphrase opens the home view, or the view that was open before auto-lock.
+- If the correct passphrase takes more than half a second to open, a status line under the cursor says what is happening: "Unlocking…", or that the library is being updated for a new version.
 - The browser tab has an empty title and no icon, so the tab reveals nothing either.
 - Pasting works, so a password manager's copied passphrase can be used. The input has a label for screen readers only.
 - Creating the passphrase on first run is a separate, one-time screen and the only pre-unlock screen with text (see First run and updates).

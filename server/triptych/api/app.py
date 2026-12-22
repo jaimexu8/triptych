@@ -192,6 +192,7 @@ def create_app(config: Config, state: AppState | None = None) -> FastAPI:
             "mode": config.mode,
             "serve": config.serve,
             "generation": st.generation,
+            "opening": st.opening,
         }
 
     @app.get("/api/events")

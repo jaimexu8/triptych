@@ -12,6 +12,7 @@ import {
   BatchRenameModal,
   CheatSheetModal,
   ConfirmModal,
+  DuplicateUploadModal,
   HistoryModal,
   MoveModal,
   NewFolderModal,
@@ -46,7 +47,7 @@ import { TagBrowser } from "./TagBrowser";
 import { tagClause } from "./tagTree";
 import { ToastContainer, type ToastInfo } from "./Toast";
 import { type UndoResult, undoMessage } from "./undo";
-import { hasFiles, uploadFiles } from "./upload";
+import { type DuplicateUpload, hasFiles, uploadFiles } from "./upload";
 import { ZipView } from "./ZipView";
 import type {
   ActionBatch,
@@ -211,6 +212,11 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
   const [tagBrowserOpen, setTagBrowserOpen] = useState(false);
   const [cheatOpen, setCheatOpen] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [duplicateUploads, setDuplicateUploads] = useState<{
+    folderId: number;
+    batchId: string | null;
+    duplicates: DuplicateUpload[];
+  } | null>(null);
   const [openProject, setOpenProject] = useState<{ id: number; name: string } | null>(boot.snapshot.openProject);
 
   const layout = useRef<GridLayout>({ columns: 1, tileWidth: 1, rowHeight: 1 });
@@ -1061,12 +1067,15 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
   );
 
   const uploadInto = useCallback(
-    async (folderId: number, files: File[]) => {
+    async (folderId: number, files: File[], allowDuplicates = false, batchId: string | null = null) => {
       if (files.length === 0) return;
       addToast(`Uploading ${plural(files.length, "file")}…`);
-      const summary = await uploadFiles(folderId, files);
+      const summary = await uploadFiles(folderId, files, { allowDuplicates, batchId });
       if (summary.uploaded.length > 0) addToast(`Uploaded ${plural(summary.uploaded.length, "file")}`, summary.batchId);
       for (const failure of summary.failed) addToast(`${failure.name} wasn't uploaded: ${failure.reason}`);
+      if (summary.duplicates.length > 0) {
+        setDuplicateUploads({ folderId, batchId: summary.batchId, duplicates: summary.duplicates });
+      }
       refreshAfterAction();
     },
     [addToast, refreshAfterAction],
@@ -2165,6 +2174,24 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
           {...confirm}
           onClose={() => {
             setConfirm(null);
+          }}
+        />
+      )}
+
+      {duplicateUploads && (
+        <DuplicateUploadModal
+          duplicates={duplicateUploads.duplicates}
+          onUploadAnyway={() => {
+            const { folderId, batchId, duplicates } = duplicateUploads;
+            void uploadInto(
+              folderId,
+              duplicates.map((d) => d.file),
+              true,
+              batchId,
+            );
+          }}
+          onClose={() => {
+            setDuplicateUploads(null);
           }}
         />
       )}

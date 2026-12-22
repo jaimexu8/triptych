@@ -79,7 +79,7 @@ def test_upload_never_overwrites_and_can_be_undone(client: tuple[TestClient, App
     second = c.post(
         f"/api/folders/{paris}/upload",
         params={"name": "eiffel.png", "batch_id": first["batch_id"]},
-        content=_png(),
+        content=_png(31),
         headers=OCTET,
     ).json()
 
@@ -104,6 +104,42 @@ def test_upload_refuses_non_media_and_unsafe_names(client: tuple[TestClient, App
     assert c.post(url, params={"name": "notes.txt"}, content=b"hi", headers=OCTET).status_code == 400
     assert c.post(url, params={"name": "../escape.png"}, content=_png(), headers=OCTET).status_code == 400
     assert c.post(url, params={"name": "form.png"}, content=_png()).status_code == 415
+
+
+def test_upload_of_a_file_already_in_the_library_is_refused_with_its_copies(
+    client: tuple[TestClient, AppState], library: Path
+) -> None:
+    c, _ = client
+    paris = _folder(c, "Paris")
+    url = f"/api/folders/{paris}/upload"
+    eiffel = (library / "Paris" / "eiffel.png").read_bytes()
+
+    refused = c.post(url, params={"name": "again.png"}, content=eiffel, headers=OCTET)
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == "again.png is already in the library"
+    assert [(cp["name"], cp["rel_path"]) for cp in refused.json()["copies"]] == [("eiffel.png", "Paris/eiffel.png")]
+    assert "again.png" not in _names(c, paris)
+
+    allowed = c.post(url, params={"name": "again.png", "allow_duplicate": True}, content=eiffel, headers=OCTET)
+    assert allowed.status_code == 200, allowed.text
+    assert "again.png" in _names(c, paris)
+
+
+def test_a_file_uploaded_earlier_counts_as_a_duplicate_before_drive_reports_its_checksum(
+    client: tuple[TestClient, AppState],
+) -> None:
+    c, _ = client
+    paris = _folder(c, "Paris")
+    url = f"/api/folders/{paris}/upload"
+    data = _png(44, 9)
+    first = c.post(url, params={"name": "fresh.png"}, content=data, headers=OCTET)
+    assert first.status_code == 200, first.text
+
+    again = c.post(url, params={"name": "fresh.png"}, content=data, headers=OCTET)
+
+    assert again.status_code == 409, again.text
+    assert [cp["id"] for cp in again.json()["copies"]] == [first.json()["media_id"]]
 
 
 @pytest.fixture

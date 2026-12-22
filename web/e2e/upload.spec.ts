@@ -9,6 +9,7 @@ interface FakeFile {
   name: string;
   width: number;
   height: number;
+  fill?: string;
 }
 
 async function dropFiles(page: Page, selector: string, files: FakeFile[]) {
@@ -18,7 +19,7 @@ async function dropFiles(page: Page, selector: string, files: FakeFile[]) {
       const canvas = new OffscreenCanvas(spec.width, spec.height);
       const ctx = canvas.getContext("2d");
       if (ctx) {
-        ctx.fillStyle = "#3a6";
+        ctx.fillStyle = spec.fill ?? `#${crypto.getRandomValues(new Uint8Array(3)).reduce((hex, b) => hex + b.toString(16).padStart(2, "0"), "")}`;
         ctx.fillRect(0, 0, spec.width, spec.height);
       }
       const blob = await canvas.convertToBlob({ type: "image/png" });
@@ -70,6 +71,37 @@ test("files dropped on the file view go to the current folder, and on a folder g
 
   await undoFromToast(page, /Uploaded 2 files/);
   await expect(page.getByRole("gridcell", { name: "here-1.png", exact: true })).toHaveCount(0);
+});
+
+test("a file already in the library is held back until the user says to upload it anyway", async ({ page, enter }) => {
+  await openLocal(page, enter);
+  await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
+  await dropFiles(page, "main.main", [{ name: "twin.png", width: 8, height: 8, fill: "#123456" }]);
+  await expect(page.getByRole("gridcell", { name: "twin.png", exact: true })).toBeVisible();
+
+  await dropFiles(page, "main.main", [
+    { name: "twin.png", width: 8, height: 8, fill: "#123456" },
+    { name: "fresh.png", width: 8, height: 8 },
+  ]);
+  const dialog = page.getByRole("alertdialog", { name: "This file is already in your library" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("Same as Paris/twin.png")).toBeVisible();
+  await expect(page.getByRole("gridcell", { name: "fresh.png", exact: true })).toBeVisible();
+  await expect(page.getByRole("gridcell", { name: "twin copy.png", exact: true })).toHaveCount(0);
+
+  await dialog.getByRole("button", { name: "Skip it" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("gridcell", { name: "twin copy.png", exact: true })).toHaveCount(0);
+
+  await dropFiles(page, "main.main", [{ name: "twin.png", width: 8, height: 8, fill: "#123456" }]);
+  await dialog.getByRole("button", { name: "Upload anyway" }).click();
+  await expect(page.getByRole("gridcell", { name: "twin copy.png", exact: true })).toBeVisible();
+
+  const latestUpload = page.locator(".toast").filter({ hasText: /Uploaded 1 file/ }).last();
+  for (const name of ["twin copy.png", "fresh.png", "twin.png"]) {
+    await latestUpload.getByRole("button", { name: "Undo" }).click();
+    await expect(page.getByRole("gridcell", { name, exact: true })).toHaveCount(0);
+  }
 });
 
 test("files that aren't media are refused by name", async ({ page, enter }) => {

@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import functools
+import hashlib
 import io
 import json
 import logging
@@ -47,6 +48,12 @@ _VERBS = {
 
 class SkipEntryError(Exception):
     pass
+
+
+class DuplicateUploadError(Exception):
+    def __init__(self, name: str, copies: list[dict[str, Any]]) -> None:
+        super().__init__(f"{name} is already in the library")
+        self.copies = copies
 
 
 @dataclass
@@ -695,6 +702,26 @@ def _image_size(media_type: str, data: bytes) -> tuple[int | None, int | None]:
     return probed.width, probed.height
 
 
+def drive_md5(data: bytes) -> str:
+    return hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+
+def library_copies(conn: Connection, keys: set[tuple[str, int]]) -> list[dict[str, Any]]:
+    copies: dict[int, dict[str, Any]] = {}
+    for content_hash, size in keys:
+        rows = conn.execute(
+            """
+            SELECT id, name, rel_path FROM media
+            WHERE content_hash = ? AND size_bytes = ? AND status = 'ok'
+            ORDER BY id
+            """,
+            (content_hash, size),
+        ).fetchall()
+        for row in rows:
+            copies[int(row["id"])] = {"id": int(row["id"]), "name": row["name"], "rel_path": row["rel_path"]}
+    return [copies[k] for k in sorted(copies)]
+
+
 def stage_drive_file(conn: Connection, folder_id: int, name: str, *, blob_id: str, data: bytes, mtime: int) -> int:
     folder = conn.execute("SELECT drive_folder_id, rel_path FROM folder WHERE id = ?", (folder_id,)).fetchone()
     media_type = classify(name) or "other"
@@ -704,8 +731,8 @@ def stage_drive_file(conn: Connection, folder_id: int, name: str, *, blob_id: st
         cur = conn.execute(
             """
             INSERT INTO media (source, drive_file_id, drive_parent_id, folder_id, sync_state, blob_id, rel_path,
-                               name, name_key, type, ext, width, height, size_bytes, mtime, status)
-            VALUES ('drive', ?, ?, ?, 'cached', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok')
+                               name, name_key, content_hash, type, ext, width, height, size_bytes, mtime, status)
+            VALUES ('drive', ?, ?, ?, 'cached', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok')
             """,
             (
                 drive_id,
@@ -715,6 +742,7 @@ def stage_drive_file(conn: Connection, folder_id: int, name: str, *, blob_id: st
                 _child_rel(folder["rel_path"], name),
                 name,
                 natural_key(name),
+                drive_md5(data),
                 media_type,
                 ext_of(name),
                 width,
@@ -738,12 +766,15 @@ def upload_file(
     *,
     mtime: int | None = None,
     batch_id: str | None = None,
+    refuse_duplicates: bool = False,
 ) -> dict[str, Any]:
     clean = _clean_name(name)
     if classify(clean) not in _UPLOADABLE:
         raise ValueError(f"{clean} is not an image, video, zip or pdf file")
+    original = (drive_md5(data), len(data))
     clean, data = convert.browser_ready(clean, data)
-    return _store_upload(services, folder_id, clean, data, mtime=mtime, batch_id=batch_id)
+    same_as = {original, (drive_md5(data), len(data))} if refuse_duplicates else set[tuple[str, int]]()
+    return _store_upload(services, folder_id, clean, data, mtime=mtime, batch_id=batch_id, same_as=same_as)
 
 
 @_serialized
@@ -755,6 +786,7 @@ def _store_upload(
     *,
     mtime: int | None,
     batch_id: str | None,
+    same_as: set[tuple[str, int]],
 ) -> dict[str, Any]:
     bid = batch_id or generate_batch_id()
     conn = services.catalog.conn()
@@ -763,6 +795,9 @@ def _store_upload(
         raise ValueError("target folder not found")
     if services.blobs is None:
         raise ValueError("Google Drive is not connected")
+    copies = library_copies(conn, same_as)
+    if copies:
+        raise DuplicateUploadError(clean, copies)
     modified = mtime if mtime is not None else int(time.time() * 1000)
     final = free_drive_name(conn, folder_id, clean, False, set())
     rel = _child_rel(target["rel_path"], final)

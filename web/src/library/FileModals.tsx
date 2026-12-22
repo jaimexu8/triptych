@@ -3,6 +3,8 @@ import { X } from "lucide-react";
 import { getJson, send } from "../api";
 import { formatDate } from "./format";
 import { ACTIONS, bindingsFor, displayBinding } from "./keymap";
+import { Modal } from "./Modal";
+import type { DuplicateUpload } from "./upload";
 import type { ActionBatch, FolderEntry, Targets } from "./types";
 
 export const MAC = navigator.userAgent.includes("Mac");
@@ -563,6 +565,58 @@ export function HistoryModal({
         </div>
       </div>
     </div>
+  );
+}
+
+export function DuplicateUploadModal({
+  duplicates,
+  onUploadAnyway,
+  onClose,
+}: {
+  duplicates: DuplicateUpload[];
+  onUploadAnyway: () => void;
+  onClose: () => void;
+}) {
+  const count = duplicates.length;
+  return (
+    <Modal
+      title={count === 1 ? "This file is already in your library" : `${String(count)} files are already in your library`}
+      role="alertdialog"
+      onClose={onClose}
+      footer={
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              onUploadAnyway();
+              onClose();
+            }}
+          >
+            Upload anyway
+          </button>
+          <button type="button" className="primary" autoFocus onClick={onClose}>
+            {count === 1 ? "Skip it" : "Skip them"}
+          </button>
+        </>
+      }
+    >
+      <p className="muted" style={{ margin: 0 }}>
+        {count === 1
+          ? "It wasn't uploaded because an identical file already exists."
+          : "They weren't uploaded because identical files already exist."}
+      </p>
+      <ul className="duplicate-uploads">
+        {duplicates.map(({ file, copies }, i) => (
+          <li key={`${String(i)}:${file.name}`}>
+            <span className="name">{file.name}</span>
+            <span className="where">
+              Same as {copies[0]?.rel_path ?? "a file in your library"}
+              {copies.length > 1 ? ` and ${plural(copies.length - 1, "other")}` : ""}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Modal>
   );
 }
 

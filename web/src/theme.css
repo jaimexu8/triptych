@@ -1927,6 +1927,40 @@ a {
   background: var(--bg);
 }
 
+.duplicate-uploads {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.duplicate-uploads li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  min-width: 0;
+}
+
+.duplicate-uploads li + li {
+  border-top: 1px solid var(--border);
+}
+
+.duplicate-uploads .name,
+.duplicate-uploads .where {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.duplicate-uploads .where {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 /* Search bar & Filter Panel */
 .search-container {
   position: relative;

@@ -164,6 +164,21 @@ def test_an_uploaded_heic_is_stored_as_a_jpeg_and_the_original_is_not_kept(clien
     assert client.get(f"/api/media/{body['media_id']}").json()["view"] == "image"
 
 
+def test_uploading_the_same_heic_again_is_caught_after_conversion(client: TestClient) -> None:
+    pillow_heif.register_heif_opener()
+    heic = io.BytesIO()
+    Image.new("RGB", (64, 48), (10, 200, 10)).save(heic, "HEIF")
+    paris = _folder(client, "Paris")
+    url = f"/api/folders/{paris}/upload"
+    first = client.post(url, params={"name": "IMG_0002.HEIC"}, content=heic.getvalue(), headers=OCTET)
+    assert first.status_code == 200, first.text
+
+    again = client.post(url, params={"name": "IMG_0002.HEIC"}, content=heic.getvalue(), headers=OCTET)
+
+    assert again.status_code == 409, again.text
+    assert [cp["name"] for cp in again.json()["copies"]] == ["IMG_0002.jpg"]
+
+
 def test_an_upload_that_already_plays_is_stored_unchanged(client: TestClient, state: AppState) -> None:
     data = make_pdf([(100, 100)])
     paris = _folder(client, "Paris")

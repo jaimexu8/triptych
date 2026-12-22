@@ -156,7 +156,7 @@ def copy(body: PlaceBody, services: ServicesDep) -> dict[str, Any] | JSONRespons
     return {"batch_id": res["batch_id"], "copied_count": res["count"]}
 
 
-@router.post("/folders/{folder_id}/upload")
+@router.post("/folders/{folder_id}/upload", response_model=None)
 async def upload(
     folder_id: int,
     request: Request,
@@ -165,14 +165,24 @@ async def upload(
     name: Annotated[str, Query(min_length=1)],
     mtime: int | None = None,
     batch_id: str | None = None,
-) -> dict[str, Any]:
+    allow_duplicate: bool = False,
+) -> dict[str, Any] | JSONResponse:
     if request.headers.get("content-type") != "application/octet-stream":
         raise HTTPException(status_code=415, detail="send the file as application/octet-stream")
     data = await request.body()
     try:
         return await run_in_threadpool(
-            actions.upload_file, services, folder_id, name, data, mtime=mtime, batch_id=batch_id
+            actions.upload_file,
+            services,
+            folder_id,
+            name,
+            data,
+            mtime=mtime,
+            batch_id=batch_id,
+            refuse_duplicates=not allow_duplicate,
         )
+    except actions.DuplicateUploadError as exc:
+        return JSONResponse({"detail": str(exc), "copies": exc.copies}, status_code=409)
     except _REFUSED as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

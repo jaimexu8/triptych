@@ -165,9 +165,17 @@ test("Settings hides local folders, keeps Change passphrase closed on refresh, a
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByLabel("Current passphrase")).toHaveCount(0);
 
-  const iconHref = await page.locator('link[rel="icon"]').getAttribute("href");
-  expect(iconHref).toBe("/favicon.svg");
-  const iconRes = await page.request.get("/favicon.svg");
-  expect(iconRes.ok()).toBe(true);
-  expect(iconRes.headers()["content-type"]).toContain("svg");
+  const iconHrefs = await page
+    .locator('link[rel="icon"], link[rel="apple-touch-icon"]')
+    .evaluateAll((links) => links.map((link) => link.getAttribute("href")));
+  expect(iconHrefs).toEqual(["/favicon.ico", "/favicon.svg", "/apple-touch-icon.png"]);
+  for (const [href, type] of [
+    ["/favicon.ico", "image/"],
+    ["/favicon.svg", "image/svg+xml"],
+    ["/apple-touch-icon.png", "image/png"],
+  ] as const) {
+    const iconRes = await page.request.get(href);
+    expect(iconRes.ok()).toBe(true);
+    expect(iconRes.headers()["content-type"]).toContain(type);
+  }
 });

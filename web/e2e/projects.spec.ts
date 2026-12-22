@@ -334,6 +334,15 @@ test("video project: build a timeline, set durations in m:ss, undo and redo, pla
   await inspector.getByRole("button", { name: "Reset" }).click();
   await expect(canvasMedia).not.toHaveAttribute("style", /rotate|scaleX/);
 
+  const timelinePane = page.locator(".editor-hotbar");
+  const startHeight = (await timelinePane.boundingBox())?.height ?? 0;
+  const splitter = page.getByRole("separator", { name: "Resize timeline" });
+  await splitter.focus();
+  await page.keyboard.press("Home");
+  await expect.poll(async () => (await timelinePane.boundingBox())?.height ?? 0).toBeLessThan(startHeight);
+  await splitter.dblclick();
+  await expect.poll(async () => (await timelinePane.boundingBox())?.height ?? 0).toBe(startHeight);
+
   await page.getByRole("button", { name: "Play", exact: true }).click();
   const player = page.getByRole("dialog", { name: "Playing Holiday Cut" });
   await expect(player.getByRole("img")).toBeVisible();

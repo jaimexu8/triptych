@@ -188,13 +188,6 @@ export function TrimBar({ clip, sourceDuration, onScrub, onCommit }: Props) {
         {field("in", startId, "Start")}
         {field("out", endId, "End")}
         <span className="trim-length">Length {formatTimecode(live.out_point - live.in_point, 2)}</span>
-        <button
-          type="button"
-          disabled={committed.in_point === 0 && clip.out_point === null}
-          onClick={() => void onCommit({ in_point: 0, out_point: sourceDuration })}
-        >
-          Use whole video
-        </button>
       </div>
       <div className="trim-track" ref={trackRef}>
         <div className="trim-film" aria-hidden="true">
@@ -209,6 +202,14 @@ export function TrimBar({ clip, sourceDuration, onScrub, onCommit }: Props) {
         {handle("in")}
         {handle("out")}
       </div>
+      <button
+        type="button"
+        className="trim-whole"
+        disabled={committed.in_point === 0 && clip.out_point === null}
+        onClick={() => void onCommit({ in_point: 0, out_point: sourceDuration })}
+      >
+        Use whole video
+      </button>
     </section>
   );
 }

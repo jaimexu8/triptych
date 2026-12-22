@@ -9,6 +9,7 @@ import { ConfirmModal } from "./FileModals";
 import { bindingOf, isTyping } from "./keymap";
 import { LibraryDrawer } from "./LibraryDrawer";
 import { Modal } from "./Modal";
+import { PaneSplitter } from "./PaneSplitter";
 import { PanelInspector } from "./PanelInspector";
 import { PanelRuleModal } from "./PanelRuleModal";
 import { ProjectPlayer } from "./ProjectPlayer";
@@ -39,6 +40,10 @@ interface HistoryResult {
   project: Project;
 }
 
+const MIN_TIMELINE_HEIGHT = 48;
+const MIN_WORKSPACE_HEIGHT = 160;
+let rememberedTimelineHeight: number | null = null;
+
 function refusal(err: unknown, fallback: string): string {
   return err instanceof ApiError && (err.status === 409 || err.status === 422) ? err.message : fallback;
 }
@@ -68,6 +73,9 @@ export function ProjectEditor({ projectId, onNavigate, onToast, onRenamed, onDel
   const [renameVal, setRenameVal] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [metaBusy, setMetaBusy] = useState(false);
+  const [timelineHeight, setTimelineHeight] = useState(rememberedTimelineHeight);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const timelinePaneRef = useRef<HTMLDivElement>(null);
   const renameInputId = useId();
   const busyHistory = useRef(false);
 
@@ -399,9 +407,16 @@ export function ProjectEditor({ projectId, onNavigate, onToast, onRenamed, onDel
 
   const inspectorPanel = selected?.panel ?? selectedPanel;
 
+  const resizeTimeline = (height: number | null) => {
+    rememberedTimelineHeight = height;
+    setTimelineHeight(height);
+  };
+  const maxTimelineHeight = () =>
+    (workspaceRef.current?.clientHeight ?? 0) + (timelinePaneRef.current?.clientHeight ?? 0) - MIN_WORKSPACE_HEIGHT;
+
   const body = isVideo ? (
     <>
-      <div className="editor-workspace">
+      <div className="editor-workspace" ref={workspaceRef}>
         {libraryOpen && (
           <LibraryDrawer
             mode="video"
@@ -446,7 +461,19 @@ export function ProjectEditor({ projectId, onNavigate, onToast, onRenamed, onDel
           />
         )}
       </div>
-      <div className="editor-hotbar">
+      <PaneSplitter
+        paneRef={timelinePaneRef}
+        height={timelineHeight}
+        min={MIN_TIMELINE_HEIGHT}
+        max={maxTimelineHeight}
+        label="Resize timeline"
+        onResize={resizeTimeline}
+      />
+      <div
+        ref={timelinePaneRef}
+        className={timelineHeight === null ? "editor-hotbar" : "editor-hotbar sized"}
+        style={timelineHeight === null ? undefined : { height: timelineHeight }}
+      >
         {selected && selectedVideo && sourceDuration !== null && (
           <TrimBar
             clip={selected.clip}

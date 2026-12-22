@@ -336,7 +336,7 @@ test("video project: build a timeline, set durations in m:ss, undo and redo, pla
 
   await page.getByRole("button", { name: "Play", exact: true }).click();
   const player = page.getByRole("dialog", { name: "Playing Holiday Cut" });
-  await expect(player.locator("img.player-panel-media")).toBeVisible();
+  await expect(player.getByRole("img")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(player).toHaveCount(0);
 });

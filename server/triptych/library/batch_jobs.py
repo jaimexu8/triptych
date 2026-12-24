@@ -21,7 +21,9 @@ BATCH_BACKGROUND_THRESHOLD = 50
 CHUNK_SIZE = 25
 MAX_FINISHED_HISTORY = 20
 
-BatchJobKind = Literal["tag", "important", "move", "copy", "trash", "batch_rename", "archive", "extract", "pdf_pages"]
+BatchJobKind = Literal[
+    "tag", "important", "move", "copy", "trash", "batch_rename", "archive", "extract", "pdf_pages", "import"
+]
 BatchJobStatus = Literal["queued", "running", "completed", "cancelled", "failed"]
 
 

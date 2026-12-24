@@ -53,6 +53,7 @@ SPECS: dict[str, Spec] = {
     "recent_move_targets": Spec([], list, item=int),
     "local_export_dir": Spec("", str),
     "drive_export_folder": Spec("Triptych Exports", str),
+    "import_folder": Spec("Imports", str),
     "performance": Spec("reserve", str, choices=PERFORMANCE_MODES),
 }
 

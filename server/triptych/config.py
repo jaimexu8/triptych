@@ -6,6 +6,7 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from triptych.contained import SourceRoot
+from triptych.library.post_site import PostSite
 from triptych.vault import KdfParams
 
 Mode = Literal["normal", "dev"]
@@ -58,6 +59,7 @@ class Config:
     serve: bool = False
     public_origin: str | None = None
     setup_code: str | None = None
+    post_site: PostSite | None = None
 
     @property
     def vault_file(self) -> Path:
@@ -151,4 +153,5 @@ class Config:
             serve=serve,
             public_origin=public_origin.rstrip("/") if public_origin else None,
             setup_code=env.get("TRIPTYCH_SETUP_CODE") or None,
+            post_site=PostSite.from_env(env),
         )

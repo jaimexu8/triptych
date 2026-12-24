@@ -9,3 +9,4 @@ web/e2e/.dist/
 web/test-results/
 web/playwright-report/
 .DS_Store
+.env

@@ -8,6 +8,7 @@ import { TagsSection } from "./TagsSection";
 interface Props {
   settings: Settings;
   anchor: string | null;
+  importEnabled: boolean;
   onChange: (changes: Partial<Settings>) => void;
   onLock: () => void;
   onQuit: (() => void) | null;
@@ -118,7 +119,7 @@ function TextRow(props: {
   );
 }
 
-export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onTagsChanged }: Props) {
+export function SettingsPage({ settings, anchor, importEnabled, onChange, onLock, onQuit, onTagsChanged }: Props) {
   const [errors, setErrors] = useState<IndexError[]>([]);
   const [passOpen, setPassOpen] = useState(false);
   const [oldPass, setOldPass] = useState("");
@@ -315,6 +316,21 @@ export function SettingsPage({ settings, anchor, onChange, onLock, onQuit, onTag
           }}
         />
       </section>
+
+      {importEnabled && (
+        <section aria-labelledby="import-settings">
+          <h2 id="import-settings">Import</h2>
+          <TextRow
+            label="Import folder"
+            hint="Folder in My Drive for imported posts, one subfolder each."
+            placeholder="Imports"
+            value={settings.import_folder}
+            onChange={(v) => {
+              onChange({ import_folder: v || "Imports" });
+            }}
+          />
+        </section>
+      )}
 
       <section aria-labelledby="previews">
         <h2 id="previews">Previews</h2>

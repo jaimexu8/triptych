@@ -1948,6 +1948,22 @@ a {
   background: var(--bg);
 }
 
+.import-links {
+  display: grid;
+  gap: 6px;
+}
+
+.import-links textarea {
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  resize: vertical;
+}
+
 .duplicate-uploads {
   margin: 0;
   padding: 0;

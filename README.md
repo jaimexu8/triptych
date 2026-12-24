@@ -33,6 +33,11 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 - Renames, moves, tags, favorites, and uploads sync back to Drive in the background and work offline until Drive is reachable. Uploads run several at a time over reused connections, and anything still waiting resumes the next time you unlock Triptych.
 - Tags and projects are stored on Drive, so every computer sees the same library.
 
+**Import from links**
+
+- Paste links to posts on one site you configure, and the photos and videos in each post are saved to a folder of its own in Google Drive. Videos are saved at the best quality offered, files already in the library are skipped, and importing a post again adds only what's missing. Set the destination in Settings.
+- Off until you set it up: copy `.env.example` to `.env`, fill in the site's address and the names its pages use, then restart Triptych. `.env` is never committed.
+
 **Archive**
 
 - Archive files or folders from anywhere (`Shift+A`) into a top-level `Archive` folder in Google Drive. Local items are uploaded and the originals moved to Triptych's trash; both are undoable. The Archive is always in the sidebar and says so when nothing has been archived yet.

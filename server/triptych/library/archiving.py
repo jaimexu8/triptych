@@ -29,7 +29,7 @@ def _select_drive(conn: Connection, media_ids: list[int], folder_ids: list[int])
     return drive_media, drive_folders
 
 
-def _drive_root_folder(conn: Connection) -> int:
+def drive_root_folder(conn: Connection) -> int:
     row = conn.execute(
         "SELECT f.id FROM folder f JOIN drive_state s ON s.id = 1 "
         "WHERE f.source = 'drive' AND f.drive_folder_id = s.root_folder_id"
@@ -52,7 +52,7 @@ def archive_items(
     with services.edits:
         conn = services.catalog.conn()
         drive_media, drive_folders = _select_drive(conn, media_ids, folder_ids)
-        archive_id = archive_folder_id(conn) or actions.ensure_folder(services, _drive_root_folder(conn), ARCHIVE_NAME)
+        archive_id = archive_folder_id(conn) or actions.ensure_folder(services, drive_root_folder(conn), ARCHIVE_NAME)
         count = 0
         if drive_media or drive_folders:
             moved = actions.move_items(

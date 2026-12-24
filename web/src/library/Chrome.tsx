@@ -336,6 +336,7 @@ export function currentJob(jobs: readonly BatchJob[]): { job: BatchJob; more: nu
 
 export function jobProgressText(job: BatchJob): string {
   const started = job.origin ? `, started on ${job.origin}` : "";
+  if (job.kind === "import" && job.total === 0) return `${job.label}${started}: reading the page`;
   const progress = job.kind === "export" ? `${String(job.done)}%` : `${formatCount(job.done)} / ${formatCount(job.total)}`;
   return `${job.label}${started}: ${progress}`;
 }
@@ -357,6 +358,7 @@ interface TopBarProps extends DropTarget {
   onToggleSidebar: () => void;
   onFlat: (flat: boolean) => void;
   onUpload: ((files: File[]) => void) | null;
+  onImportLinks: (() => void) | null;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -485,6 +487,11 @@ export function TopBar(props: TopBarProps) {
                 }}
               />
             </>
+          )}
+          {props.onImportLinks && (
+            <button title="Save the photos and videos from a post" onClick={props.onImportLinks}>
+              Import link
+            </button>
           )}
           {nav.view === "folder" && (
             <button

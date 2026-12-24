@@ -6,7 +6,7 @@ import secrets
 from pathlib import Path
 
 from triptych.__main__ import main as run_server
-from triptych.devtools import fixtures
+from triptych.devtools import fixtures, post_site
 
 
 def main() -> None:
@@ -44,7 +44,19 @@ def main() -> None:
                 "TRIPTYCH_SETUP_CODE": args.setup_code or "",
             }
         )
-    run_server()
+    with post_site.running() as fake:
+        site = fake.site
+        os.environ.update(
+            {
+                "TRIPTYCH_IMPORT_SITE": site.origin,
+                "TRIPTYCH_IMPORT_POST_PATH": site.post_path,
+                "TRIPTYCH_IMPORT_POST_ID_PREFIX": site.post_id_prefix,
+                "TRIPTYCH_IMPORT_TITLE_CLASS": site.title_class,
+                "TRIPTYCH_IMPORT_GROUP_CLASS": site.group_class,
+                "TRIPTYCH_IMPORT_PHOTO_CLASS": site.photo_class,
+            }
+        )
+        run_server()
 
 
 if __name__ == "__main__":

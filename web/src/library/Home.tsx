@@ -47,6 +47,8 @@ import { TagBrowser } from "./TagBrowser";
 import { tagClause } from "./tagTree";
 import { ToastContainer, type ToastInfo } from "./Toast";
 import { type UndoResult, undoMessage } from "./undo";
+import { ImportLinksModal } from "./ImportLinksModal";
+import { importMessages } from "./importLinks";
 import { type DuplicateUpload, hasFiles, uploadFiles } from "./upload";
 import { ZipView } from "./ZipView";
 import type {
@@ -207,6 +209,8 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
   const [batchRename, setBatchRename] = useState<number[] | null>(null);
   const [moveTargets, setMoveTargets] = useState<Targets | null>(null);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [importEnabled, setImportEnabled] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [dropping, setDropping] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [tagBrowserOpen, setTagBrowserOpen] = useState(false);
@@ -272,6 +276,9 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
 
   useEffect(() => {
     void getJson<Settings>("/api/settings").then(setSettings);
+    void getJson<{ enabled: boolean }>("/api/imports").then((r) => {
+      setImportEnabled(r.enabled);
+    });
     loadTagsAndViews();
     checkHistory();
   }, [loadTagsAndViews, checkHistory]);
@@ -1081,6 +1088,19 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
     [addToast, refreshAfterAction],
   );
 
+  const onImportStarted = useCallback(
+    (job: BatchJob) => {
+      addToast(`${job.label}…`);
+      trackJob(job.id, (finished) => {
+        const { messages, undoable } = importMessages(finished);
+        messages.forEach((message, i) => {
+          addToast(message, undoable && i === 0 ? finished.batch_id : undefined);
+        });
+      });
+    },
+    [addToast, trackJob],
+  );
+
   const onDropFiles = useCallback(
     (folderId: number, files: File[]) => {
       void uploadInto(folderId, files);
@@ -1414,6 +1434,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
     batchRename !== null ||
     moveTargets !== null ||
     newFolderOpen ||
+    importOpen ||
     historyOpen ||
     tagBrowserOpen ||
     cheatOpen ||
@@ -1589,6 +1610,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
         settings={settings}
         onChange={updateSettings}
         anchor={settingsAnchor}
+        importEnabled={importEnabled}
         onQuit={onQuit ? quit : null}
         onLock={lock}
         onTagsChanged={loadTagsAndViews}
@@ -1820,6 +1842,13 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
             : (files) => {
                 void uploadInto(uploadFolderId, files);
               }
+        }
+        onImportLinks={
+          importEnabled && drive?.connected
+            ? () => {
+                setImportOpen(true);
+              }
+            : null
         }
         onNavigate={(next) => {
           navigate(next);
@@ -2127,6 +2156,16 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
             addToast(desc, batchId);
             refreshAfterAction();
           }}
+        />
+      )}
+
+      {importOpen && (
+        <ImportLinksModal
+          folder={settings.import_folder}
+          onClose={() => {
+            setImportOpen(false);
+          }}
+          onStarted={onImportStarted}
         />
       )}
 

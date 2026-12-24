@@ -173,6 +173,7 @@ export interface Settings {
   drive_poll_seconds: number;
   local_export_dir: string;
   drive_export_folder: string;
+  import_folder: string;
   performance: "reserve" | "throughput";
 }
 
@@ -261,17 +262,24 @@ export interface ListColumns {
 
 export interface BatchJob {
   id: string;
-  kind: "tag" | "important" | "move" | "copy" | "trash" | "batch_rename" | "archive" | "extract" | "pdf_pages" | "export";
+  kind: "tag" | "important" | "move" | "copy" | "trash" | "batch_rename" | "archive" | "extract" | "pdf_pages" | "import" | "export";
   label: string;
   status: "queued" | "running" | "completed" | "cancelled" | "failed";
   done: number;
   total: number;
   batch_id: string;
   error: string | null;
-  result: ExtractResult | PdfPagesResult | null;
+  result: ExtractResult | PdfPagesResult | ImportResult | null;
   origin: string | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface ImportResult {
+  folders: string[];
+  imported: number;
+  skipped: number;
+  failed: string[];
 }
 
 export interface PdfPagesResult {

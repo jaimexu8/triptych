@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
+import time
 import traceback
 from collections import Counter
 from collections.abc import Callable
@@ -11,13 +13,14 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
-from triptych.catalog.db import Connection
+from triptych.catalog.db import Connection, transaction
 from triptych.library import actions, archiving, import_sources
 from triptych.library.batch_jobs import BatchJob, ChunkFn
 from triptych.library.gallery import read_gallery
 from triptych.library.post_client import ImportBlockedError, ImportStoppedError, PostClient
 from triptych.library.post_page import Media, Post, PostError, read_post
-from triptych.library.post_site import PostLink, PostSite
+from triptych.library.post_site import ImportSites, PostLink, PostSite
+from triptych.request_origin import current_origin
 
 if TYPE_CHECKING:
     from triptych.session import Services
@@ -55,13 +58,57 @@ def failure_reason(exc: Exception) -> str:
     return f"unexpected {type(exc).__name__}{where}"
 
 
-def enqueue_import(services: Services, links: list[PostLink]) -> dict[str, Any]:
+@dataclass(frozen=True)
+class PendingImport:
+    id: int
+    destination: str
+    origin: str | None
+
+
+def _record_pending(conn: Connection, links: list[PostLink], destination: str) -> PendingImport:
+    origin = current_origin.get()
+    with transaction(conn):
+        cur = conn.execute(
+            "INSERT OR REPLACE INTO pending_import (addresses, destination, origin, created_at) VALUES (?, ?, ?, ?)",
+            (json.dumps([link.url for link in links]), destination, origin, int(time.time() * 1000)),
+        )
+    if cur.lastrowid is None:
+        raise RuntimeError("could not record the import")
+    return PendingImport(int(cur.lastrowid), destination, origin)
+
+
+def _forget_pending(conn: Connection, pending_id: int) -> None:
+    with transaction(conn):
+        conn.execute("DELETE FROM pending_import WHERE id = ?", (pending_id,))
+
+
+def resume_imports(services: Services, sites: ImportSites) -> list[dict[str, Any]]:
+    rows = (
+        services.catalog.conn()
+        .execute("SELECT id, addresses, destination, origin FROM pending_import ORDER BY id")
+        .fetchall()
+    )
+    resumed: list[dict[str, Any]] = []
+    for row in rows:
+        pending = PendingImport(int(row["id"]), str(row["destination"]), row["origin"])
+        try:
+            resumed.append(enqueue_import(services, sites.links(json.loads(row["addresses"])), resume=pending))
+        except ValueError as exc:
+            log.warning("an unfinished import has to wait: %s", type(exc).__name__)
+    return resumed
+
+
+def enqueue_import(services: Services, links: list[PostLink], *, resume: PendingImport | None = None) -> dict[str, Any]:
     if services.drive is None or services.batch_jobs is None:
         raise ValueError("Connect Google Drive to import from links")
-    destination = str(services.settings["import_folder"]).strip()
+    destination = resume.destination if resume is not None else str(services.settings["import_folder"]).strip()
     if not destination or "/" in destination:
         raise ValueError("Choose an import folder name without a / in Settings")
     root = archiving.drive_root_folder(services.catalog.conn())
+    pending = resume or _record_pending(services.catalog.conn(), links, destination)
+
+    def forget() -> None:
+        _forget_pending(services.catalog.conn(), pending.id)
 
     def run(job: BatchJob, _is_cancelled: Callable[[], bool], advance: ChunkFn) -> None:
         def on_pause(paused: bool) -> None:
@@ -69,6 +116,7 @@ def enqueue_import(services: Services, links: list[PostLink]) -> dict[str, Any]:
             advance(0)
 
         task = _Import(services, root, destination, job.batch_id, job.cancel_event, advance, on_pause)
+        blocked = False
         try:
             posts = task.read_posts(links)
             job.total = sum(len(source.post.media) for source in posts)
@@ -78,6 +126,7 @@ def enqueue_import(services: Services, links: list[PostLink]) -> dict[str, Any]:
         except ImportStoppedError:
             return
         except Exception as exc:
+            blocked = isinstance(exc, ImportBlockedError)
             reason = failure_reason(exc)
             log.warning("import stopped: %s", reason)
             raise ImportFailedError(reason) from None
@@ -85,9 +134,13 @@ def enqueue_import(services: Services, links: list[PostLink]) -> dict[str, Any]:
             job.result = task.result()
             for reason, count in task.reasons.items():
                 log.warning("import problem (%dx): %s", count, reason)
+            if not blocked and not services.stopping.is_set():
+                forget()
 
     label = "Importing from link" if len(links) == 1 else f"Importing from {len(links)} links"
-    return services.batch_jobs.submit("import", label, 0, run)
+    return services.batch_jobs.submit(
+        "import", label, 0, run, origin=pending.origin, on_user_cancel=forget, resumed=resume is not None
+    )
 
 
 class ImportFailedError(Exception):

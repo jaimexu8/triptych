@@ -46,7 +46,7 @@ from triptych.drive.sync import DrivePoller, DriveSync, reset_drive_catalog
 from triptych.jobs import WorkQueue
 from triptych.lanes import Lanes, Performance
 from triptych.library import batch_jobs as batch_jobs_mod
-from triptych.library import exporter
+from triptych.library import exporter, post_import
 from triptych.library.assets import Assets, ReelSettings
 from triptych.library.batch_jobs import BatchJobManager
 from triptych.library.downloads import DownloadTickets
@@ -375,6 +375,7 @@ class AppState:
                 services.drive_downloader.start()
             exporter.resume_export_jobs(services, config)
             batch_jobs_mod.resume_extractions(services)
+            post_import.resume_imports(services, config.import_sites)
         self.bump()
         self.changes.notify()
         if self._start_background:

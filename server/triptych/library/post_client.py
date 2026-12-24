@@ -33,7 +33,8 @@ class ImportStoppedError(Exception):
 class ImportBlockedError(Exception):
     def __init__(self) -> None:
         super().__init__(
-            "the site keeps refusing requests for coming too fast; import the link again later to continue"
+            "the site keeps refusing requests for coming too fast; "
+            "the import continues after the next unlock, or import the link again later"
         )
 
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { onlyOfType, resolveNextImportant } from "./Home";
-import type { Item, MediaItem } from "./types";
+import { onlyOfType, resolveNextImportant, withResumed } from "./Home";
+import type { BatchJob, Item, MediaItem } from "./types";
 
 describe("resolveNextImportant", () => {
   const noLookup = () => undefined;
@@ -55,5 +55,15 @@ describe("onlyOfType", () => {
   it("picks pdfs the same way", () => {
     expect(onlyOfType([media(1, "pdf"), media(2, "pdf")], "pdf").map((z) => z.id)).toEqual([1, 2]);
     expect(onlyOfType([media(1, "pdf"), media(2, "zip")], "pdf")).toEqual([]);
+  });
+});
+
+describe("withResumed", () => {
+  const job = (id: string, resumed: boolean) => ({ id, kind: "import", resumed }) as BatchJob;
+
+  it("follows jobs the server continued after unlocking, once each", () => {
+    const tracked = withResumed([], [job("a", true), job("b", false)]);
+    expect(tracked.map((t) => t.id)).toEqual(["a"]);
+    expect(withResumed(tracked, [job("a", true)])).toBe(tracked);
   });
 });

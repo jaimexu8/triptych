@@ -57,6 +57,7 @@ def reset_drive_catalog(
     ]
     with transaction(conn):
         conn.execute("DELETE FROM sync_queue")
+        conn.execute("DELETE FROM pending_import")
         conn.execute("DELETE FROM media WHERE source = 'drive'")
         conn.execute("DELETE FROM folder WHERE source = 'drive'")
         conn.execute(

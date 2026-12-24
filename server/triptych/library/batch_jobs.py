@@ -47,6 +47,7 @@ class BatchJob:
     status: BatchJobStatus = "queued"
     done: int = 0
     paused: bool = False
+    resumed: bool = False
     error: str | None = None
     result: dict[str, Any] | None = None
     origin: str | None = None
@@ -64,6 +65,7 @@ class BatchJob:
             "done": self.done,
             "total": self.total,
             "paused": self.paused,
+            "resumed": self.resumed,
             "batch_id": self.batch_id,
             "error": self.error,
             "result": self.result,
@@ -94,6 +96,7 @@ class BatchJobManager:
         *,
         origin: str | None = None,
         on_user_cancel: Callable[[], None] | None = None,
+        resumed: bool = False,
     ) -> dict[str, Any]:
         job = BatchJob(
             id=f"job-{secrets.token_hex(6)}",
@@ -103,6 +106,7 @@ class BatchJobManager:
             batch_id=actions.generate_batch_id(),
             origin=origin if origin is not None else current_origin.get(),
             on_user_cancel=on_user_cancel,
+            resumed=resumed,
         )
         with self._lock:
             self._jobs[job.id] = job

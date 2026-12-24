@@ -4,7 +4,7 @@ import logging
 import re
 import socket
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -19,8 +19,8 @@ from triptych.api.app import create_app
 from triptych.config import Config
 from triptych.devtools.post_site import POST_ID, FakePostServer, running
 from triptych.drive.fake import FakeDrive
+from triptych.library import archiving, post_client, post_import
 from triptych.library import pace as pace_module
-from triptych.library import post_client, post_import
 from triptych.library.import_sources import url_hash
 from triptych.library.pace import Pace, Paces
 from triptych.library.post_client import PostClient
@@ -445,6 +445,147 @@ def test_an_import_stops_when_the_site_keeps_refusing_and_later_continues(
     web.checks_left = 0
     again = _import(app, "http://127.0.0.1/walks")
     assert (again["result"]["imported"], again["result"]["skipped"]) == (2, 1)
+
+
+def _unfinished(state: AppState) -> int:
+    return int(state.services().catalog.conn().execute("SELECT count(*) FROM pending_import").fetchone()[0])
+
+
+def _reopen(state: AppState) -> list[dict[str, Any]]:
+    state.lock()
+    state.unlock(PASSPHRASE)
+    return post_import.resume_imports(state.services(), state.config.import_sites)
+
+
+def _finish(state: AppState, job: dict[str, Any]) -> dict[str, Any]:
+    services = state.services()
+    services.work.drain()
+    assert services.batch_jobs is not None
+    finished = services.batch_jobs.get(job["id"])
+    assert finished is not None
+    return finished
+
+
+def test_an_import_cut_off_by_locking_continues_after_unlock(
+    app: tuple[TestClient, AppState], web: FakePostServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, state = app
+    original = PostClient.file
+
+    def lock_after_first(self: PostClient, url: str) -> bytes:
+        services = state.services()
+        services.stopping.set()
+        assert services.batch_jobs is not None
+        services.batch_jobs.cancel_all()
+        return original(self, url)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PostClient, "file", lock_after_first)
+        client.post("/api/imports", json={"links": ["http://127.0.0.1/walks"]})
+        state.services().work.drain()
+    assert _unfinished(state) == 1
+
+    [job] = _reopen(state)
+    assert job["resumed"] is True
+    web.downloads.clear()
+    finished = _finish(state, job)
+    result = finished["result"]
+    assert (finished["status"], result["imported"] + result["skipped"], result["failed"]) == ("completed", 3, [])
+    assert len(web.downloads) == result["imported"]
+    assert len(_tree(state)) == 3
+    assert _unfinished(state) == 0
+    assert _reopen(state) == []
+
+
+def test_unlocking_continues_an_import_by_itself(
+    config: Config, clock: FakeClock, library: Path, web: FakePostServer
+) -> None:
+    drive = FakeDrive()
+    drive.seed(library)
+    web.listing = [[f"media/{number}.png" for number in range(12)]]
+    slow = replace(web.gallery, delay_s=0.1)
+    state = AppState(
+        replace(config, import_sites=ImportSites(gallery=slow)), clock=clock, start_background=True, drive=drive
+    )
+
+    def wait_for(done: Callable[[], bool]) -> None:
+        deadline = time.monotonic() + 30
+        while not done():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+
+    def indexed() -> bool:
+        try:
+            archiving.drive_root_folder(state.services().catalog.conn())
+        except ValueError:
+            return False
+        return True
+
+    try:
+        state.setup(PASSPHRASE)
+        wait_for(indexed)
+        post_import.enqueue_import(state.services(), ImportSites(gallery=slow).links([f"{slow.origin}/walks"]))
+        wait_for(lambda: len(web.downloads) >= 3)
+        state.lock()
+        saved = len(web.downloads)
+        assert saved < 12
+
+        state.unlock(PASSPHRASE)
+        assert _unfinished(state) == 1
+        wait_for(lambda: _unfinished(state) == 0)
+        assert len(_tree(state)) == 12
+        assert len(web.downloads) <= 13
+    finally:
+        state.lock()
+
+
+def test_a_queued_import_starts_after_unlock_in_the_folder_chosen_for_it(app: tuple[TestClient, AppState]) -> None:
+    client, state = app
+    client.post("/api/imports", json={"links": [LINK]})
+    client.post("/api/imports", json={"links": [LINK]})
+    assert _unfinished(state) == 1
+    state.lock()
+    state.unlock(PASSPHRASE)
+    state.services().settings["import_folder"] = "Elsewhere"
+    [job] = post_import.resume_imports(state.services(), state.config.import_sites)
+    assert _finish(state, job)["result"]["imported"] == 3
+    assert len(_tree(state)) == 3
+
+
+def test_finished_and_cancelled_imports_are_forgotten(app: tuple[TestClient, AppState], web: FakePostServer) -> None:
+    client, state = app
+    _import(app)
+    web.broken.add("/media/tide_hd.png")
+    assert _import(app, "http://127.0.0.1/clip/42")["result"]["failed"]
+    assert _unfinished(state) == 0
+    job = client.post("/api/imports", json={"links": [LINK]}).json()["job"]
+    assert _unfinished(state) == 1
+    client.post(f"/api/jobs/{job['id']}/cancel")
+    assert _unfinished(state) == 0
+    assert _reopen(state) == []
+
+
+def test_an_import_the_site_blocked_is_tried_again_after_unlock(
+    app: tuple[TestClient, AppState], web: FakePostServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, state = app
+    monkeypatch.setattr(post_client, "PAUSES_S", ())
+    web.checks_browser_after, web.checks_left = 0, 1
+    assert _import(app, "http://127.0.0.1/walks")["status"] == "failed"
+    [job] = _reopen(state)
+    assert _finish(state, job)["result"]["imported"] == 3
+    assert _unfinished(state) == 0
+
+
+def test_unlocking_works_when_an_unfinished_import_cannot_continue(app: tuple[TestClient, AppState]) -> None:
+    client, state = app
+    client.post("/api/imports", json={"links": [LINK]})
+    state.lock()
+    state.unlock(PASSPHRASE)
+    assert post_import.resume_imports(state.services(), ImportSites()) == []
+    assert _unfinished(state) == 1
+    state.disconnect_drive()
+    assert _unfinished(state) == 0
 
 
 def test_cancelling_ends_a_pause_at_once(web: FakePostServer) -> None:

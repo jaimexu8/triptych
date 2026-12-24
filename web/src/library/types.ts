@@ -269,6 +269,7 @@ export interface BatchJob {
   done: number;
   total: number;
   paused?: boolean;
+  resumed?: boolean;
   batch_id: string;
   error: string | null;
   result: ExtractResult | PdfPagesResult | ImportResult | null;

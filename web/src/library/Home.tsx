@@ -117,6 +117,11 @@ interface TrackedJob {
   onFinish: ((job: BatchJob) => void) | undefined;
 }
 
+export function withResumed(tracked: TrackedJob[], active: readonly BatchJob[]): TrackedJob[] {
+  const found = active.filter((job) => job.resumed === true && !tracked.some((t) => t.id === job.id));
+  return found.length === 0 ? tracked : [...tracked, ...found.map(({ id }) => ({ id, onFinish: undefined }))];
+}
+
 export function onlyOfType(items: Iterable<Item | undefined>, type: MediaItem["type"]): MediaItem[] {
   const picked: MediaItem[] = [];
   for (const item of items) {
@@ -188,6 +193,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
   const [focusOpen, setFocusOpen] = useState(boot.snapshot.focusOpen);
   const [pendingKey, setPendingKey] = useState<string | null>(boot.snapshot.focusKey);
   const [status, setStatus] = useState<Status | null>(null);
+  const [trackedJobs, setTrackedJobs] = useState<TrackedJob[]>([]);
   const [drive, setDrive] = useState<DriveStatus | null>(null);
   const [started, setStarted] = useState(boot.restored);
   const [summary, setSummary] = useState({ count: 0, bytes: 0 });
@@ -324,6 +330,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
         const next = await getJson<Status>("/api/status");
         if (cancelled) return;
         setStatus(next);
+        setTrackedJobs((prev) => withResumed(prev, next.active_jobs ?? []));
         if (generation.current !== -1 && next.generation !== generation.current) {
           list.refresh();
           void getJson<DriveStatus>("/api/drive").then((d) => {
@@ -759,8 +766,6 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
     [addToast, refreshAfterAction],
   );
 
-  const [trackedJobs, setTrackedJobs] = useState<TrackedJob[]>([]);
-
   const trackJob = useCallback((jobId: string, onFinish?: (job: BatchJob) => void) => {
     setTrackedJobs((prev) => (prev.some((t) => t.id === jobId) ? prev : [...prev, { id: jobId, onFinish }]));
   }, []);
@@ -785,6 +790,11 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
           loadTagsAndViews();
           if (onFinish) {
             onFinish(job);
+          } else if (job.kind === "import") {
+            const { messages, undoable } = importMessages(job);
+            messages.forEach((message, i) => {
+              addToast(message, undoable && i === 0 ? job.batch_id : undefined);
+            });
           } else if (job.status === "completed") {
             addToast(`${job.label} finished`, job.batch_id);
           } else if (job.status === "cancelled") {
@@ -1121,12 +1131,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
   const onImportStarted = useCallback(
     (job: BatchJob) => {
       addToast(`${job.label}…`);
-      trackJob(job.id, (finished) => {
-        const { messages, undoable } = importMessages(finished);
-        messages.forEach((message, i) => {
-          addToast(message, undoable && i === 0 ? finished.batch_id : undefined);
-        });
-      });
+      trackJob(job.id);
     },
     [addToast, trackJob],
   );

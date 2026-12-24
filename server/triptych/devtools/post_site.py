@@ -63,6 +63,8 @@ class FakePostServer(ThreadingHTTPServer):
         self.broken: set[str] = set()
         self.truncated: set[str] = set()
         self.requests: list[tuple[str, str]] = []
+        self.downloads: list[str] = []
+        self.refuses_head = False
 
     @property
     def site(self) -> PostSite:
@@ -103,6 +105,12 @@ class _Handler(BaseHTTPRequestHandler):
     def fake(self) -> FakePostServer:
         return cast(FakePostServer, self.server)
 
+    def do_HEAD(self) -> None:
+        if self.fake.refuses_head:
+            self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
+        else:
+            self.do_GET()
+
     def do_GET(self) -> None:
         path = self.path.partition("?")[0]
         self.fake.requests.append((path, self.headers.get("Referer", "")))
@@ -122,6 +130,8 @@ class _Handler(BaseHTTPRequestHandler):
         elif path in self.fake.pages:
             self._send("text/html; charset=utf-8", self.fake.pages[path].encode())
         elif path.startswith("/media/") and path not in self.fake.broken:
+            if self.command == "GET":
+                self.fake.downloads.append(path)
             self._send("image/png", _png(path), cut=path in self.fake.truncated)
         else:
             self.send_error(404)
@@ -131,7 +141,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body[: len(body) // 2] if cut else body)
+        if self.command != "HEAD":
+            self.wfile.write(body[: len(body) // 2] if cut else body)
 
     def log_message(self, format: str, *args: object) -> None:
         del format, args

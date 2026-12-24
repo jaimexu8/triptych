@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
 from triptych.catalog.db import Connection
-from triptych.library import actions, archiving
+from triptych.library import actions, archiving, import_sources
 from triptych.library.batch_jobs import BatchJob, ChunkFn
 from triptych.library.gallery import read_gallery
 from triptych.library.post_client import ImportStoppedError, PostClient
@@ -63,16 +63,13 @@ def enqueue_import(services: Services, links: list[PostLink]) -> dict[str, Any]:
     root = archiving.drive_root_folder(services.catalog.conn())
 
     def run(job: BatchJob, is_cancelled: Callable[[], bool], advance: ChunkFn) -> None:
-        task = _Import(services, job.batch_id, is_cancelled, advance)
+        task = _Import(services, root, destination, job.batch_id, is_cancelled, advance)
         try:
             posts = task.read_posts(links)
             job.total = sum(len(source.post.media) for source in posts)
             advance(0)
-            if posts:
-                with services.edits:
-                    parent = actions.ensure_folder(services, root, destination)
-                for source in posts:
-                    task.save_post(source, parent)
+            for source in posts:
+                task.save_post(source)
         except ImportStoppedError:
             return
         except Exception as exc:
@@ -102,6 +99,8 @@ class _Source:
 @dataclass
 class _Import:
     services: Services
+    root: int
+    destination: str
     batch_id: str
     is_cancelled: Callable[[], bool]
     advance: ChunkFn
@@ -137,45 +136,63 @@ class _Import:
                 self._fail(f"Link {number}", exc)
         return posts
 
-    def save_post(self, source: _Source, parent: int) -> None:
+    def save_post(self, source: _Source) -> None:
         post = source.post
         conn = self.services.catalog.conn()
-        folder = _find_post_folder(conn, parent, post.id)
-        present = _file_stems(conn, folder) if folder is not None else set[str]()
+        folder = self._find_post_folder(conn, post.id)
+        present = _files_by_stem(conn, folder) if folder is not None else dict[str, int]()
         for position, media in enumerate(post.media, start=1):
             self._check_stopped()
-            name = file_name(media)
-            if PurePosixPath(name).stem in present:
+            in_place = present.get(PurePosixPath(file_name(media)).stem)
+            if in_place is not None:
+                import_sources.remember(conn, media.url, in_place)
+                self.skipped += 1
+            elif import_sources.in_library(conn, media.url):
                 self.skipped += 1
             else:
                 try:
-                    self._save_file(post, source.client, parent, media)
-                except actions.DuplicateUploadError:
+                    self._save_file(post, source.client, media)
+                except actions.DuplicateUploadError as exc:
+                    import_sources.remember(conn, media.url, int(exc.copies[0]["id"]))
                     self.skipped += 1
                 except (PostError, actions.UnsupportedFileError) as exc:
                     self._fail(f"Link {source.number}, file {position}", exc)
             self.advance(1)
 
-    def _save_file(self, post: Post, client: PostClient, parent: int, media: Media) -> None:
+    def _save_file(self, post: Post, client: PostClient, media: Media) -> None:
         conn = self.services.catalog.conn()
         with self.services.lanes.network.slot():
             data = client.file(media.url)
-        if actions.library_copies(conn, {(actions.drive_md5(data), len(data))}):
+        copies = actions.library_copies(conn, {(actions.drive_md5(data), len(data))})
+        if copies:
+            import_sources.remember(conn, media.url, int(copies[0]["id"]))
             self.skipped += 1
             return
-        folder = _find_post_folder(conn, parent, post.id)
+        folder = self._find_post_folder(conn, post.id)
         if folder is None:
-            folder = self._create_folder(parent, folder_name(post))
-        actions.upload_file(
+            folder = self._create_folder(folder_name(post))
+        saved = actions.upload_file(
             self.services, folder, file_name(media), data, batch_id=self.batch_id, refuse_duplicates=True
         )
+        import_sources.remember(conn, media.url, int(saved["media_id"]))
         self.imported += 1
         if folder_name(post) not in self.folders:
             self.folders.append(folder_name(post))
 
-    def _create_folder(self, parent: int, name: str) -> int:
+    def _find_post_folder(self, conn: Connection, post_id: str) -> int | None:
+        rows = conn.execute(
+            """
+            SELECT f.id, f.name FROM folder f JOIN folder p ON p.id = f.parent_id
+            WHERE p.parent_id = ? AND p.name = ? ORDER BY f.id
+            """,
+            (self.root, self.destination),
+        )
+        return next((int(row["id"]) for row in rows if str(row["name"]).endswith(f"[{post_id}]")), None)
+
+    def _create_folder(self, name: str) -> int:
         conn = self.services.catalog.conn()
         with self.services.edits:
+            parent = actions.ensure_folder(self.services, self.root, self.destination)
             folder = actions.ensure_folder(self.services, parent, name)
             row = conn.execute("SELECT drive_folder_id, rel_path FROM folder WHERE id = ?", (folder,)).fetchone()
             state = {
@@ -194,11 +211,6 @@ class _Import:
             raise ImportStoppedError
 
 
-def _find_post_folder(conn: Connection, parent: int, post_id: str) -> int | None:
-    rows = conn.execute("SELECT id, name FROM folder WHERE parent_id = ? ORDER BY id", (parent,))
-    return next((int(row["id"]) for row in rows if str(row["name"]).endswith(f"[{post_id}]")), None)
-
-
-def _file_stems(conn: Connection, folder: int) -> set[str]:
-    rows = conn.execute("SELECT name FROM media WHERE folder_id = ? AND status != 'missing'", (folder,))
-    return {PurePosixPath(str(row["name"])).stem for row in rows}
+def _files_by_stem(conn: Connection, folder: int) -> dict[str, int]:
+    rows = conn.execute("SELECT id, name FROM media WHERE folder_id = ? AND status != 'missing'", (folder,))
+    return {PurePosixPath(str(row["name"])).stem: int(row["id"]) for row in rows}

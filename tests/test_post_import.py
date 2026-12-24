@@ -17,6 +17,7 @@ from triptych.config import Config
 from triptych.devtools.post_site import POST_ID, FakePostServer, running
 from triptych.drive.fake import FakeDrive
 from triptych.library import post_import
+from triptych.library.import_sources import url_hash
 from triptych.library.post_client import PostClient
 from triptych.library.post_import import file_name, read_link
 from triptych.library.post_page import PostError, read_post
@@ -243,6 +244,99 @@ def test_a_profile_saves_every_listed_file_and_again_only_new_ones(
     assert (again["result"]["imported"], again["result"]["skipped"]) == (1, 3)
     assert f"Imports/{PROFILE_FOLDER}/4_newest.png" in _tree(state)
     assert "/media/old.png" not in [path for path, _ in web.requests]
+
+
+@pytest.mark.parametrize("link", [LINK, "http://127.0.0.1/walks"])
+def test_moved_and_renamed_files_are_recognised_without_downloading(
+    app: tuple[TestClient, AppState], web: FakePostServer, link: str
+) -> None:
+    client, state = app
+    assert _import(app, link)["result"]["imported"] == 3
+    root = state.services().catalog.conn().execute("SELECT id FROM folder WHERE parent_id IS NULL").fetchone()["id"]
+    ids = [
+        int(row["id"])
+        for row in state.services().catalog.conn().execute("SELECT id FROM media WHERE rel_path LIKE 'Imports/%'")
+    ]
+    moved = client.post("/api/actions/move", json={"media_ids": ids, "folder_ids": [], "target_folder_id": root})
+    assert moved.status_code == 200, moved.text
+    for number, media_id in enumerate(ids):
+        renamed = client.post("/api/actions/rename", json={"media_id": media_id, "new_name": f"mine {number}.png"})
+        assert renamed.status_code == 200, renamed.text
+    index_all(state)
+    assert _tree(state) == []
+
+    web.downloads.clear()
+    again = _import(app, link)
+    assert (again["result"]["imported"], again["result"]["skipped"]) == (0, 3)
+    assert web.downloads == []
+
+
+def test_moving_the_whole_import_folder_does_not_bring_it_back(
+    app: tuple[TestClient, AppState], web: FakePostServer
+) -> None:
+    client, state = app
+    _import(app)
+    conn = state.services().catalog.conn()
+    folder = conn.execute("SELECT id FROM folder WHERE name = 'Imports'").fetchone()["id"]
+    client.post("/api/actions/rename", json={"folder_id": folder, "new_name": "Kept"})
+    web.downloads.clear()
+    assert _import(app)["result"]["skipped"] == 3
+    assert web.downloads == []
+    assert conn.execute("SELECT 1 FROM folder WHERE name = 'Imports'").fetchone() is None
+
+
+def test_a_file_seen_through_another_link_is_not_downloaded_twice(
+    app: tuple[TestClient, AppState], web: FakePostServer
+) -> None:
+    web.listing = [["media/pier.png?token=new"]]
+    _import(app, "http://127.0.0.1/clip/43")
+    web.downloads.clear()
+    job = _import(app, "http://127.0.0.1/walks")
+    assert (job["result"]["imported"], job["result"]["skipped"]) == (0, 1)
+    assert web.downloads == []
+
+
+def test_files_imported_before_sources_were_kept_are_learned_in_place(
+    app: tuple[TestClient, AppState], web: FakePostServer
+) -> None:
+    client, state = app
+    _import(app)
+    conn = state.services().catalog.conn()
+    conn.execute("DELETE FROM import_source")
+    conn.commit()
+    _import(app)
+    media_id = conn.execute("SELECT id FROM media WHERE name = '001_dawn.png'").fetchone()["id"]
+    client.post("/api/actions/rename", json={"media_id": media_id, "new_name": "mine.png"})
+    web.downloads.clear()
+    assert _import(app)["result"]["skipped"] == 3
+    assert web.downloads == []
+
+
+def test_undone_imports_can_be_imported_again(app: tuple[TestClient, AppState]) -> None:
+    client, _ = app
+    job = _import(app)
+    client.post("/api/actions/undo", json={"batch_id": job["batch_id"]})
+    assert _import(app)["result"]["imported"] == 3
+
+
+def test_only_a_fingerprint_of_the_address_is_kept(app: tuple[TestClient, AppState]) -> None:
+    _, state = app
+    _import(app)
+    rows = [tuple(row) for row in state.services().catalog.conn().execute("SELECT url_hash FROM import_source")]
+    assert len(rows) == 3
+    assert all(re.fullmatch(r"[0-9a-f]{64}", str(value)) for (value,) in rows)
+
+
+def test_addresses_that_name_the_file_in_the_query_stay_distinct() -> None:
+    base = "https://files.gallery.test"
+    assert url_hash(f"{base}/a.mp4?token=1") == url_hash(f"{base}/a.mp4?token=2#t")
+    assert url_hash(f"{base}/get?id=1") != url_hash(f"{base}/get?id=2")
+    assert url_hash(f"{base}/a.mp4") != url_hash("https://small.gallery.test/a.mp4")
+
+
+def test_finding_the_file_host_works_without_head_requests(web: FakePostServer) -> None:
+    web.refuses_head = True
+    assert len(_read(web, web.gallery, "/walks")) == 3
 
 
 def test_a_gallery_post_saves_the_one_file_in_its_player(app: tuple[TestClient, AppState]) -> None:

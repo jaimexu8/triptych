@@ -3,6 +3,7 @@ from __future__ import annotations
 import http.client
 from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
+from http import HTTPStatus
 from urllib.parse import SplitResult, quote, urljoin, urlsplit
 
 from triptych.library.post_page import PostError
@@ -46,11 +47,17 @@ class PostClient:
         return data
 
     def check_file(self, url: str) -> None:
-        with self._open(url) as response:
-            _require_file(response)
+        try:
+            with self._open(url, "HEAD") as response:
+                _require_file(response)
+        except HttpStatusError as exc:
+            if exc.status == HTTPStatus.NOT_FOUND:
+                raise
+            with self._open(url) as response:
+                _require_file(response)
 
     @contextmanager
-    def _open(self, url: str) -> Generator[http.client.HTTPResponse]:
+    def _open(self, url: str, method: str = "GET") -> Generator[http.client.HTTPResponse]:
         try:
             for _ in range(MAX_REDIRECTS + 1):
                 target = urlsplit(url)
@@ -59,7 +66,7 @@ class PostClient:
                 with closing(self._connect(target)) as connection:
                     path = f"{target.path or '/'}{f'?{target.query}' if target.query else ''}"
                     headers = {"User-Agent": USER_AGENT, "Referer": f"{self._site.origin}/"}
-                    connection.request("GET", quote(path, safe=URL_SAFE), headers=headers)
+                    connection.request(method, quote(path, safe=URL_SAFE), headers=headers)
                     response = connection.getresponse()
                     location = response.getheader("Location")
                     if response.status in REDIRECTS and location:

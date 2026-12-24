@@ -35,7 +35,7 @@ Everything Triptych stores is encrypted with SQLCipher and AES-GCM, and unlocked
 
 **Import from links**
 
-- Paste links to posts on the sites you configure, and the photos and videos in each post are saved to a folder of its own in Google Drive. On a gallery site, a link to a profile saves everything the profile lists. Videos are saved at the best quality offered, files already in the library are skipped, and importing a post again adds only what's missing. Set the destination in Settings.
+- Paste links to posts on the sites you configure, and the photos and videos in each post are saved to a folder of its own in Google Drive. On a gallery site, a link to a profile saves everything the profile lists. Videos are saved at the best quality offered, files already in the library are skipped, and importing a post again adds only what's missing. Imported files are recognized before downloading, even after they're renamed or moved. Set the destination in Settings.
 - Off until you set it up: copy `.env.example` to `.env`, fill in each site's address and the names its pages use, then restart Triptych. A site with no address is off. `.env` is never committed.
 
 **Archive**

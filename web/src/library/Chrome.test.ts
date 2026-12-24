@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { currentJob, isLibraryView, jobProgressText, type Place } from "./Chrome";
+import { currentJob, isLibraryView, jobProgressText, type Place, uploadProgressText } from "./Chrome";
 import type { BatchJob } from "./types";
 
 describe("isLibraryView", () => {
@@ -82,5 +82,18 @@ describe("currentJob", () => {
     expect(currentJob([queued, running, job({ id: "c", status: "queued" })])).toEqual({ job: running, more: 2 });
     expect(currentJob([queued])).toEqual({ job: queued, more: 0 });
     expect(currentJob([])).toBeNull();
+  });
+});
+
+describe("uploadProgressText", () => {
+  const upload = { name: "trip.zip", sent: 1_500_000_000, size: 6_000_000_000, position: 1, count: 1 };
+
+  it("shows how much was sent, and which file when there are several", () => {
+    expect(uploadProgressText(upload)).toBe("Uploading trip.zip: 1.5 GB / 6.0 GB");
+    expect(uploadProgressText({ ...upload, position: 2, count: 3 })).toBe("Uploading trip.zip (2 of 3): 1.5 GB / 6.0 GB");
+  });
+
+  it("says it is saving once everything was sent", () => {
+    expect(uploadProgressText({ ...upload, sent: upload.size })).toBe("Saving trip.zip");
   });
 });

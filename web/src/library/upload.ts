@@ -1,4 +1,4 @@
-import { ApiError, postBytes } from "../api";
+import { ApiError, postBytes, type UploadHooks } from "../api";
 
 export interface Uploaded {
   media_id: number;
@@ -22,6 +22,15 @@ export interface UploadSummary {
   failed: { name: string; reason: string }[];
   duplicates: DuplicateUpload[];
   batchId: string | null;
+  cancelled: boolean;
+}
+
+export interface UploadProgress {
+  name: string;
+  sent: number;
+  size: number;
+  position: number;
+  count: number;
 }
 
 export class DuplicateUploadError extends Error {
@@ -33,14 +42,21 @@ export class DuplicateUploadError extends Error {
   }
 }
 
-export type SendFile = (folderId: number, file: File, batchId: string | null, allowDuplicate: boolean) => Promise<Uploaded>;
+export type SendFile = (
+  folderId: number,
+  file: File,
+  batchId: string | null,
+  allowDuplicate: boolean,
+  hooks: UploadHooks,
+) => Promise<Uploaded>;
 
-const sendFile: SendFile = async (folderId, file, batchId, allowDuplicate) => {
+const sendFile: SendFile = async (folderId, file, batchId, allowDuplicate, hooks) => {
   try {
     return await postBytes<Uploaded>(
       `/api/folders/${String(folderId)}/upload`,
       { name: file.name, mtime: file.lastModified || null, batch_id: batchId, allow_duplicate: allowDuplicate ? "true" : null },
       file,
+      hooks,
     );
   } catch (err: unknown) {
     if (err instanceof ApiError && err.status === 409) {
@@ -55,17 +71,29 @@ export interface UploadOptions {
   allowDuplicates?: boolean;
   batchId?: string | null;
   send?: SendFile;
+  signal?: AbortSignal;
+  onProgress?: (progress: UploadProgress) => void;
+  onUploaded?: () => void;
 }
 
 export async function uploadFiles(folderId: number, files: File[], options: UploadOptions = {}): Promise<UploadSummary> {
-  const { allowDuplicates = false, send = sendFile } = options;
-  const summary: UploadSummary = { uploaded: [], failed: [], duplicates: [], batchId: options.batchId ?? null };
-  for (const file of files) {
+  const { allowDuplicates = false, send = sendFile, signal = new AbortController().signal, onProgress, onUploaded } = options;
+  const summary: UploadSummary = { uploaded: [], failed: [], duplicates: [], batchId: options.batchId ?? null, cancelled: false };
+  for (const [i, file] of files.entries()) {
+    const report = (sent: number) => {
+      onProgress?.({ name: file.name, sent: Math.min(sent, file.size), size: file.size, position: i + 1, count: files.length });
+    };
+    report(0);
     try {
-      const result = await send(folderId, file, summary.batchId, allowDuplicates);
+      const result = await send(folderId, file, summary.batchId, allowDuplicates, { onProgress: report, signal });
       summary.batchId ??= result.batch_id;
       summary.uploaded.push(result.name);
+      onUploaded?.();
     } catch (err: unknown) {
+      if (signal.aborted) {
+        summary.cancelled = true;
+        break;
+      }
       if (err instanceof DuplicateUploadError) summary.duplicates.push({ file, copies: err.copies });
       else summary.failed.push({ name: file.name, reason: err instanceof Error ? err.message : "upload failed" });
     }

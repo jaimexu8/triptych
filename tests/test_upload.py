@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import io
-from collections.abc import Generator
+import tracemalloc
+from collections.abc import Generator, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
 from conftest import PASSPHRASE, FakeClock, index_all
+from triptych.api import routes_actions
 from triptych.api.app import create_app
+from triptych.catalog.db import Connection
 from triptych.config import Config
 from triptych.drive.fake import FakeDrive
 from triptych.drive.outbox import PENDING_PREFIX
@@ -173,3 +177,85 @@ def test_upload_to_drive_shows_at_once_and_reaches_drive_in_the_background(srv: 
     assert len(uploaded) == 1
     assert drive.peek(uploaded[0].parent or "").name == "Paris"
     assert drive.download(uploaded[0].id, 0, len(data) - 1) == data
+
+
+def _paris(srv: Services) -> int:
+    row = srv.catalog.conn().execute("SELECT id FROM folder WHERE source = 'drive' AND rel_path = 'Paris'").fetchone()
+    return int(row["id"])
+
+
+def test_a_large_upload_is_stored_without_holding_it_in_memory(srv: Services) -> None:
+    piece = bytes(range(256)) * 4096
+    tracemalloc.start()
+    try:
+        result = actions.upload_stream(srv, _paris(srv), "big.zip", (piece for _ in range(96)))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 16 * len(piece)
+    row = srv.catalog.conn().execute("SELECT * FROM media WHERE id = ?", (result["media_id"],)).fetchone()
+    assert (row["type"], row["size_bytes"]) == ("zip", 96 * len(piece))
+    assert row["content_hash"] == actions.drive_md5(piece * 96)
+    assert srv.blobs is not None
+    assert srv.blobs.read_range(row["blob_id"], 95 * len(piece), len(piece)) == piece
+
+
+def test_interrupted_and_refused_uploads_leave_nothing_behind(srv: Services) -> None:
+    assert srv.blobs is not None
+    paris = _paris(srv)
+    actions.upload_stream(srv, paris, "kept.zip", (b"same",))
+    before = {p for p in srv.blobs.root.rglob("*") if p.is_file()}
+
+    def cut_off() -> Iterator[bytes]:
+        yield b"x" * 3_000_000
+        raise ConnectionError
+
+    with pytest.raises(ConnectionError):
+        actions.upload_stream(srv, paris, "cut.zip", cut_off())
+    with pytest.raises(actions.DuplicateUploadError):
+        actions.upload_stream(srv, paris, "again.zip", (b"same",), refuse_duplicates=True)
+    with pytest.raises(ValueError, match="target folder"):
+        actions.upload_stream(srv, 999_999, "lost.zip", (b"other",))
+
+    assert {p for p in srv.blobs.root.rglob("*") if p.is_file()} == before
+
+
+def test_the_idle_lock_waits_for_an_upload_in_progress(
+    client: tuple[TestClient, AppState], clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c, state = client
+    paris = _folder(c, "Paris")
+    original = actions.library_copies
+    locked: list[bool] = []
+
+    def after_a_day(conn: Connection, keys: set[tuple[str, int]]) -> list[dict[str, Any]]:
+        clock.advance(24 * 3600)
+        locked.append(state.check_idle())
+        return original(conn, keys)
+
+    monkeypatch.setattr(actions, "library_copies", after_a_day)
+    sent = c.post(f"/api/folders/{paris}/upload", params={"name": "slow.png"}, content=_png(), headers=OCTET)
+
+    assert sent.status_code == 200, sent.text
+    assert locked == [False]
+    assert state.check_idle()
+
+
+def test_an_upload_is_refused_without_room_and_stops_when_locked(
+    client: tuple[TestClient, AppState], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c, state = client
+    url = f"/api/folders/{_folder(c, 'Paris')}/upload"
+
+    def full(_config: Config) -> tuple[int, int]:
+        return 10, 100
+
+    with monkeypatch.context() as patched:
+        patched.setattr(routes_actions, "blob_volume", full)
+        refused = c.post(url, params={"name": "big.png"}, content=_png(), headers=OCTET)
+    assert (refused.status_code, refused.json()["detail"]) == (507, "there isn't enough free space on the server")
+
+    state.services().stopping.set()
+    assert c.post(url, params={"name": "late.png"}, content=_png(), headers=OCTET).status_code == 423
+    assert not state.services().uploads

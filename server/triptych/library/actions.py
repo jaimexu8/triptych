@@ -11,11 +11,12 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Generator, Iterable, Iterator
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Concatenate, Literal
 
+from triptych.blobs import BlobStore
 from triptych.catalog.db import Connection, natural_key, transaction
 from triptych.drive.outbox import enqueue, pending_id
 from triptych.drive.projects_shared import queue_project, queue_project_delete
@@ -722,10 +723,22 @@ def library_copies(conn: Connection, keys: set[tuple[str, int]]) -> list[dict[st
     return [copies[k] for k in sorted(copies)]
 
 
+@dataclass(frozen=True)
+class _StoredFile:
+    blob_id: str
+    size: int
+    md5: str
+    width: int | None = None
+    height: int | None = None
+
+
 def stage_drive_file(conn: Connection, folder_id: int, name: str, *, blob_id: str, data: bytes, mtime: int) -> int:
+    width, height = _image_size(classify(name) or "other", data)
+    return _stage_stored(conn, folder_id, name, _StoredFile(blob_id, len(data), drive_md5(data), width, height), mtime)
+
+
+def _stage_stored(conn: Connection, folder_id: int, name: str, stored: _StoredFile, mtime: int) -> int:
     folder = conn.execute("SELECT drive_folder_id, rel_path FROM folder WHERE id = ?", (folder_id,)).fetchone()
-    media_type = classify(name) or "other"
-    width, height = _image_size(media_type, data)
     drive_id = pending_id()
     with transaction(conn):
         cur = conn.execute(
@@ -738,24 +751,45 @@ def stage_drive_file(conn: Connection, folder_id: int, name: str, *, blob_id: st
                 drive_id,
                 folder["drive_folder_id"],
                 folder_id,
-                blob_id,
+                stored.blob_id,
                 _child_rel(folder["rel_path"], name),
                 name,
                 natural_key(name),
-                drive_md5(data),
-                media_type,
+                stored.md5,
+                classify(name) or "other",
                 ext_of(name),
-                width,
-                height,
-                len(data),
+                stored.width,
+                stored.height,
+                stored.size,
                 mtime,
             ),
         )
-        enqueue(conn, "upload", created=drive_id, parent=folder["drive_folder_id"], name=name, blob=blob_id)
+        enqueue(conn, "upload", created=drive_id, parent=folder["drive_folder_id"], name=name, blob=stored.blob_id)
     return int(cur.lastrowid or 0)
 
 
 _UPLOADABLE = ("image", "video", "zip", "pdf")
+MAX_INSPECT_BYTES = 512 * 1024 * 1024
+
+
+def _uploadable_name(name: str) -> str:
+    clean = _clean_name(name)
+    if classify(clean) not in _UPLOADABLE:
+        raise ValueError(f"{clean} is not an image, video, zip or pdf file")
+    return clean
+
+
+def _upload_store(services: Services, folder_id: int) -> BlobStore:
+    if (
+        services.catalog.conn()
+        .execute("SELECT 1 FROM folder WHERE id = ? AND source = 'drive'", (folder_id,))
+        .fetchone()
+        is None
+    ):
+        raise ValueError("target folder not found")
+    if services.blobs is None:
+        raise ValueError("Google Drive is not connected")
+    return services.blobs
 
 
 def upload_file(
@@ -768,41 +802,98 @@ def upload_file(
     batch_id: str | None = None,
     refuse_duplicates: bool = False,
 ) -> dict[str, Any]:
-    clean = _clean_name(name)
-    if classify(clean) not in _UPLOADABLE:
-        raise ValueError(f"{clean} is not an image, video, zip or pdf file")
-    original = (drive_md5(data), len(data))
-    clean, data = convert.browser_ready(clean, data)
-    same_as = {original, (drive_md5(data), len(data))} if refuse_duplicates else set[tuple[str, int]]()
-    return _store_upload(services, folder_id, clean, data, mtime=mtime, batch_id=batch_id, same_as=same_as)
+    return upload_stream(
+        services,
+        folder_id,
+        name,
+        (data,),
+        mtime=mtime,
+        batch_id=batch_id,
+        refuse_duplicates=refuse_duplicates,
+    )
+
+
+def upload_stream(
+    services: Services,
+    folder_id: int,
+    name: str,
+    pieces: Iterable[bytes],
+    *,
+    mtime: int | None = None,
+    batch_id: str | None = None,
+    refuse_duplicates: bool = False,
+) -> dict[str, Any]:
+    clean = _uploadable_name(name)
+    blobs = _upload_store(services, folder_id)
+    received = _receive(blobs, pieces)
+    with _discarded_on_error(blobs, received):
+        clean, stored = _prepare(blobs, clean, received)
+    same_as = {(f.md5, f.size) for f in (received, stored)} if refuse_duplicates else set[tuple[str, int]]()
+    return _store_upload(services, blobs, folder_id, clean, stored, mtime=mtime, batch_id=batch_id, same_as=same_as)
+
+
+@contextlib.contextmanager
+def _discarded_on_error(blobs: BlobStore, stored: _StoredFile) -> Generator[None]:
+    try:
+        yield
+    except BaseException:
+        blobs.delete(stored.blob_id)
+        raise
+
+
+def _receive(blobs: BlobStore, pieces: Iterable[bytes]) -> _StoredFile:
+    digest = hashlib.md5(usedforsecurity=False)
+    size = 0
+
+    def measured() -> Iterator[bytes]:
+        nonlocal size
+        for piece in pieces:
+            digest.update(piece)
+            size += len(piece)
+            yield piece
+
+    blob_id = blobs.put_stream(measured())
+    return _StoredFile(blob_id, size, digest.hexdigest())
+
+
+def _prepare(blobs: BlobStore, name: str, received: _StoredFile) -> tuple[str, _StoredFile]:
+    if classify(name) == "zip" or received.size > MAX_INSPECT_BYTES:
+        return name, received
+    data = blobs.get(received.blob_id)
+    ready_name, ready = convert.browser_ready(name, data)
+    width, height = _image_size(classify(ready_name) or "other", ready)
+    if ready is data:
+        return ready_name, replace(received, width=width, height=height)
+    converted = _StoredFile(blobs.put(ready), len(ready), drive_md5(ready), width, height)
+    blobs.delete(received.blob_id)
+    return ready_name, converted
 
 
 @_serialized
 def _store_upload(
     services: Services,
+    blobs: BlobStore,
     folder_id: int,
     clean: str,
-    data: bytes,
+    stored: _StoredFile,
     *,
     mtime: int | None,
     batch_id: str | None,
     same_as: set[tuple[str, int]],
 ) -> dict[str, Any]:
     bid = batch_id or generate_batch_id()
-    conn = services.catalog.conn()
-    target = conn.execute("SELECT * FROM folder WHERE id = ? AND source = 'drive'", (folder_id,)).fetchone()
-    if target is None:
-        raise ValueError("target folder not found")
-    if services.blobs is None:
-        raise ValueError("Google Drive is not connected")
-    copies = library_copies(conn, same_as)
-    if copies:
-        raise DuplicateUploadError(clean, copies)
+    with _discarded_on_error(blobs, stored):
+        conn = services.catalog.conn()
+        target = conn.execute("SELECT * FROM folder WHERE id = ? AND source = 'drive'", (folder_id,)).fetchone()
+        if target is None:
+            raise ValueError("target folder not found")
+        copies = library_copies(conn, same_as)
+        if copies:
+            raise DuplicateUploadError(clean, copies)
     modified = mtime if mtime is not None else int(time.time() * 1000)
     final = free_drive_name(conn, folder_id, clean, False, set())
     rel = _child_rel(target["rel_path"], final)
-    blob_id = services.blobs.put(data)
-    media_id = stage_drive_file(conn, folder_id, final, blob_id=blob_id, data=data, mtime=modified)
+    media_id = _stage_stored(conn, folder_id, final, stored, modified)
     drive_id = conn.execute("SELECT drive_file_id FROM media WHERE id = ?", (media_id,)).fetchone()[0]
     state = {
         "media_id": media_id,

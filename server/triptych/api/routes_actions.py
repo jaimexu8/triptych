@@ -1,25 +1,32 @@
 from __future__ import annotations
 
 import itertools
+import secrets
 import time
 from collections.abc import Iterator
 from typing import Annotated, Any
 
+from anyio import from_thread
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
+from starlette.requests import ClientDisconnect
 
-from triptych.api.deps import RequireUnlocked, ServicesDep
+from triptych.api.deps import RequireUnlocked, ServicesDep, StateDep
 from triptych.api.http import NO_STORE, bytes_response, range_response
+from triptych.blob_dir import blob_volume
 from triptych.catalog.db import transaction
 from triptych.contained import UnsafePathError
 from triptych.drive.client import DriveError, DriveNotFoundError
 from triptych.drive.shared import queue_definitions
 from triptych.library import actions, archiving, batch_jobs, exporter, tags
 from triptych.media.formats import MIME, classify, ext_of
+from triptych.session import Services
 
 router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
+
+UPLOAD_PIECE_BYTES = 1024 * 1024
 
 
 class RenameBody(BaseModel):
@@ -161,6 +168,7 @@ async def upload(
     folder_id: int,
     request: Request,
     services: ServicesDep,
+    st: StateDep,
     *,
     name: Annotated[str, Query(min_length=1)],
     mtime: int | None = None,
@@ -169,22 +177,46 @@ async def upload(
 ) -> dict[str, Any] | JSONResponse:
     if request.headers.get("content-type") != "application/octet-stream":
         raise HTTPException(status_code=415, detail="send the file as application/octet-stream")
-    data = await request.body()
+    size = request.headers.get("content-length", "")
+    volume = blob_volume(st.config)
+    if size.isdecimal() and volume is not None and int(size) > volume[0]:
+        raise HTTPException(status_code=507, detail="there isn't enough free space on the server")
+    upload_id = secrets.token_hex(8)
+    services.uploads.add(upload_id)
     try:
         return await run_in_threadpool(
-            actions.upload_file,
+            actions.upload_stream,
             services,
             folder_id,
             name,
-            data,
+            _body_pieces(request, services),
             mtime=mtime,
             batch_id=batch_id,
             refuse_duplicates=not allow_duplicate,
         )
     except actions.DuplicateUploadError as exc:
         return JSONResponse({"detail": str(exc), "copies": exc.copies}, status_code=409)
+    except ClientDisconnect as exc:
+        raise HTTPException(status_code=400, detail="the upload was interrupted") from exc
     except _REFUSED as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        services.uploads.discard(upload_id)
+
+
+def _body_pieces(request: Request, services: Services) -> Iterator[bytes]:
+    stream = request.stream()
+
+    async def next_piece() -> bytes:
+        piece = bytearray()
+        while len(piece) < UPLOAD_PIECE_BYTES and (chunk := await anext(stream, b"")):
+            piece += chunk
+        return bytes(piece)
+
+    while piece := from_thread.run(next_piece):
+        if services.stopping.is_set():
+            raise HTTPException(status_code=423, detail="locked")
+        yield piece
 
 
 @router.post("/actions/trash", response_model=None)

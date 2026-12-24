@@ -106,10 +106,12 @@ class Services:
     drive_downloader: SyncDownloader | None = None
     downloads: DownloadTickets = field(default_factory=DownloadTickets)
     stopping: threading.Event = field(default_factory=threading.Event)
+    uploads: set[str] = field(default_factory=set[str])
 
     def has_work(self) -> bool:
         return (
             self.work.pending() > 0
+            or bool(self.uploads)
             or (self.drive_poller is not None and self.drive_poller.busy())
             or (self.drive_downloader is not None and self.drive_downloader.busy())
         )

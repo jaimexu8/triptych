@@ -26,6 +26,7 @@ describe("uploadFiles", () => {
       failed: [{ name: "notes.txt", reason: "notes.txt is not an image, video, or zip file" }],
       duplicates: [],
       batchId: "b1",
+      cancelled: false,
     });
   });
 
@@ -51,5 +52,29 @@ describe("uploadFiles", () => {
       ["b.png", null, false],
       ["a.png", "b1", true],
     ]);
+  });
+
+  it("reports progress per file, and cancelling skips the rest but keeps finished files", async () => {
+    const abort = new AbortController();
+    const seen: string[] = [];
+    let landed = 0;
+    const send: SendFile = (_folderId, f, _batchId, _allowDuplicate, { onProgress, signal }) => {
+      onProgress(999);
+      if (f.name === "b.zip") abort.abort();
+      return signal.aborted
+        ? Promise.reject(new DOMException("cancelled", "AbortError"))
+        : Promise.resolve({ media_id: 1, name: f.name, batch_id: "b1" });
+    };
+
+    const summary = await uploadFiles(7, [file("a.zip"), file("b.zip"), file("c.zip")], {
+      send,
+      signal: abort.signal,
+      onProgress: (p) => seen.push(`${p.name} ${String(p.sent)}/${String(p.size)} ${String(p.position)}of${String(p.count)}`),
+      onUploaded: () => landed++,
+    });
+
+    expect(seen).toEqual(["a.zip 0/1 1of3", "a.zip 1/1 1of3", "b.zip 0/1 2of3", "b.zip 1/1 2of3"]);
+    expect(landed).toBe(1);
+    expect(summary).toEqual({ uploaded: ["a.zip"], failed: [], duplicates: [], batchId: "b1", cancelled: true });
   });
 });

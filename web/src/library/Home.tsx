@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ApiError, getJson, send } from "../api";
 import { SettingsPage } from "../settings/SettingsPage";
-import { Hotbar, HotbarTab, isLibraryView, ViewerBar, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
+import { type ActiveUpload, Hotbar, HotbarTab, isLibraryView, ViewerBar, type Nav, Sidebar, StatusBar, TopBar } from "./Chrome";
 import { isFocusableMedia, mediaIndices, mediaPosition, stepMedia } from "./mediaSequence";
 import { DRAG_TYPE } from "./drag";
 import { DuplicatesPage } from "./DuplicatesPage";
@@ -212,6 +212,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
   const [importEnabled, setImportEnabled] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [dropping, setDropping] = useState(false);
+  const nextUploadId = useRef(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [tagBrowserOpen, setTagBrowserOpen] = useState(false);
   const [cheatOpen, setCheatOpen] = useState(false);
@@ -1073,12 +1074,41 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
     [place],
   );
 
+  const [uploads, setUploads] = useState<ActiveUpload[]>([]);
+  const uploading = uploads.length > 0;
+
+  useEffect(() => {
+    if (!uploading) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+    };
+  }, [uploading]);
+
   const uploadInto = useCallback(
     async (folderId: number, files: File[], allowDuplicates = false, batchId: string | null = null) => {
       if (files.length === 0) return;
       addToast(`Uploading ${plural(files.length, "file")}…`);
-      const summary = await uploadFiles(folderId, files, { allowDuplicates, batchId });
+      const id = nextUploadId.current++;
+      const abort = new AbortController();
+      const cancel = () => {
+        abort.abort();
+      };
+      const summary = await uploadFiles(folderId, files, {
+        allowDuplicates,
+        batchId,
+        signal: abort.signal,
+        onProgress: (progress) => {
+          setUploads((prev) => [...prev.filter((u) => u.id !== id), { id, progress, cancel }].sort((a, b) => a.id - b.id));
+        },
+        onUploaded: refreshAfterAction,
+      });
+      setUploads((prev) => prev.filter((u) => u.id !== id));
       if (summary.uploaded.length > 0) addToast(`Uploaded ${plural(summary.uploaded.length, "file")}`, summary.batchId);
+      if (summary.cancelled) addToast("Upload cancelled");
       for (const failure of summary.failed) addToast(`${failure.name} wasn't uploaded: ${failure.reason}`);
       if (summary.duplicates.length > 0) {
         setDuplicateUploads({ folderId, batchId: summary.batchId, duplicates: summary.duplicates });
@@ -2074,6 +2104,7 @@ export function Home({ onLock, onQuit }: { onLock: () => void; onQuit: ((emptyTr
       )}
 
       <StatusBar
+        uploads={uploads}
         total={total}
         selected={selectedCount}
         selectedBytes={selectedCount > 0 ? summary.bytes : 0}

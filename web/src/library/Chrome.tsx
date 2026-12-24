@@ -28,7 +28,7 @@ import {
 } from "lucide-react";
 import { formatBytes, formatCount } from "./format";
 import { FilterPanel } from "./FilterPanel";
-import { hasFiles, UPLOAD_ACCEPT } from "./upload";
+import { hasFiles, UPLOAD_ACCEPT, type UploadProgress } from "./upload";
 import {
   SORT_LABELS,
   type BatchJob,
@@ -341,6 +341,12 @@ export function jobProgressText(job: BatchJob): string {
   return `${job.label}${started}: ${progress}`;
 }
 
+export function uploadProgressText({ name, sent, size, position, count }: UploadProgress): string {
+  const place = count > 1 ? ` (${String(position)} of ${String(count)})` : "";
+  if (sent >= size) return `Saving ${name}${place}`;
+  return `Uploading ${name}${place}: ${formatBytes(sent)} / ${formatBytes(size)}`;
+}
+
 interface TopBarProps extends DropTarget {
   nav: Nav;
   crumbs: Crumb[];
@@ -609,7 +615,14 @@ export function TopBar(props: TopBarProps) {
   );
 }
 
+export interface ActiveUpload {
+  id: number;
+  progress: UploadProgress;
+  cancel: () => void;
+}
+
 interface StatusBarProps {
+  uploads: readonly ActiveUpload[];
   total: number;
   selected: number;
   selectedBytes: number;
@@ -623,6 +636,7 @@ interface StatusBarProps {
 }
 
 export function StatusBar({
+  uploads,
   total,
   selected,
   selectedBytes,
@@ -657,6 +671,15 @@ export function StatusBar({
         </span>
       )}
       <span className="spacer" />
+      {uploads.map(({ id, progress, cancel }) => (
+        <span key={id} className="statusbar-group">
+          <span>{uploadProgressText(progress)}</span>
+          <progress aria-label={`Upload of ${progress.name}`} value={progress.sent} max={Math.max(1, progress.size)} />
+          <button type="button" className="status-warn" onClick={cancel}>
+            Cancel upload
+          </button>
+        </span>
+      ))}
       {current && (
         <span className="statusbar-group">
           <span>

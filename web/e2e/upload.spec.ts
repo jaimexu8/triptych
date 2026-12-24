@@ -137,3 +137,27 @@ test("images uploaded to Drive show beside each other in the viewer before they 
     await page.request.put("/api/settings", { data: { focus_info_visible: true, focus_neighbors: false } });
   }
 });
+
+test("a slow upload shows its progress and can be cancelled", async ({ page, enter }) => {
+  await openLocal(page, enter);
+  await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Network.enable");
+  await cdp.send("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: 0,
+    downloadThroughput: -1,
+    uploadThroughput: 1_000_000,
+  });
+  await page
+    .getByLabel("Files to upload")
+    .setInputFiles({ name: "slow.zip", mimeType: "application/zip", buffer: Buffer.alloc(20_000_000, 7) });
+
+  const statusBar = page.locator(".statusbar");
+  await expect(statusBar).toContainText(/Uploading slow\.zip: [\d.]+ (KB|MB) \/ [\d.]+ MB/);
+  await statusBar.getByRole("button", { name: "Cancel upload" }).click();
+
+  await expect(page.locator(".toast").filter({ hasText: "Upload cancelled" })).toBeVisible();
+  await expect(statusBar).not.toContainText("slow.zip");
+  await expect(page.getByRole("gridcell", { name: "slow.zip", exact: true })).toHaveCount(0);
+});

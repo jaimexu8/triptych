@@ -26,7 +26,10 @@ export function onLocked(handler: () => void): void {
 }
 
 async function request(path: string, init?: RequestInit): Promise<Response> {
-  const response = await fetch(path, { credentials: "same-origin", ...init });
+  return checked(await fetch(path, { credentials: "same-origin", ...init }));
+}
+
+async function checked(response: Response): Promise<Response> {
   if (response.status === 423) {
     lockedHandler();
     throw new LockedError("locked");
@@ -60,12 +63,45 @@ export function toQuery(params: Record<string, string | number | boolean | null>
   return search.toString();
 }
 
-export async function postBytes<T>(path: string, params: Record<string, string | number | null>, body: Blob): Promise<T> {
-  const query = toQuery(params);
-  const response = await request(query ? `${path}?${query}` : path, {
-    method: "POST",
-    body,
-    headers: { "Content-Type": "application/octet-stream" },
+export interface UploadHooks {
+  onProgress: (sentBytes: number) => void;
+  signal: AbortSignal;
+}
+
+export function postBytes<T>(
+  path: string,
+  params: Record<string, string | number | null>,
+  body: Blob,
+  { onProgress, signal }: UploadHooks,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const abort = () => {
+      xhr.abort();
+    };
+    const fail = (error: Error) => {
+      signal.removeEventListener("abort", abort);
+      reject(error);
+    };
+    xhr.upload.onprogress = (e) => {
+      onProgress(e.loaded);
+    };
+    xhr.onerror = () => {
+      fail(new Error("the connection to the server was lost"));
+    };
+    xhr.onabort = () => {
+      fail(new DOMException("cancelled", "AbortError"));
+    };
+    xhr.onload = () => {
+      signal.removeEventListener("abort", abort);
+      const response = new Response(xhr.responseText, { status: xhr.status });
+      checked(response).then((ok) => ok.json() as Promise<T>).then(resolve, reject);
+    };
+    const query = toQuery(params);
+    xhr.open("POST", query ? `${path}?${query}` : path);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    signal.addEventListener("abort", abort);
+    if (signal.aborted) fail(new DOMException("cancelled", "AbortError"));
+    else xhr.send(body);
   });
-  return (await response.json()) as T;
 }

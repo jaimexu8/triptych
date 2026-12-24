@@ -3,10 +3,13 @@ from __future__ import annotations
 import logging
 import re
 import socket
+import time
 from collections.abc import Generator
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,8 +19,10 @@ from triptych.api.app import create_app
 from triptych.config import Config
 from triptych.devtools.post_site import POST_ID, FakePostServer, running
 from triptych.drive.fake import FakeDrive
-from triptych.library import post_import
+from triptych.library import pace as pace_module
+from triptych.library import post_client, post_import
 from triptych.library.import_sources import url_hash
+from triptych.library.pace import Pace, Paces
 from triptych.library.post_client import PostClient
 from triptych.library.post_import import file_name, read_link
 from triptych.library.post_page import PostError, read_post
@@ -36,7 +41,16 @@ ENV = {
     "TRIPTYCH_IMPORT_GROUP_CLASS": "post-item",
     "TRIPTYCH_IMPORT_PHOTO_CLASS": "post-photo",
 }
-GALLERY = GallerySite("https://www.gallery.test", "player", "profile-name", "/api/{name}/{page}", "items", "path")
+GALLERY = GallerySite(
+    "https://www.gallery.test",
+    "player",
+    "profile-name",
+    "/api/{name}/{page}",
+    "items",
+    "path",
+    delay_s=15.0,
+    file_delay_s=1.0,
+)
 GALLERY_ENV = {
     "TRIPTYCH_IMPORT_GALLERY_SITE": "https://www.gallery.test",
     "TRIPTYCH_IMPORT_GALLERY_PLAYER_CLASS": "player",
@@ -211,7 +225,7 @@ def test_one_bad_link_does_not_stop_the_others(app: tuple[TestClient, AppState])
 
 
 def test_downloads_stay_on_the_site_and_must_be_complete(web: FakePostServer) -> None:
-    client = PostClient(web.site, lambda: False)
+    client = PostClient(web.site, Event())
     web.redirects["/media/away.png"] = "http://localhost:1/secret"
     web.redirects["/media/loop.png"] = "/media/loop.png"
     web.redirects["/media/moved.png"] = "/media/dawn.png"
@@ -352,13 +366,153 @@ def test_a_gallery_post_saves_the_one_file_in_its_player(app: tuple[TestClient, 
 
 def _read(web: FakePostServer, site: GallerySite, path: str) -> list[str]:
     [link] = ImportSites(gallery=site).links([f"{site.origin}{path}"])
-    return [file_name(media) for media in read_link(link, PostClient(site, lambda: False)).media]
+    return [file_name(media) for media in read_link(link, PostClient(site, Event())).media]
 
 
 @pytest.mark.parametrize("first_page", [0, 1])
 def test_listing_may_count_pages_from_zero_or_one(web: FakePostServer, first_page: int) -> None:
     web.first_page = first_page
     assert _read(web, web.gallery, "/walks") == ["3_new one.png", "2_reel.png", "1_old.png"]
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("walks", ["/media/new one.png", "/media/old.png", "/media/reel.png"]),
+        ("clip/42", ["/media/tide_hd.png"]),
+        ("clip/43", ["/media/pier.png"]),
+    ],
+)
+def test_adverts_and_suggested_media_are_never_downloaded(
+    app: tuple[TestClient, AppState], web: FakePostServer, path: str, expected: list[str]
+) -> None:
+    job = _import(app, f"http://127.0.0.1/{path}")
+    assert job["result"]["failed"] == []
+    assert sorted(unquote(download) for download in web.downloads) == expected
+
+
+def test_a_pace_spaces_requests_and_backs_off() -> None:
+    now = 100.0
+    waits: list[float] = []
+
+    class Stop(Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            nonlocal now
+            assert timeout is not None
+            waits.append(timeout)
+            now += timeout
+            return False
+
+    pace = Pace(2.0, clock=lambda: now)
+    stop = Stop()
+    assert all(pace.wait(stop) for _ in range(3))
+    assert waits == [2.0, 2.0]
+    pace.back_off(60.0)
+    assert pace.wait(stop) and pace.wait(stop)
+    assert waits[2:] == [60.0, 4.0]
+    for _ in range(10):
+        pace.back_off(0.0)
+    assert pace.gap_s == 30.0
+    stop.set()
+    assert not pace.wait(stop)
+
+
+@pytest.mark.parametrize("answered", [0, 3, 7])
+def test_an_import_pauses_when_the_site_checks_the_browser_and_then_continues(
+    app: tuple[TestClient, AppState], web: FakePostServer, monkeypatch: pytest.MonkeyPatch, answered: int
+) -> None:
+    monkeypatch.setattr(post_client, "PAUSES_S", (0.01, 0.01, 0.01))
+    monkeypatch.setattr(pace_module, "FIRST_GAP_S", 0.01)
+    web.checks_browser_after, web.checks_left = answered, 3
+    job = _import(app, "http://127.0.0.1/walks")
+    assert (job["status"], job["result"]["imported"], job["result"]["failed"]) == ("completed", 3, [])
+    assert (web.checks_left, job["paused"]) == (0, False)
+
+
+def test_an_import_stops_when_the_site_keeps_refusing_and_later_continues(
+    app: tuple[TestClient, AppState], web: FakePostServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(post_client, "PAUSES_S", (0.01, 0.01, 0.01))
+    monkeypatch.setattr(pace_module, "FIRST_GAP_S", 0.01)
+    _read(web, web.gallery, "/walks")
+    web.checks_browser_after, web.checks_left = 2 * len(web.requests) + 1, 1000
+    job = _import(app, "http://127.0.0.1/walks")
+    assert job["status"] == "failed"
+    assert "too fast" in job["error"]
+    assert (job["result"]["imported"], job["result"]["failed"]) == (1, [])
+    assert web.checks_left == 1000 - 4
+
+    web.checks_left = 0
+    again = _import(app, "http://127.0.0.1/walks")
+    assert (again["result"]["imported"], again["result"]["skipped"]) == (2, 1)
+
+
+def test_cancelling_ends_a_pause_at_once(web: FakePostServer) -> None:
+    web.checks_browser_after, web.checks_left = 0, 1000
+    stop = Event()
+    pauses: list[bool] = []
+
+    def cancel(paused: bool) -> None:
+        pauses.append(paused)
+        stop.set()
+
+    started = time.monotonic()
+    with pytest.raises(post_client.ImportStoppedError):
+        PostClient(web.gallery, stop, on_pause=cancel).text(f"{web.gallery.origin}/walks")
+    assert pauses == [True, False]
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize(("name", "default"), [("DELAY", 15.0), ("FILE_DELAY", 1.0)])
+def test_gallery_delay_settings(name: str, default: float) -> None:
+    for text, seconds in {"": default, "0.5": 0.5, "0": 0.0}.items():
+        site = GallerySite.from_env({**GALLERY_ENV, f"TRIPTYCH_IMPORT_GALLERY_{name}": text})
+        assert site is not None
+        assert (site.delay_s if name == "DELAY" else site.file_delay_s) == seconds
+    for text in ("soon", "-1", "nan"):
+        with pytest.raises(SystemExit, match=f"GALLERY_{name} must be"):
+            GallerySite.from_env({**GALLERY_ENV, f"TRIPTYCH_IMPORT_GALLERY_{name}": text})
+
+
+def test_pages_and_files_are_paced_apart(web: FakePostServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    connect = socket.create_connection
+
+    def connect_locally(address: tuple[str, int], timeout: float, source: None) -> socket.socket:
+        return connect(("127.0.0.1", address[1]), timeout, source)
+
+    monkeypatch.setattr(socket, "create_connection", connect_locally)
+    port = web.server_port
+    site = replace(web.gallery, origin=f"http://www.gallery.test:{port}", delay_s=5.0, file_delay_s=1.0)
+    paces = Paces()
+    client = PostClient(site, Event(), paces=paces)
+    client.text(f"{site.origin}/walks")
+    client.file(f"http://files.gallery.test:{port}/media/reel.png")
+    assert paces.of(f"www.gallery.test:{port}", 0).gap_s == 5.0
+    assert paces.of(f"files.gallery.test:{port}", 0).gap_s == 1.0
+
+
+def test_an_expired_listing_token_is_renewed(web: FakePostServer) -> None:
+    web.listing = [[f"media/{number}.png"] for number in range(5)]
+    web.ticket_lasts = 3
+    assert len(_read(web, web.gallery, "/walks")) == 5
+    assert web.tickets > 1
+
+    web.ticket_lasts = 0
+    with pytest.raises(PostError, match="files with an access token"):
+        _read(web, web.gallery, "/walks")
+
+
+def test_listing_token_settings(web: FakePostServer) -> None:
+    with pytest.raises(PostError, match="files without an access token"):
+        _read(web, replace(web.gallery, token_key="", token_header=""), "/walks")
+    with pytest.raises(PostError, match="no access token under the name"):
+        _read(web, replace(web.gallery, token_key="renamed"), "/walks")
+
+    names = {f"TRIPTYCH_IMPORT_GALLERY_{name}": name for name in ("TOKEN_KEY", "TOKEN_HEADER")}
+    expected = replace(GALLERY, token_key="TOKEN_KEY", token_header="TOKEN_HEADER")
+    assert GallerySite.from_env({**GALLERY_ENV, **names}) == expected
+    with pytest.raises(SystemExit, match="GALLERY_TOKEN_HEADER"):
+        GallerySite.from_env({**GALLERY_ENV, "TRIPTYCH_IMPORT_GALLERY_TOKEN_KEY": "key"})
 
 
 def test_listing_and_files_are_found_on_other_hosts_of_the_site(
@@ -382,7 +536,7 @@ def test_listing_and_files_are_found_on_other_hosts_of_the_site(
 
     web.pages["/walks"] += f'<img src="http://files.gallery.test:{port}/media/small.png">'
     [link] = ImportSites(gallery=site).links([f"{site.origin}/walks"])
-    urls = [media.url for media in read_link(link, PostClient(site, lambda: False)).media]
+    urls = [media.url for media in read_link(link, PostClient(site, Event())).media]
     assert urls[1] == f"http://files.gallery.test:{port}/media/reel.png"
 
 
@@ -478,7 +632,7 @@ def test_streaming_playlists_are_refused(web: FakePostServer, monkeypatch: pytes
 
     monkeypatch.setattr(PostClient, "_read", playlist)
     with pytest.raises(PostError, match="streaming playlist"):
-        PostClient(web.site, lambda: False).file(f"{web.site.origin}/media/a.png")
+        PostClient(web.site, Event()).file(f"{web.site.origin}/media/a.png")
 
 
 def test_cancelling_keeps_finished_files(

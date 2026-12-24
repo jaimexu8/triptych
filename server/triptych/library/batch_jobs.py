@@ -46,6 +46,7 @@ class BatchJob:
     batch_id: str
     status: BatchJobStatus = "queued"
     done: int = 0
+    paused: bool = False
     error: str | None = None
     result: dict[str, Any] | None = None
     origin: str | None = None
@@ -62,6 +63,7 @@ class BatchJob:
             "status": self.status,
             "done": self.done,
             "total": self.total,
+            "paused": self.paused,
             "batch_id": self.batch_id,
             "error": self.error,
             "result": self.result,

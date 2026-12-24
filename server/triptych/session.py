@@ -50,6 +50,7 @@ from triptych.library import exporter
 from triptych.library.assets import Assets, ReelSettings
 from triptych.library.batch_jobs import BatchJobManager
 from triptych.library.downloads import DownloadTickets
+from triptych.library.pace import Paces
 from triptych.library.warmer import Warmer
 from triptych.lru import LruBytes
 from triptych.notify import Notifier
@@ -107,6 +108,7 @@ class Services:
     downloads: DownloadTickets = field(default_factory=DownloadTickets)
     stopping: threading.Event = field(default_factory=threading.Event)
     uploads: set[str] = field(default_factory=set[str])
+    import_paces: Paces = field(default_factory=Paces)
 
     def has_work(self) -> bool:
         return (

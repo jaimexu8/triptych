@@ -60,6 +60,10 @@ def main() -> None:
                 "TRIPTYCH_IMPORT_GALLERY_LISTING": gallery.listing,
                 "TRIPTYCH_IMPORT_GALLERY_LIST_KEY": gallery.list_key,
                 "TRIPTYCH_IMPORT_GALLERY_FILE_KEY": gallery.file_key,
+                "TRIPTYCH_IMPORT_GALLERY_TOKEN_KEY": gallery.token_key,
+                "TRIPTYCH_IMPORT_GALLERY_TOKEN_HEADER": gallery.token_header,
+                "TRIPTYCH_IMPORT_GALLERY_DELAY": str(gallery.delay_s),
+                "TRIPTYCH_IMPORT_GALLERY_FILE_DELAY": str(gallery.file_delay_s),
             }
         )
         run_server()

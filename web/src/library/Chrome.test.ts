@@ -66,6 +66,9 @@ describe("jobProgressText", () => {
 
   it("leaves out the device for jobs the server started itself", () => {
     expect(jobProgressText(job({}))).toBe("Extracting Trip.zip: 312 / 1,040");
+    expect(jobProgressText(job({ paused: true }))).toBe(
+      "Extracting Trip.zip: 312 / 1,040, paused because the site asked to slow down",
+    );
   });
 
   it("shows exports as a percentage", () => {

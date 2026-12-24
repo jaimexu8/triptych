@@ -268,6 +268,7 @@ export interface BatchJob {
   status: "queued" | "running" | "completed" | "cancelled" | "failed";
   done: number;
   total: number;
+  paused?: boolean;
   batch_id: string;
   error: string | null;
   result: ExtractResult | PdfPagesResult | ImportResult | null;

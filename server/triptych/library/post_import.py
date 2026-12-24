@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import traceback
 from collections import Counter
 from collections.abc import Callable
@@ -14,7 +15,7 @@ from triptych.catalog.db import Connection
 from triptych.library import actions, archiving, import_sources
 from triptych.library.batch_jobs import BatchJob, ChunkFn
 from triptych.library.gallery import read_gallery
-from triptych.library.post_client import ImportStoppedError, PostClient
+from triptych.library.post_client import ImportBlockedError, ImportStoppedError, PostClient
 from triptych.library.post_page import Media, Post, PostError, read_post
 from triptych.library.post_site import PostLink, PostSite
 
@@ -45,7 +46,7 @@ def read_link(link: PostLink, client: PostClient) -> Post:
 
 
 def failure_reason(exc: Exception) -> str:
-    if isinstance(exc, PostError):
+    if isinstance(exc, (PostError, ImportBlockedError)):
         return str(exc)
     if isinstance(exc, actions.UnsupportedFileError):
         return "it is not a photo or video Triptych supports"
@@ -62,8 +63,12 @@ def enqueue_import(services: Services, links: list[PostLink]) -> dict[str, Any]:
         raise ValueError("Choose an import folder name without a / in Settings")
     root = archiving.drive_root_folder(services.catalog.conn())
 
-    def run(job: BatchJob, is_cancelled: Callable[[], bool], advance: ChunkFn) -> None:
-        task = _Import(services, root, destination, job.batch_id, is_cancelled, advance)
+    def run(job: BatchJob, _is_cancelled: Callable[[], bool], advance: ChunkFn) -> None:
+        def on_pause(paused: bool) -> None:
+            job.paused = paused
+            advance(0)
+
+        task = _Import(services, root, destination, job.batch_id, job.cancel_event, advance, on_pause)
         try:
             posts = task.read_posts(links)
             job.total = sum(len(source.post.media) for source in posts)
@@ -102,8 +107,9 @@ class _Import:
     root: int
     destination: str
     batch_id: str
-    is_cancelled: Callable[[], bool]
+    stop: threading.Event
     advance: ChunkFn
+    on_pause: Callable[[bool], None]
     folders: list[str] = field(default_factory=list[str])
     imported: int = 0
     skipped: int = 0
@@ -127,10 +133,16 @@ class _Import:
         posts: list[_Source] = []
         for number, link in enumerate(links, start=1):
             self._check_stopped()
-            client = PostClient(link.site, self.is_cancelled)
+            client = PostClient(
+                link.site,
+                self.stop,
+                paces=self.services.import_paces,
+                slot=self.services.lanes.network.slot,
+                on_pause=self.on_pause,
+            )
             try:
                 posts.append(_Source(number, read_link(link, client), client))
-            except ImportStoppedError:
+            except (ImportStoppedError, ImportBlockedError):
                 raise
             except Exception as exc:
                 self._fail(f"Link {number}", exc)
@@ -161,8 +173,7 @@ class _Import:
 
     def _save_file(self, post: Post, client: PostClient, media: Media) -> None:
         conn = self.services.catalog.conn()
-        with self.services.lanes.network.slot():
-            data = client.file(media.url)
+        data = client.file(media.url)
         copies = actions.library_copies(conn, {(actions.drive_md5(data), len(data))})
         if copies:
             import_sources.remember(conn, media.url, int(copies[0]["id"]))
@@ -207,7 +218,7 @@ class _Import:
         return folder
 
     def _check_stopped(self) -> None:
-        if self.is_cancelled():
+        if self.stop.is_set():
             raise ImportStoppedError
 
 

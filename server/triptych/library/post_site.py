@@ -2,17 +2,21 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import SplitResult, unquote, urlsplit
 
 ENV_PREFIX = "TRIPTYCH_IMPORT_"
 GALLERY_PREFIX = f"{ENV_PREFIX}GALLERY_"
 MAX_LINKS = 50
+GALLERY_DELAY_S = 15.0
+GALLERY_FILE_DELAY_S = 1.0
 
 
 @dataclass(frozen=True)
 class WebSite:
     origin: str
+    delay_s: float = field(default=0.0, kw_only=True)
+    file_delay_s: float = field(default=0.0, kw_only=True)
 
     def covers(self, host: str | None) -> bool:
         domain = (urlsplit(self.origin).hostname or "").removeprefix("www.")
@@ -61,11 +65,14 @@ class GallerySite(WebSite):
     listing: str
     list_key: str
     file_key: str
+    token_key: str = ""
+    token_header: str = ""
 
     @staticmethod
     def from_env(env: Mapping[str, str]) -> GallerySite | None:
         names = ("PLAYER_CLASS", "PROFILE_CLASS", "LISTING", "LIST_KEY", "FILE_KEY")
-        values = _site_settings(env, GALLERY_PREFIX, names)
+        token = {name: env.get(GALLERY_PREFIX + name, "").strip() for name in ("TOKEN_KEY", "TOKEN_HEADER")}
+        values = _site_settings(env, GALLERY_PREFIX, (*names, *token) if any(token.values()) else names)
         if values is None:
             return None
         listing = values["LISTING"]
@@ -78,6 +85,10 @@ class GallerySite(WebSite):
             listing=f"/{listing.lstrip('/')}",
             list_key=values["LIST_KEY"],
             file_key=values["FILE_KEY"],
+            token_key=token["TOKEN_KEY"],
+            token_header=token["TOKEN_HEADER"],
+            delay_s=_delay(env, "DELAY", GALLERY_DELAY_S),
+            file_delay_s=_delay(env, "FILE_DELAY", GALLERY_FILE_DELAY_S),
         )
 
     def link(self, url: SplitResult) -> PostLink | None:
@@ -129,6 +140,17 @@ class ImportSites:
 
 def safe_id(text: str) -> str:
     return re.sub(r"[^\w.-]+", "-", text).strip("-.")
+
+
+def _delay(env: Mapping[str, str], name: str, default: float) -> float:
+    text = env.get(GALLERY_PREFIX + name, "").strip()
+    try:
+        delay = float(text) if text else default
+    except ValueError:
+        delay = -1.0
+    if not 0 <= delay <= 60:
+        raise SystemExit(f"{GALLERY_PREFIX}{name} must be a number of seconds from 0 to 60")
+    return delay
 
 
 def _split(address: str) -> SplitResult | None:

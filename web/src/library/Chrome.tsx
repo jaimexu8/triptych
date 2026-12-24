@@ -336,9 +336,10 @@ export function currentJob(jobs: readonly BatchJob[]): { job: BatchJob; more: nu
 
 export function jobProgressText(job: BatchJob): string {
   const started = job.origin ? `, started on ${job.origin}` : "";
-  if (job.kind === "import" && job.total === 0) return `${job.label}${started}: reading the page`;
+  const paused = job.paused === true ? ", paused because the site asked to slow down" : "";
+  if (job.kind === "import" && job.total === 0) return `${job.label}${started}: reading the page${paused}`;
   const progress = job.kind === "export" ? `${String(job.done)}%` : `${formatCount(job.done)} / ${formatCount(job.total)}`;
-  return `${job.label}${started}: ${progress}`;
+  return `${job.label}${started}: ${progress}${paused}`;
 }
 
 const MAX_STATUS_NAME = 32;

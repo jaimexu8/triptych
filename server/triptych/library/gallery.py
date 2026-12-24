@@ -93,7 +93,17 @@ def read_gallery(site: GallerySite, link: PostLink, client: PostClient) -> Post:
     if not page.profile:
         raise PostError("no post or profile on that page; it may be deleted or need a login")
     origins = _origins(site, link, client, html, page.scripts)
-    return Post(safe_id(page.profile), page.title, _Listing(site, client, page.profile).media(origins))
+    listing = _Listing(site, client, link, page.profile, _token(site, html))
+    return Post(safe_id(page.profile), page.title, listing.media(origins))
+
+
+def _token(site: GallerySite, html: str) -> str:
+    if not site.token_key:
+        return ""
+    found = re.search(rf'"{re.escape(site.token_key)}"\s*:\s*"([\w.~+/=-]+)"', html)
+    if found is None:
+        raise PostError("the profile page has no access token under the name set in .env")
+    return found[1]
 
 
 def _origins(site: GallerySite, link: PostLink, client: PostClient, html: str, scripts: list[str]) -> Iterator[str]:
@@ -119,9 +129,11 @@ def _origins_in(text: str) -> list[str]:
 
 
 class _Listing:
-    def __init__(self, site: GallerySite, client: PostClient, name: str) -> None:
+    def __init__(self, site: GallerySite, client: PostClient, link: PostLink, name: str, token: str) -> None:
         self._site = site
         self._client = client
+        self._link = link
+        self._token = token
         self._path = site.listing.replace("{name}", quote(name, safe=""))
 
     def media(self, origins: Iterator[str]) -> tuple[Media, ...]:
@@ -141,8 +153,10 @@ class _Listing:
                 failures.append(exc)
             else:
                 return origin
-        if any(isinstance(exc, HttpStatusError) and exc.status in _REFUSED for exc in failures):
-            raise PostError("the site refused to list the profile's files; it may need a login")
+        refused = next((exc for exc in failures if isinstance(exc, HttpStatusError) and exc.status in _REFUSED), None)
+        if refused is not None:
+            token = "with" if self._token else "without"
+            raise PostError(f"the site refused to list the profile's files {token} an access token ({refused.status})")
         raise PostError(f"couldn't find the list of the profile's files on the site ({_tried(failures)})")
 
     def _file_origin(self, origins: Iterator[str], paths: list[str]) -> str:
@@ -160,7 +174,7 @@ class _Listing:
         paths = self._page_zero(origin)
         for number in range(1, MAX_PAGES + 1):
             try:
-                found = self._page(origin, number)
+                found = self._page_with_fresh_token(origin, number)
             except HttpStatusError as exc:
                 if exc.status != HTTPStatus.NOT_FOUND:
                     raise PostError(f"page {number} of the profile's files: {exc}") from None
@@ -176,9 +190,19 @@ class _Listing:
         except PostError:
             return {}
 
-    def _page(self, origin: str, number: int) -> dict[str, str]:
+    def _page_with_fresh_token(self, origin: str, number: int) -> dict[str, str]:
         try:
-            body: Any = json.loads(self._client.text(f"{origin}{self._path.replace('{page}', str(number))}"))
+            return self._page(origin, number)
+        except HttpStatusError as exc:
+            if not self._token or exc.status not in _REFUSED:
+                raise
+        self._token = _token(self._site, self._client.text(self._link.url))
+        return self._page(origin, number)
+
+    def _page(self, origin: str, number: int) -> dict[str, str]:
+        headers = {self._site.token_header: self._token} if self._token else None
+        try:
+            body: Any = json.loads(self._client.text(f"{origin}{self._path.replace('{page}', str(number))}", headers))
             entries: list[dict[str, Any]] = body[self._site.list_key]
             files = [(safe_id(str(entry["id"])), entry[self._site.file_key]) for entry in entries]
             return {label: str(path) for label, path in files if path}

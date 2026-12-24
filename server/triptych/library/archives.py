@@ -648,9 +648,9 @@ def _open_extract_plan(
             detail = _zip_failure_detail(services, media_id, exc)
             source = services.catalog.conn().execute("SELECT source FROM media WHERE id = ?", (media_id,)).fetchone()
             if retried or source is None or source["source"] != "drive":
-                log.warning("zip open failed after retry: %s", detail)
+                log.warning("zip open failed after retry: %s", type(exc).__name__)
                 raise DriveError(f"cannot open zip ({detail})") from exc
-            log.warning("zip open failed; dropping local copy and retrying: %s", detail)
+            log.warning("zip open failed; dropping local copy and retrying: %s", type(exc).__name__)
             _drop_drive_blob(services, media_id)
             retried = True
             continue

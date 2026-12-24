@@ -13,10 +13,12 @@ from fastapi import FastAPI
 from triptych.api.app import create_app
 from triptych.config import Config
 from triptych.drive.console_progress import ProgressLogHandler
+from triptych.private_log import hide_error_messages
 from triptych.session import AppState
 
 
 def build_app() -> FastAPI:
+    hide_error_messages()
     config = Config.from_env()
     app = create_app(config)
 

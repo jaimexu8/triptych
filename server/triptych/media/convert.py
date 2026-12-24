@@ -34,5 +34,5 @@ def browser_ready(name: str, data: bytes) -> tuple[str, bytes]:
         if kind == "video":
             return _video(name, data)
     except (imaging.ImageUnreadableError, video.VideoError) as exc:
-        log.info("kept %s as uploaded; converting it failed: %s", ext, exc)
+        log.info("kept %s as uploaded; converting it failed: %s", ext, type(exc).__name__)
     return name, data

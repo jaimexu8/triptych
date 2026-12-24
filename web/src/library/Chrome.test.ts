@@ -93,6 +93,11 @@ describe("uploadProgressText", () => {
     expect(uploadProgressText({ ...upload, position: 2, count: 3 })).toBe("Uploading trip.zip (2 of 3): 1.5 GB / 6.0 GB");
   });
 
+  it("shortens long names but keeps the extension", () => {
+    const text = uploadProgressText({ ...upload, name: `${"holiday-".repeat(20)}2024.zip` });
+    expect(text).toBe("Uploading holiday-holiday-ho…day-2024.zip: 1.5 GB / 6.0 GB");
+  });
+
   it("says it is saving once everything was sent", () => {
     expect(uploadProgressText({ ...upload, sent: upload.size })).toBe("Saving trip.zip");
   });

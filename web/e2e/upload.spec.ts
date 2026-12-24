@@ -41,6 +41,17 @@ async function undoFromToast(page: Page, message: RegExp) {
   await toast.getByRole("button", { name: "Undo" }).click();
 }
 
+async function slowUploads(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Network.enable");
+  await cdp.send("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: 0,
+    downloadThroughput: -1,
+    uploadThroughput: 1_000_000,
+  });
+}
+
 test("the Upload button puts files in the folder being viewed", async ({ page, enter }) => {
   await openLocal(page, enter);
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
@@ -141,14 +152,7 @@ test("images uploaded to Drive show beside each other in the viewer before they 
 test("a slow upload shows its progress and can be cancelled", async ({ page, enter }) => {
   await openLocal(page, enter);
   await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Network.enable");
-  await cdp.send("Network.emulateNetworkConditions", {
-    offline: false,
-    latency: 0,
-    downloadThroughput: -1,
-    uploadThroughput: 1_000_000,
-  });
+  await slowUploads(page);
   await page
     .getByLabel("Files to upload")
     .setInputFiles({ name: "slow.zip", mimeType: "application/zip", buffer: Buffer.alloc(20_000_000, 7) });
@@ -160,4 +164,30 @@ test("a slow upload shows its progress and can be cancelled", async ({ page, ent
   await expect(page.locator(".toast").filter({ hasText: "Upload cancelled" })).toBeVisible();
   await expect(statusBar).not.toContainText("slow.zip");
   await expect(page.getByRole("gridcell", { name: "slow.zip", exact: true })).toHaveCount(0);
+});
+
+test("many uploads share one line in the status bar and are listed on demand", async ({ page, enter }) => {
+  await openLocal(page, enter);
+  await page.getByRole("gridcell", { name: "Paris", exact: true }).dblclick();
+  await slowUploads(page);
+  const names = ["a", "b", "c", "d", "e"].map((n) => `${n}-${"long-name-".repeat(8)}.zip`);
+  for (const [i, name] of names.entries()) {
+    await page
+      .getByLabel("Files to upload")
+      .setInputFiles({ name, mimeType: "application/zip", buffer: Buffer.alloc(8_000_000, i + 1) });
+  }
+
+  const statusBar = page.locator(".statusbar");
+  const summary = statusBar.getByRole("button", { name: /^5 uploads: / });
+  await expect(summary).toBeVisible();
+  expect(await statusBar.evaluate((bar) => bar.scrollWidth <= bar.clientWidth)).toBe(true);
+
+  await summary.click();
+  const panel = statusBar.getByRole("group", { name: "Uploads" });
+  await expect(panel.getByRole("button", { name: "Cancel upload" })).toHaveCount(5);
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  for (let left = 5; left > 0; left--) {
+    await statusBar.getByRole("button", { name: "Cancel upload" }).first().click();
+    await expect(statusBar.getByRole("button", { name: "Cancel upload" })).toHaveCount(left - 1);
+  }
 });

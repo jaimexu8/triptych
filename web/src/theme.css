@@ -865,6 +865,26 @@ a {
   gap: 8px;
 }
 
+.statusbar-group > span {
+  white-space: nowrap;
+}
+
+.upload-panel {
+  top: auto;
+  bottom: calc(100% + 8px);
+  max-height: 40vh;
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.upload-panel .statusbar-group {
+  justify-content: flex-end;
+}
+
+.upload-panel .statusbar-group > span {
+  flex: 1;
+}
+
 .statusbar progress {
   width: 72px;
   height: 6px;

@@ -341,7 +341,14 @@ export function jobProgressText(job: BatchJob): string {
   return `${job.label}${started}: ${progress}`;
 }
 
-export function uploadProgressText({ name, sent, size, position, count }: UploadProgress): string {
+const MAX_STATUS_NAME = 32;
+
+function shortName(name: string): string {
+  return name.length <= MAX_STATUS_NAME ? name : `${name.slice(0, 18)}…${name.slice(-12)}`;
+}
+
+export function uploadProgressText({ name: fullName, sent, size, position, count }: UploadProgress): string {
+  const name = shortName(fullName);
   const place = count > 1 ? ` (${String(position)} of ${String(count)})` : "";
   if (sent >= size) return `Saving ${name}${place}`;
   return `Uploading ${name}${place}: ${formatBytes(sent)} / ${formatBytes(size)}`;
@@ -621,6 +628,54 @@ export interface ActiveUpload {
   cancel: () => void;
 }
 
+function UploadRow({ progress, cancel }: ActiveUpload) {
+  return (
+    <span className="statusbar-group">
+      <span title={progress.name}>{uploadProgressText(progress)}</span>
+      <progress aria-label={`Upload of ${progress.name}`} value={progress.sent} max={Math.max(1, progress.size)} />
+      <button type="button" className="status-warn" onClick={cancel}>
+        Cancel upload
+      </button>
+    </span>
+  );
+}
+
+function UploadStatus({ uploads }: { uploads: readonly ActiveUpload[] }) {
+  const [open, setOpen] = useState(false);
+  const [only] = uploads;
+  if (!only) return null;
+  if (uploads.length === 1) return <UploadRow {...only} />;
+  const sent = uploads.reduce((sum, u) => sum + u.progress.sent, 0);
+  const size = uploads.reduce((sum, u) => sum + u.progress.size, 0);
+  return (
+    <span className="menu statusbar-group">
+      <button
+        type="button"
+        className="status-toggle"
+        aria-expanded={open}
+        onClick={() => {
+          setOpen((shown) => !shown);
+        }}
+      >
+        {uploads.length} uploads: {formatBytes(sent)} / {formatBytes(size)}
+        {open ? (
+          <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+        ) : (
+          <ChevronUp size={14} strokeWidth={1.5} aria-hidden="true" />
+        )}
+      </button>
+      <progress aria-label="All uploads" value={sent} max={Math.max(1, size)} />
+      {open && (
+        <div className="menu-panel upload-panel" role="group" aria-label="Uploads">
+          {uploads.map((upload) => (
+            <UploadRow key={upload.id} {...upload} />
+          ))}
+        </div>
+      )}
+    </span>
+  );
+}
+
 interface StatusBarProps {
   uploads: readonly ActiveUpload[];
   total: number;
@@ -671,15 +726,7 @@ export function StatusBar({
         </span>
       )}
       <span className="spacer" />
-      {uploads.map(({ id, progress, cancel }) => (
-        <span key={id} className="statusbar-group">
-          <span>{uploadProgressText(progress)}</span>
-          <progress aria-label={`Upload of ${progress.name}`} value={progress.sent} max={Math.max(1, progress.size)} />
-          <button type="button" className="status-warn" onClick={cancel}>
-            Cancel upload
-          </button>
-        </span>
-      ))}
+      <UploadStatus uploads={uploads} />
       {current && (
         <span className="statusbar-group">
           <span>

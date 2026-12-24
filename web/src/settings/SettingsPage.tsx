@@ -322,7 +322,7 @@ export function SettingsPage({ settings, anchor, importEnabled, onChange, onLock
           <h2 id="import-settings">Import</h2>
           <TextRow
             label="Import folder"
-            hint="Folder in My Drive for imported posts, one subfolder each."
+            hint="Folder in My Drive for imported links, one subfolder each."
             placeholder="Imports"
             value={settings.import_folder}
             onChange={(v) => {

@@ -17,15 +17,15 @@ class ImportBody(BaseModel):
 
 @router.get("")
 def import_status(st: StateDep) -> dict[str, bool]:
-    return {"enabled": st.config.post_site is not None}
+    return {"enabled": st.config.import_sites.enabled}
 
 
 @router.post("", status_code=202)
 def import_links(body: ImportBody, st: StateDep, services: ServicesDep) -> dict[str, Any]:
-    site = st.config.post_site
-    if site is None:
+    sites = st.config.import_sites
+    if not sites.enabled:
         raise HTTPException(status_code=404, detail="Importing from links is not set up")
     try:
-        return {"job": post_import.enqueue_import(services, site, site.post_ids(body.links))}
+        return {"job": post_import.enqueue_import(services, sites.links(body.links))}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -20,7 +20,7 @@ export function importMessages(job: BatchJob): { messages: string[]; undoable: b
   const [first] = result.failed;
   if (first !== undefined) {
     const more = result.failed.length - 1;
-    messages.push(`Couldn't import ${first}${more > 0 ? ` (and ${String(more)} more)` : ""}`);
+    messages.push(`Import problem: ${first}${more > 0 ? ` (and ${String(more)} more)` : ""}`);
   }
   return { messages, undoable: result.imported > 0 };
 }

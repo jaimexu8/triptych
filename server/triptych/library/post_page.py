@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from urllib.parse import urljoin
 
-from triptych.library.post_site import PostSite
+from triptych.library.post_site import PostLink, PostSite
 
 
 class PostError(Exception):
@@ -12,10 +13,20 @@ class PostError(Exception):
 
 
 @dataclass(frozen=True)
+class Media:
+    label: str
+    url: str
+
+
+@dataclass(frozen=True)
 class Post:
     id: str
     title: str
-    media: tuple[str, ...]
+    media: tuple[Media, ...]
+
+
+def in_order(urls: Iterable[str]) -> tuple[Media, ...]:
+    return tuple(Media(f"{position:03d}", url) for position, url in enumerate(dict.fromkeys(urls), start=1))
 
 
 @dataclass
@@ -71,14 +82,13 @@ class _PostReader(HTMLParser):
             self.title += data
 
 
-def read_post(site: PostSite, post_id: str, html: str) -> Post:
-    reader = _PostReader(site, post_id)
+def read_post(site: PostSite, link: PostLink, html: str) -> Post:
+    reader = _PostReader(site, link.id)
     reader.feed(html)
     reader.close()
     if not reader.found:
         raise PostError("no post on that page; it may be deleted or need a login")
-    links = [link for group in reader.groups for link in (*group.photos, group.video) if link]
-    media = tuple(dict.fromkeys(urljoin(site.post_url(post_id), link) for link in links))
-    if not media:
+    files = [file for group in reader.groups for file in (*group.photos, group.video) if file]
+    if not files:
         raise PostError("the post has no photos or videos")
-    return Post(post_id, " ".join(reader.title.split()), media)
+    return Post(link.id, " ".join(reader.title.split()), in_order(urljoin(link.url, file) for file in files))

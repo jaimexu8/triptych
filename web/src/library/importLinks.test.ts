@@ -28,8 +28,8 @@ describe("importMessages", () => {
   });
 
   it("reports skipped and failed files without offering undo when nothing was saved", () => {
-    expect(importMessages(job("completed", { skipped: 1, failed: ["001_a.jpg: cut off", "002_b.jpg: cut off"] }))).toEqual({
-      messages: ["Skipped 1 file already in your library", "Couldn't import 001_a.jpg: cut off (and 1 more)"],
+    expect(importMessages(job("completed", { skipped: 1, failed: ["Link 1, file 1: cut off", "Link 1, file 2: cut off"] }))).toEqual({
+      messages: ["Skipped 1 file already in your library", "Import problem: Link 1, file 1: cut off (and 1 more)"],
       undoable: false,
     });
   });

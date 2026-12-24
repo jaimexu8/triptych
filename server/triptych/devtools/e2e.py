@@ -45,7 +45,7 @@ def main() -> None:
             }
         )
     with post_site.running() as fake:
-        site = fake.site
+        site, gallery = fake.site, fake.gallery
         os.environ.update(
             {
                 "TRIPTYCH_IMPORT_SITE": site.origin,
@@ -54,6 +54,12 @@ def main() -> None:
                 "TRIPTYCH_IMPORT_TITLE_CLASS": site.title_class,
                 "TRIPTYCH_IMPORT_GROUP_CLASS": site.group_class,
                 "TRIPTYCH_IMPORT_PHOTO_CLASS": site.photo_class,
+                "TRIPTYCH_IMPORT_GALLERY_SITE": gallery.origin,
+                "TRIPTYCH_IMPORT_GALLERY_PLAYER_CLASS": gallery.player_class,
+                "TRIPTYCH_IMPORT_GALLERY_PROFILE_CLASS": gallery.profile_class,
+                "TRIPTYCH_IMPORT_GALLERY_LISTING": gallery.listing,
+                "TRIPTYCH_IMPORT_GALLERY_LIST_KEY": gallery.list_key,
+                "TRIPTYCH_IMPORT_GALLERY_FILE_KEY": gallery.file_key,
             }
         )
         run_server()

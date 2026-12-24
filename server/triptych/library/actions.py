@@ -51,6 +51,10 @@ class SkipEntryError(Exception):
     pass
 
 
+class UnsupportedFileError(ValueError):
+    pass
+
+
 class DuplicateUploadError(Exception):
     def __init__(self, name: str, copies: list[dict[str, Any]]) -> None:
         super().__init__(f"{name} is already in the library")
@@ -775,7 +779,7 @@ MAX_INSPECT_BYTES = 512 * 1024 * 1024
 def _uploadable_name(name: str) -> str:
     clean = _clean_name(name)
     if classify(clean) not in _UPLOADABLE:
-        raise ValueError(f"{clean} is not an image, video, zip or pdf file")
+        raise UnsupportedFileError(f"{clean} is not an image, video, zip or pdf file")
     return clean
 
 
@@ -1383,7 +1387,7 @@ def _run_batch(services: Services, batch_id: str, *, undo: bool) -> dict[str, An
             restored += 1
         except (SkipEntryError, OSError, KeyError, sqlite3.IntegrityError) as exc:
             reason = str(exc) if isinstance(exc, SkipEntryError) else "it was changed elsewhere"
-            log.info("skipping %s of action %s: %s", "undo" if undo else "redo", e["id"], exc)
+            log.info("skipping %s of action %s: %s", "undo" if undo else "redo", e["id"], type(exc).__name__)
             skipped.append({"name": _entry_name(conn, e, state), "reason": reason})
 
     if pending.all_media:

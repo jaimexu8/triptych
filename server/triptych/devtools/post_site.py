@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import io
+import json
 import threading
 from collections.abc import Generator
 from contextlib import contextmanager
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import cast
+from urllib.parse import quote
 
 from PIL import Image
 
-from triptych.library.post_site import PostSite
+from triptych.library.post_site import GallerySite, ImportSites, PostSite
 
 POST_ID = "Demo1"
 POST_TITLE = "Harbour: day/night"
@@ -24,6 +27,15 @@ _PAGE = """<!doctype html><title>x</title><h1 class="post-title"> Harbour: day/n
 </div>
 <div id="post-Other"><div class="post-item"><div class="post-photo" data-src="/media/other.png"></div></div></div>"""
 
+PROFILE = "Harbour Walks"
+_PROFILE_PAGE = f"""<!doctype html><script src="/app.js"></script><p class="profile-name"> {PROFILE} </p>
+<h1>Walks: 2026</h1><a href="/clip/42"><img src="/media/small.png"></a>"""
+_CLIP_PAGE = """<!doctype html><img src="/media/logo.png"><h1>Low tide</h1>
+<div class="player big"><div><img src="data:image/png;base64,x"><img src="/media/poster.png">
+<video><source src="/media/tide_sd.png" res="480"><source src="/media/tide_hd.png" res="1080"></video></div></div>
+<div><video src="/media/advert.png"></video></div>"""
+_PHOTO_PAGE = """<!doctype html><h1>Pier</h1><div class="player"><img src="/media/pier.png"></div>"""
+
 
 def _png(name: str) -> bytes:
     shade = sum(name.encode()) % 256
@@ -37,7 +49,16 @@ class FakePostServer(ThreadingHTTPServer):
 
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), _Handler)
-        self.pages = {f"/post/{POST_ID}": _PAGE}
+        self.pages = {
+            f"/post/{POST_ID}": _PAGE,
+            "/walks": _PROFILE_PAGE,
+            "/clip/42": _CLIP_PAGE,
+            "/clip/43": _PHOTO_PAGE,
+        }
+        self.listing = [["media/new one.png", "media/reel.png"], ["media/old.png"]]
+        self.first_page = 1
+        self.listing_status = 200
+        self.hosts: dict[str, str] = {}
         self.redirects: dict[str, str] = {}
         self.broken: set[str] = set()
         self.truncated: set[str] = set()
@@ -54,6 +75,28 @@ class FakePostServer(ThreadingHTTPServer):
             photo_class="post-photo",
         )
 
+    @property
+    def gallery(self) -> GallerySite:
+        return GallerySite(
+            origin=f"http://127.0.0.1:{self.server_port}",
+            player_class="player",
+            profile_class="profile-name",
+            listing="/api/files/{name}/{page}",
+            list_key="items",
+            file_key="path",
+        )
+
+    @property
+    def sites(self) -> ImportSites:
+        return ImportSites(self.site, self.gallery)
+
+    def listed(self, number: int) -> str:
+        page = number - self.first_page
+        paths = self.listing[page] if 0 <= page < len(self.listing) else []
+        everything = [path for paths in self.listing for path in paths]
+        items = [{"id": len(everything) - everything.index(path), "path": path} for path in paths]
+        return json.dumps({"items": items, "page": str(number)})
+
 
 class _Handler(BaseHTTPRequestHandler):
     @property
@@ -63,7 +106,16 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.partition("?")[0]
         self.fake.requests.append((path, self.headers.get("Referer", "")))
-        if path in self.fake.redirects:
+        host = (self.headers.get("Host") or "").partition(":")[0]
+        home = next((home for prefix, home in self.fake.hosts.items() if path.startswith(prefix)), host)
+        listing_path = f"/api/files/{quote(PROFILE)}/"
+        if host != home:
+            self._send("text/html", b"<h1>Home</h1>")
+        elif path.startswith(listing_path) and self.fake.listing_status != HTTPStatus.OK:
+            self.send_error(self.fake.listing_status)
+        elif path.startswith(listing_path):
+            self._send("application/json", self.fake.listed(int(path.removeprefix(listing_path))).encode())
+        elif path in self.fake.redirects:
             self.send_response(302)
             self.send_header("Location", self.fake.redirects[path])
             self.end_headers()

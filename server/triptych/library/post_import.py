@@ -1,22 +1,29 @@
 from __future__ import annotations
 
+import logging
 import re
+import traceback
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
 from triptych.catalog.db import Connection
 from triptych.library import actions, archiving
 from triptych.library.batch_jobs import BatchJob, ChunkFn
+from triptych.library.gallery import read_gallery
 from triptych.library.post_client import ImportStoppedError, PostClient
-from triptych.library.post_page import Post, PostError
-from triptych.library.post_site import PostSite
+from triptych.library.post_page import Media, Post, PostError, read_post
+from triptych.library.post_site import PostLink, PostSite
 
 if TYPE_CHECKING:
     from triptych.session import Services
 
+log = logging.getLogger(__name__)
+
+PACKAGE_DIR = Path(__file__).parents[1]
 MAX_TITLE_CHARS = 80
 _UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 
@@ -26,12 +33,28 @@ def folder_name(post: Post) -> str:
     return f"{title} [{post.id}]".strip()
 
 
-def file_name(position: int, url: str) -> str:
-    original = _UNSAFE.sub("_", unquote(PurePosixPath(urlsplit(url).path).name))
-    return f"{position:03d}_{original}"
+def file_name(media: Media) -> str:
+    original = unquote(PurePosixPath(urlsplit(media.url).path).name)
+    return _UNSAFE.sub("_", f"{media.label}_{original}")
 
 
-def enqueue_import(services: Services, site: PostSite, post_ids: list[str]) -> dict[str, Any]:
+def read_link(link: PostLink, client: PostClient) -> Post:
+    if isinstance(link.site, PostSite):
+        return read_post(link.site, link, client.text(link.url))
+    return read_gallery(link.site, link, client)
+
+
+def failure_reason(exc: Exception) -> str:
+    if isinstance(exc, PostError):
+        return str(exc)
+    if isinstance(exc, actions.UnsupportedFileError):
+        return "it is not a photo or video Triptych supports"
+    own = [f for f in traceback.extract_tb(exc.__traceback__) if Path(f.filename).is_relative_to(PACKAGE_DIR)]
+    where = f" at {Path(own[-1].filename).name}:{own[-1].lineno}" if own else ""
+    return f"unexpected {type(exc).__name__}{where}"
+
+
+def enqueue_import(services: Services, links: list[PostLink]) -> dict[str, Any]:
     if services.drive is None or services.batch_jobs is None:
         raise ValueError("Connect Google Drive to import from links")
     destination = str(services.settings["import_folder"]).strip()
@@ -40,29 +63,45 @@ def enqueue_import(services: Services, site: PostSite, post_ids: list[str]) -> d
     root = archiving.drive_root_folder(services.catalog.conn())
 
     def run(job: BatchJob, is_cancelled: Callable[[], bool], advance: ChunkFn) -> None:
-        task = _Import(services, PostClient(site, is_cancelled), job.batch_id, is_cancelled, advance)
+        task = _Import(services, job.batch_id, is_cancelled, advance)
         try:
-            posts = task.read_posts(post_ids)
-            job.total = sum(len(post.media) for post in posts)
+            posts = task.read_posts(links)
+            job.total = sum(len(source.post.media) for source in posts)
             advance(0)
             if posts:
                 with services.edits:
                     parent = actions.ensure_folder(services, root, destination)
-                for post in posts:
-                    task.save_post(post, parent)
+                for source in posts:
+                    task.save_post(source, parent)
         except ImportStoppedError:
             return
+        except Exception as exc:
+            reason = failure_reason(exc)
+            log.warning("import stopped: %s", reason)
+            raise ImportFailedError(reason) from None
         finally:
             job.result = task.result()
+            for reason, count in task.reasons.items():
+                log.warning("import problem (%dx): %s", count, reason)
 
-    label = "Importing from link" if len(post_ids) == 1 else f"Importing from {len(post_ids)} links"
+    label = "Importing from link" if len(links) == 1 else f"Importing from {len(links)} links"
     return services.batch_jobs.submit("import", label, 0, run)
+
+
+class ImportFailedError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class _Source:
+    number: int
+    post: Post
+    client: PostClient
 
 
 @dataclass
 class _Import:
     services: Services
-    client: PostClient
     batch_id: str
     is_cancelled: Callable[[], bool]
     advance: ChunkFn
@@ -70,6 +109,7 @@ class _Import:
     imported: int = 0
     skipped: int = 0
     failed: list[str] = field(default_factory=list[str])
+    reasons: Counter[str] = field(default_factory=Counter[str])
 
     def result(self) -> dict[str, Any]:
         return {
@@ -79,45 +119,56 @@ class _Import:
             "failed": self.failed,
         }
 
-    def read_posts(self, post_ids: list[str]) -> list[Post]:
-        posts: list[Post] = []
-        for post_id in post_ids:
+    def _fail(self, what: str, exc: Exception) -> None:
+        reason = failure_reason(exc)
+        self.failed.append(f"{what}: {reason}")
+        self.reasons[reason] += 1
+
+    def read_posts(self, links: list[PostLink]) -> list[_Source]:
+        posts: list[_Source] = []
+        for number, link in enumerate(links, start=1):
             self._check_stopped()
+            client = PostClient(link.site, self.is_cancelled)
             try:
-                posts.append(self.client.post(post_id))
-            except PostError as exc:
-                self.failed.append(f"Post {post_id}: {exc}")
+                posts.append(_Source(number, read_link(link, client), client))
+            except ImportStoppedError:
+                raise
+            except Exception as exc:
+                self._fail(f"Link {number}", exc)
         return posts
 
-    def save_post(self, post: Post, parent: int) -> None:
+    def save_post(self, source: _Source, parent: int) -> None:
+        post = source.post
         conn = self.services.catalog.conn()
         folder = _find_post_folder(conn, parent, post.id)
         present = _file_stems(conn, folder) if folder is not None else set[str]()
-        for position, url in enumerate(post.media, start=1):
+        for position, media in enumerate(post.media, start=1):
             self._check_stopped()
-            name = file_name(position, url)
+            name = file_name(media)
             if PurePosixPath(name).stem in present:
                 self.skipped += 1
             else:
                 try:
-                    self._save_file(post, parent, name, url)
+                    self._save_file(post, source.client, parent, media)
                 except actions.DuplicateUploadError:
                     self.skipped += 1
-                except (PostError, ValueError) as exc:
-                    self.failed.append(f"{name}: {exc}")
+                except (PostError, actions.UnsupportedFileError) as exc:
+                    self._fail(f"Link {source.number}, file {position}", exc)
             self.advance(1)
 
-    def _save_file(self, post: Post, parent: int, name: str, url: str) -> None:
+    def _save_file(self, post: Post, client: PostClient, parent: int, media: Media) -> None:
         conn = self.services.catalog.conn()
         with self.services.lanes.network.slot():
-            data = self.client.file(url)
+            data = client.file(media.url)
         if actions.library_copies(conn, {(actions.drive_md5(data), len(data))}):
             self.skipped += 1
             return
         folder = _find_post_folder(conn, parent, post.id)
         if folder is None:
             folder = self._create_folder(parent, folder_name(post))
-        actions.upload_file(self.services, folder, name, data, batch_id=self.batch_id, refuse_duplicates=True)
+        actions.upload_file(
+            self.services, folder, file_name(media), data, batch_id=self.batch_id, refuse_duplicates=True
+        )
         self.imported += 1
         if folder_name(post) not in self.folders:
             self.folders.append(folder_name(post))

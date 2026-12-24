@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import logging
+import re
+import socket
 from collections.abc import Generator
 from dataclasses import replace
 from pathlib import Path
@@ -13,9 +16,11 @@ from triptych.api.app import create_app
 from triptych.config import Config
 from triptych.devtools.post_site import POST_ID, FakePostServer, running
 from triptych.drive.fake import FakeDrive
+from triptych.library import post_import
 from triptych.library.post_client import PostClient
+from triptych.library.post_import import file_name, read_link
 from triptych.library.post_page import PostError, read_post
-from triptych.library.post_site import PostSite
+from triptych.library.post_site import GallerySite, ImportSites, PostLink, PostSite
 from triptych.session import AppState
 
 FOLDER = f"Harbour day night [{POST_ID}]"
@@ -30,6 +35,16 @@ ENV = {
     "TRIPTYCH_IMPORT_GROUP_CLASS": "post-item",
     "TRIPTYCH_IMPORT_PHOTO_CLASS": "post-photo",
 }
+GALLERY = GallerySite("https://www.gallery.test", "player", "profile-name", "/api/{name}/{page}", "items", "path")
+GALLERY_ENV = {
+    "TRIPTYCH_IMPORT_GALLERY_SITE": "https://www.gallery.test",
+    "TRIPTYCH_IMPORT_GALLERY_PLAYER_CLASS": "player",
+    "TRIPTYCH_IMPORT_GALLERY_PROFILE_CLASS": "profile-name",
+    "TRIPTYCH_IMPORT_GALLERY_LISTING": "api/{name}/{page}",
+    "TRIPTYCH_IMPORT_GALLERY_LIST_KEY": "items",
+    "TRIPTYCH_IMPORT_GALLERY_FILE_KEY": "path",
+}
+PROFILE_FOLDER = "Walks 2026 [Harbour-Walks]"
 
 
 @pytest.fixture
@@ -42,7 +57,7 @@ def web() -> Generator[FakePostServer]:
 def app(config: Config, clock: FakeClock, library: Path, web: FakePostServer) -> Generator[tuple[TestClient, AppState]]:
     drive = FakeDrive()
     drive.seed(library)
-    config = replace(config, post_site=web.site)
+    config = replace(config, import_sites=web.sites)
     st = AppState(config, clock=clock, start_background=False, drive=drive)
     with TestClient(
         create_app(config, st), base_url="http://127.0.0.1", cookies={"triptych_session": "test-token"}
@@ -78,6 +93,15 @@ def test_env_is_optional_but_must_be_complete() -> None:
         PostSite.from_env({**ENV, "TRIPTYCH_IMPORT_GROUP_CLASS": ""})
 
 
+def test_each_site_is_off_until_it_has_an_address() -> None:
+    assert ImportSites.from_env({**ENV, **GALLERY_ENV}) == ImportSites(SITE, GALLERY)
+    without_address = {**GALLERY_ENV, "TRIPTYCH_IMPORT_GALLERY_SITE": ""}
+    assert ImportSites.from_env({**ENV, **without_address}) == ImportSites(SITE)
+    assert not ImportSites.from_env(without_address).enabled
+    with pytest.raises(SystemExit, match="GALLERY_LISTING must contain"):
+        GallerySite.from_env({**GALLERY_ENV, "TRIPTYCH_IMPORT_GALLERY_LISTING": "/api"})
+
+
 @pytest.mark.parametrize(
     "link",
     [
@@ -88,7 +112,8 @@ def test_env_is_optional_but_must_be_complete() -> None:
     ],
 )
 def test_post_links_are_recognised(link: str) -> None:
-    assert SITE.post_ids([link, ""]) == ["aB3"]
+    expected = PostLink(SITE, "aB3", "https://www.example.com/post/aB3")
+    assert ImportSites(SITE, GALLERY).links([link, ""]) == [expected]
 
 
 @pytest.mark.parametrize(
@@ -103,15 +128,24 @@ def test_post_links_are_recognised(link: str) -> None:
     ],
 )
 def test_other_links_are_refused(link: str) -> None:
-    with pytest.raises(ValueError, match="Not a link to a post"):
-        SITE.post_ids([link])
+    with pytest.raises(ValueError, match="Link 1 is not a link to a post"):
+        ImportSites(SITE).links([link])
+
+
+def test_gallery_links_are_recognised_by_their_site() -> None:
+    sites = ImportSites(SITE, GALLERY)
+    [link] = sites.links(["http://gallery.test/view/b%2Fc d/?t=1#top", "www.gallery.test/view/b%2Fc d/?t=1"])
+    assert link == PostLink(GALLERY, "b-c-d", "https://www.gallery.test/view/b%2Fc d/?t=1")
+    for other in ("https://gallery.test/", "https://gallery.test.evil.test/a"):
+        with pytest.raises(ValueError, match="Link 1 is not a link to a post"):
+            sites.links([other])
 
 
 def test_page_without_the_post_or_without_media_is_an_error() -> None:
     with pytest.raises(PostError, match="deleted or need a login"):
-        read_post(SITE, "gone", "<h1>Log in</h1>")
+        read_post(SITE, PostLink(SITE, "gone", SITE.origin), "<h1>Log in</h1>")
     with pytest.raises(PostError, match="no photos or videos"):
-        read_post(SITE, "x", '<div id="post-x"></div>')
+        read_post(SITE, PostLink(SITE, "x", SITE.origin), '<div id="post-x"></div>')
 
 
 def test_import_saves_only_the_main_post_at_best_quality(app: tuple[TestClient, AppState], web: FakePostServer) -> None:
@@ -151,7 +185,7 @@ def test_importing_again_adds_only_what_is_missing(app: tuple[TestClient, AppSta
     first = _import(app)
     assert first["status"] == "completed"
     assert first["result"]["imported"] == 2
-    assert first["result"]["failed"] == ["003_dusk.png: the site answered with error 404"]
+    assert first["result"]["failed"] == ["Link 1, file 3: the site answered with error 404"]
 
     web.broken.clear()
     web.requests.clear()
@@ -172,7 +206,7 @@ def test_importing_again_adds_only_what_is_missing(app: tuple[TestClient, AppSta
 def test_one_bad_link_does_not_stop_the_others(app: tuple[TestClient, AppState]) -> None:
     job = _import(app, "http://127.0.0.1/post/Missing", LINK, LINK)
     assert job["result"]["imported"] == 3
-    assert job["result"]["failed"] == ["Post Missing: the site answered with error 404"]
+    assert job["result"]["failed"] == ["Link 1: the site answered with error 404"]
 
 
 def test_downloads_stay_on_the_site_and_must_be_complete(web: FakePostServer) -> None:
@@ -192,6 +226,165 @@ def test_downloads_stay_on_the_site_and_must_be_complete(web: FakePostServer) ->
     }.items():
         with pytest.raises(PostError, match=reason):
             client.file(f"{origin}/{name}")
+
+
+def test_a_profile_saves_every_listed_file_and_again_only_new_ones(
+    app: tuple[TestClient, AppState], web: FakePostServer
+) -> None:
+    _, state = app
+    job = _import(app, "http://127.0.0.1/walks")
+    assert job["result"] == {"folders": [PROFILE_FOLDER], "imported": 3, "skipped": 0, "failed": []}
+    names = ["1_old.png", "2_reel.png", "3_new one.png"]
+    assert _tree(state) == [f"Imports/{PROFILE_FOLDER}/{name}" for name in names]
+
+    web.listing[0].insert(0, "media/newest.png")
+    web.requests.clear()
+    again = _import(app, "http://127.0.0.1/walks")
+    assert (again["result"]["imported"], again["result"]["skipped"]) == (1, 3)
+    assert f"Imports/{PROFILE_FOLDER}/4_newest.png" in _tree(state)
+    assert "/media/old.png" not in [path for path, _ in web.requests]
+
+
+def test_a_gallery_post_saves_the_one_file_in_its_player(app: tuple[TestClient, AppState]) -> None:
+    _, state = app
+    job = _import(app, "http://127.0.0.1/clip/42", "http://127.0.0.1/clip/43", LINK)
+    assert job["result"]["failed"] == []
+    assert [path for path in _tree(state) if FOLDER not in path] == [
+        "Imports/Low tide [42]/001_tide_hd.png",
+        "Imports/Pier [43]/001_pier.png",
+    ]
+    assert len(_tree(state)) == 5
+
+
+def _read(web: FakePostServer, site: GallerySite, path: str) -> list[str]:
+    [link] = ImportSites(gallery=site).links([f"{site.origin}{path}"])
+    return [file_name(media) for media in read_link(link, PostClient(site, lambda: False)).media]
+
+
+@pytest.mark.parametrize("first_page", [0, 1])
+def test_listing_may_count_pages_from_zero_or_one(web: FakePostServer, first_page: int) -> None:
+    web.first_page = first_page
+    assert _read(web, web.gallery, "/walks") == ["3_new one.png", "2_reel.png", "1_old.png"]
+
+
+def test_listing_and_files_are_found_on_other_hosts_of_the_site(
+    web: FakePostServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect = socket.create_connection
+
+    def connect_locally(address: tuple[str, int], timeout: float, source: None) -> socket.socket:
+        return connect(("127.0.0.1", address[1]), timeout, source)
+
+    monkeypatch.setattr(socket, "create_connection", connect_locally)
+    port = web.server_port
+    site = replace(web.gallery, origin=f"http://www.gallery.test:{port}")
+    web.hosts = {"/api/": "api.gallery.test", "/media/": "files.gallery.test"}
+    with pytest.raises(PostError, match="couldn't find the list"):
+        _read(web, site, "/walks")
+
+    web.pages["/app.js"] = f'a="http:\\/\\/api.gallery.test:{port}\\/v1";b="http://elsewhere.test:{port}"'
+    with pytest.raises(PostError, match="couldn't find where"):
+        _read(web, site, "/walks")
+
+    web.pages["/walks"] += f'<img src="http://files.gallery.test:{port}/media/small.png">'
+    [link] = ImportSites(gallery=site).links([f"{site.origin}/walks"])
+    urls = [media.url for media in read_link(link, PostClient(site, lambda: False)).media]
+    assert urls[1] == f"http://files.gallery.test:{port}/media/reel.png"
+
+
+def test_gallery_pages_without_files_say_why(web: FakePostServer) -> None:
+    web.pages["/empty"] = '<div class="player"><video></video></div>'
+    web.pages["/login"] = "<h1>Log in</h1>"
+    for path, reason in {"/empty": "no photos or videos", "/login": "need a login"}.items():
+        with pytest.raises(PostError, match=reason):
+            _read(web, web.gallery, path)
+    web.listing_status = 401
+    with pytest.raises(PostError, match="refused to list"):
+        _read(web, web.gallery, "/walks")
+    web.listing_status, web.listing = 200, []
+    with pytest.raises(PostError, match="the profile has no photos or videos"):
+        _read(web, web.gallery, "/walks")
+
+
+SECRETS = ("127.0.0.1", "Harbour", "walks", "Demo1", "hd.png", "reel", "old.png", "secret", "gallery.test")
+
+
+def _assert_private(caplog: pytest.LogCaptureFixture, *shown: str) -> None:
+    text = "\n".join([caplog.text, *shown])
+    assert [word for word in SECRETS if word.lower() in text.lower()] == []
+
+
+def test_failures_reveal_nothing_about_the_site(
+    app: tuple[TestClient, AppState], web: FakePostServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="triptych")
+    web.broken |= {"/media/clip_hd.png", "/media/dusk.png"}
+    web.listing = [["media/reel.png", "media/secret.html"], ["media/old.png"]]
+    web.truncated.add("/media/old.png")
+    job = _import(app, LINK, "http://127.0.0.1/walks", "http://127.0.0.1/walks-gone")
+    assert job["status"] == "completed"
+    assert job["result"]["imported"] == 2
+    assert job["result"]["failed"] == [
+        "Link 3: the site answered with error 404",
+        "Link 1, file 2: the site answered with error 404",
+        "Link 1, file 3: the site answered with error 404",
+        "Link 2, file 2: it is not a photo or video Triptych supports",
+        "Link 2, file 3: the download was cut off",
+    ]
+    assert "import problem (3x): the site answered with error 404" in caplog.text
+    _assert_private(caplog, *job["result"]["failed"])
+
+
+def test_an_unexpected_page_error_skips_only_that_link(
+    app: tuple[TestClient, AppState], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def explode(*_: object) -> None:
+        raise RuntimeError("http://127.0.0.1/walks secret")
+
+    monkeypatch.setattr(post_import, "read_gallery", explode)
+    job = _import(app, "http://127.0.0.1/walks", LINK)
+    assert (job["status"], job["result"]["imported"]) == ("completed", 3)
+    [failure] = job["result"]["failed"]
+    assert re.fullmatch(r"Link 1: unexpected RuntimeError at post_import\.py:\d+", failure)
+    _assert_private(caplog, failure)
+
+
+def test_an_unexpected_save_error_stops_the_import_and_keeps_finished_files(
+    app: tuple[TestClient, AppState], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    client, state = app
+    original = PostClient.file
+
+    def disk_full_on_second(self: PostClient, url: str) -> bytes:
+        if "clip" in url:
+            raise OSError(28, "No space left on device", "/secret/clip_hd.png")
+        return original(self, url)
+
+    monkeypatch.setattr(PostClient, "file", disk_full_on_second)
+    job = _import(app)
+    assert (job["status"], job["result"]["imported"]) == ("failed", 1)
+    assert re.fullmatch(r"unexpected OSError at post_import\.py:\d+", job["error"])
+    _assert_private(caplog, job["error"])
+    assert client.post("/api/actions/undo", json={"batch_id": job["batch_id"]}).json()["skipped"] == []
+    assert _tree(state) == []
+
+
+def test_malformed_addresses_are_refused_without_repeating_them() -> None:
+    for address in ("http://[secret", "http://example.com:secret/post/x", "secret", "http://a\u2100secret/x"):
+        with pytest.raises(ValueError, match="Link 1 is not a link to a post") as link_error:
+            ImportSites(SITE, GALLERY).links([address])
+        with pytest.raises(SystemExit) as env_error:
+            PostSite.from_env({**ENV, "TRIPTYCH_IMPORT_SITE": address})
+        assert "secret" not in f"{link_error.value}{env_error.value}"
+
+
+def test_streaming_playlists_are_refused(web: FakePostServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    def playlist(*_: object) -> bytes:
+        return b"#EXTM3U\n"
+
+    monkeypatch.setattr(PostClient, "_read", playlist)
+    with pytest.raises(PostError, match="streaming playlist"):
+        PostClient(web.site, lambda: False).file(f"{web.site.origin}/media/a.png")
 
 
 def test_cancelling_keeps_finished_files(
@@ -216,7 +409,7 @@ def test_cancelling_keeps_finished_files(
 
 def test_requests_are_refused_with_a_reason(app: tuple[TestClient, AppState], config: Config) -> None:
     client, _ = app
-    for links, reason in ([[], "at least one"], [["https://other.test/post/x"], "Not a link"]):
+    for links, reason in ([[], "at least one"], [["https://other.test/post/x"], "Link 1 is not a link"]):
         response = client.post("/api/imports", json={"links": links})
         assert response.status_code == 400
         assert reason in response.json()["detail"]

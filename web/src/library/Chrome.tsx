@@ -502,7 +502,7 @@ export function TopBar(props: TopBarProps) {
             </>
           )}
           {props.onImportLinks && (
-            <button title="Save the photos and videos from a post" onClick={props.onImportLinks}>
+            <button title="Save the photos and videos from a link" onClick={props.onImportLinks}>
               Import link
             </button>
           )}

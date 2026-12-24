@@ -50,7 +50,7 @@ export function ImportLinksModal({
       }
     >
       <label className="import-links">
-        <span>Post links, one per line</span>
+        <span>Links, one per line</span>
         <textarea
           rows={4}
           autoFocus
@@ -63,7 +63,7 @@ export function ImportLinksModal({
         />
       </label>
       <p className="muted" style={{ margin: 0 }}>
-        Photos and videos are saved to {folder} in My Drive, in a folder for each post.
+        Photos and videos are saved to {folder} in My Drive, in a folder for each link.
       </p>
       {error && (
         <p className="danger" role="alert" style={{ margin: 0 }}>

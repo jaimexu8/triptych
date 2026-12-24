@@ -13,19 +13,40 @@ from typing import Any, Literal
 
 from triptych.blobs import BlobCorruptError, BlobStore
 from triptych.catalog.db import Catalog, Connection, Row, transaction
-from triptych.drive.client import RETRYABLE, DriveClient, DriveError, DriveNotFoundError
+from triptych.drive.client import (
+    BLOCKED,
+    RETRYABLE,
+    DriveClient,
+    DriveError,
+    DriveFullError,
+    DriveNotFoundError,
+    DriveSignInError,
+    DriveUnavailableError,
+)
 from triptych.drive.model import DriveFile
+from triptych.drive.oauth import OAuthError
 from triptych.lanes import Lanes
 
 log = logging.getLogger(__name__)
 
 Op = Literal["rename", "move", "trash", "untrash", "new_folder", "copy", "props", "appdata", "upload", "log"]
+Block = Literal["full", "sign_in"]
 PENDING_PREFIX = "pending:"
 MAX_BACKOFF_S = 64
 UPLOAD_WORKERS = 12
 STREAM_UPLOAD_THRESHOLD = 5 * 1024 * 1024
 UPLOAD_MARKER_KEY = "triptych_upload"
 FOLDER_MARKER_KEY = "triptych_folder"
+_HELD = (*RETRYABLE, *BLOCKED)
+BLOCKED_BY: dict[str, Block] = {
+    DriveFullError.__name__: "full",
+    DriveSignInError.__name__: "sign_in",
+    OAuthError.__name__: "sign_in",
+}
+
+
+class StagedFileError(DriveError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -98,6 +119,25 @@ class Outbox:
         found = {r["status"]: int(r["n"]) for r in rows}
         return found.get("pending", 0), found.get("failed", 0)
 
+    def requeue(self) -> None:
+        with transaction(self._catalog.conn()) as conn:
+            conn.execute("UPDATE sync_queue SET status = 'pending', attempts = 0, next_attempt_at = 0")
+
+    def unsaved(self) -> list[str]:
+        rows = self._catalog.conn().execute(
+            "SELECT m.name FROM sync_queue q JOIN media m ON m.drive_file_id = json_extract(q.payload, '$.created') "
+            "WHERE q.op = 'upload' AND q.status = 'failed' AND m.status != 'missing' ORDER BY q.id"
+        )
+        return [str(r["name"]) for r in rows]
+
+    def blocked_by(self) -> Block | None:
+        row = (
+            self._catalog.conn()
+            .execute("SELECT last_error FROM sync_queue WHERE status = 'pending' AND attempts > 0 ORDER BY id LIMIT 1")
+            .fetchone()
+        )
+        return None if row is None else BLOCKED_BY.get(row["last_error"])
+
     def next_attempt_in(self) -> float | None:
         row = (
             self._catalog.conn()
@@ -147,7 +187,14 @@ class Outbox:
 
     def _settle(self, conn: Connection, row: Row, outcome: DriveFile | DriveError | None) -> str:
         payload: dict[str, Any] = json.loads(row["payload"])
-        if isinstance(outcome, RETRYABLE):
+        refused = isinstance(outcome, DriveError) and not isinstance(outcome, _HELD)
+        kept = refused and self._only_local(conn, row["op"], payload)
+        if refused and not kept:
+            try:
+                self._take_drives_version(conn, row["op"], payload)
+            except _HELD as exc:
+                outcome = exc
+        if isinstance(outcome, _HELD):
             attempts = int(row["attempts"]) + 1
             delay = min(MAX_BACKOFF_S, 2 ** (attempts - 1)) + secrets.randbelow(1000) / 1000
             with transaction(conn):
@@ -157,14 +204,16 @@ class Outbox:
                 )
             return "retry"
         if isinstance(outcome, DriveError):
-            log.info("drive change %s was not applied: %s", row["op"], type(outcome).__name__)
+            log.warning("drive refused %s: %s", row["op"], type(outcome).__name__)
             with transaction(conn):
-                conn.execute(
-                    "UPDATE sync_queue SET status = 'failed', last_error = ? WHERE id = ?",
-                    (type(outcome).__name__, row["id"]),
-                )
-            self._refresh(conn, payload)
-            return "failed"
+                if kept:
+                    conn.execute(
+                        "UPDATE sync_queue SET status = 'failed', last_error = ? WHERE id = ?",
+                        (type(outcome).__name__, row["id"]),
+                    )
+                else:
+                    conn.execute("DELETE FROM sync_queue WHERE id = ?", (row["id"],))
+            return "refused"
         with transaction(conn):
             if outcome is not None and payload.get("created"):
                 self._adopt(conn, payload["created"], outcome.id)
@@ -259,29 +308,40 @@ class Outbox:
         return outcome
 
     def _upload_now(self, job: _Upload) -> DriveFile | DriveError:
+        root = self._client.root_id()
+        if job.parent != root and not job.parent.startswith(PENDING_PREFIX):
+            outcome = self._upload_into(job, job.parent)
+            if not isinstance(outcome, DriveError) or isinstance(outcome, (*_HELD, StagedFileError)):
+                return outcome
+        return self._upload_into(job, root)
+
+    def _upload_into(self, job: _Upload, parent: str) -> DriveFile | DriveError:
         try:
             if job.resumed:
-                found = self._client.find_by_property(job.parent, UPLOAD_MARKER_KEY, job.marker)
+                found = self._client.find_by_property(parent, UPLOAD_MARKER_KEY, job.marker)
                 if found is not None:
                     return found
             if self._blobs is None:
-                return DriveError("the staged file store is locked")
+                return DriveUnavailableError("the staged file store is locked")
             try:
                 with self._blobs.open_plain(job.blob) as stream:
                     if stream.size > STREAM_UPLOAD_THRESHOLD:
                         return self._client.upload_stream(
-                            job.name, stream, stream.size, job.parent, {UPLOAD_MARKER_KEY: job.marker}
+                            job.name, stream, stream.size, parent, {UPLOAD_MARKER_KEY: job.marker}
                         )
                     data = stream.read()
             except (FileNotFoundError, BlobCorruptError):
-                return DriveError("the staged file is missing or damaged")
-            return self._client.upload(job.name, data, job.parent, {UPLOAD_MARKER_KEY: job.marker})
+                return StagedFileError("the staged file is missing or damaged")
+            return self._client.upload(job.name, data, parent, {UPLOAD_MARKER_KEY: job.marker})
         except DriveError as exc:
             return exc
 
     def _send(self, conn: Connection, op: str, payload: dict[str, Any]) -> DriveFile | None:
         def r(key: str) -> str:
-            return _resolve(conn, str(payload[key]))
+            found = _resolve(conn, str(payload[key]))
+            if found.startswith(PENDING_PREFIX):
+                raise DriveNotFoundError(f"the {key} is not on Drive")
+            return found
 
         match op:
             case "rename":
@@ -292,7 +352,12 @@ class Outbox:
             case "trash" | "untrash":
                 return self._client.set_trashed(r("target"), op == "trash")
             case "new_folder":
-                return self._client.create_folder(str(payload["name"]), r("parent"))
+                try:
+                    return self._client.create_folder(str(payload["name"]), r("parent"))
+                except _HELD:
+                    raise
+                except DriveError:
+                    return self._client.create_folder(str(payload["name"]), self._client.root_id())
             case "copy":
                 return self._client.copy(r("source"), r("parent"), str(payload["name"]))
             case "props":
@@ -334,7 +399,29 @@ class Outbox:
         conn.execute("UPDATE media SET drive_file_id = ? WHERE drive_file_id = ?", (real, temporary))
         conn.execute("UPDATE media SET drive_parent_id = ? WHERE drive_parent_id = ?", (real, temporary))
 
-    def _refresh(self, conn: Connection, payload: dict[str, Any]) -> None:
-        target = payload.get("target")
-        if target:
-            self._resync(_resolve(conn, str(target)))
+    def _only_local(self, conn: Connection, op: str, payload: dict[str, Any]) -> bool:
+        if op in ("upload", "new_folder"):
+            return True
+        refs = [str(payload[key]) for key in ("target", "source", "parent") if payload.get(key)]
+        return any(
+            conn.execute(
+                "SELECT 1 FROM sync_queue WHERE status = 'failed' AND json_extract(payload, '$.created') = ?", (ref,)
+            ).fetchone()
+            for ref in refs
+            if ref.startswith(PENDING_PREFIX)
+        )
+
+    def _take_drives_version(self, conn: Connection, op: str, payload: dict[str, Any]) -> None:
+        if op == "copy":
+            conn.execute("UPDATE media SET status = 'missing' WHERE drive_file_id = ?", (payload["created"],))
+            self._on_change()
+            return
+        target = _resolve(conn, str(payload.get("target") or PENDING_PREFIX))
+        if target.startswith(PENDING_PREFIX):
+            return
+        try:
+            self._resync(target)
+        except _HELD:
+            raise
+        except DriveError as exc:
+            log.warning("could not re-read a refused drive change: %s", type(exc).__name__)

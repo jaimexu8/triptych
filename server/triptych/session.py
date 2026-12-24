@@ -444,6 +444,7 @@ class AppState:
             blobs=services.blobs,
             lanes=services.lanes,
         )
+        services.drive_outbox.requeue()
         if services.drive_downloader is not None:
             services.drive_downloader.stop()
             services.drive_downloader = None
@@ -473,6 +474,15 @@ class AppState:
             self.services()
             oauth_cfg = parse_client_config(raw_config)
             flow, auth_url = build_auth_flow(oauth_cfg, redirect_uri, now=self._clock())
+            self._pending_oauth = flow
+            return auth_url
+
+    def restart_drive_oauth(self, redirect_uri: str) -> str:
+        with self._lock:
+            record = load_oauth_record(self.services().catalog.conn())
+            if record is None:
+                raise OAuthError("Google Drive is not connected")
+            flow, auth_url = build_auth_flow(record.client_config, redirect_uri, now=self._clock())
             self._pending_oauth = flow
             return auth_url
 

@@ -690,6 +690,20 @@ interface StatusBarProps {
   onToggleLocalSync?: (paused: boolean) => void;
 }
 
+export function driveProblemText(drive: Pick<DriveStatus, "blocked_by" | "last_error" | "waiting">): string | null {
+  const waiting = drive.waiting > 0 ? `, ${formatCount(drive.waiting)} waiting` : "";
+  if (drive.blocked_by === "full") return `Google Drive is full${waiting}`;
+  if (drive.blocked_by === "sign_in") return `Sign in to Google Drive again in Settings${waiting}`;
+  return drive.last_error ? `Google Drive offline${waiting}` : null;
+}
+
+export function unsavedText(names: string[]): string {
+  const [first] = names;
+  return names.length === 1 && first !== undefined
+    ? `${shortName(first)} isn't on Google Drive`
+    : `${formatCount(names.length)} files aren't on Google Drive`;
+}
+
 export function StatusBar({
   uploads,
   total,
@@ -711,7 +725,8 @@ export function StatusBar({
     else if (status.pending > 0) work = `Indexing, ${formatCount(status.pending)} waiting`;
     else if (status.background_jobs > 0) work = `Making previews, ${formatCount(status.background_jobs)} waiting`;
   }
-  const syncing = !current && !work && drive?.connected === true && !drive.last_error && drive.waiting > 0;
+  const driveProblem = drive?.connected ? driveProblemText(drive) : null;
+  const syncing = !current && !work && drive?.connected === true && !driveProblem && drive.waiting > 0;
   const showLocalSync =
     !current && !work && !syncing && localSync !== undefined && localSync !== null && (localSync.paused || localSync.remaining_files > 0);
   return (
@@ -753,11 +768,7 @@ export function StatusBar({
         </button>
       )}
       {work && <span>{work}</span>}
-      {drive?.connected && drive.last_error && (
-        <span className="warning">
-          Google Drive offline{drive.waiting > 0 ? `, ${formatCount(drive.waiting)} waiting` : ""}
-        </span>
-      )}
+      {driveProblem && <span className="warning">{driveProblem}</span>}
       {syncing && <span>Syncing, {formatCount(drive.waiting)} waiting</span>}
       {showLocalSync && (
         <span className="statusbar-group">
@@ -781,9 +792,9 @@ export function StatusBar({
           )}
         </span>
       )}
-      {drive?.connected && drive.failed > 0 && (
-        <span className="warning" title="Drive's version was kept">
-          {formatCount(drive.failed)} change{drive.failed === 1 ? "" : "s"} not applied on Drive
+      {drive?.connected && drive.unsaved.length > 0 && (
+        <span className="warning" title={drive.unsaved.join("\n")}>
+          {unsavedText(drive.unsaved)}
         </span>
       )}
       {!current && !work && !syncing && !showLocalSync && drive?.connected && !drive.indexed && !drive.last_error && (

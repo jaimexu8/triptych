@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
 from triptych.catalog.db import Connection, transaction
-from triptych.drive.client import DriveError, DriveOfflineError
+from triptych.drive.client import DriveError, DriveOfflineError, DriveSignInError, DriveUnavailableError
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_EXCHANGE_URL = "https://oauth2.googleapis.com/token"
@@ -26,7 +26,7 @@ DEFAULT_SCOPES = (
 FLOW_TTL_S = 600.0
 
 
-class OAuthError(DriveError):
+class OAuthError(DriveSignInError):
     pass
 
 
@@ -257,6 +257,8 @@ def _post_form(transport: HttpTransport, url: str, form: dict[str, str]) -> dict
     )
     if resp.status >= 400:
         detail = _error_description(resp)
+        if resp.status >= 500 or resp.status in (408, 429):
+            raise DriveUnavailableError(f"OAuth token request failed ({resp.status}): {detail}")
         raise OAuthError(f"OAuth token request failed ({resp.status}): {detail}")
     data: Any = resp.json()
     if not isinstance(data, dict):

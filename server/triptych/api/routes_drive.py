@@ -14,9 +14,10 @@ from triptych.catalog.db import transaction
 from triptych.drive.cache import evict_cached_files, free_space, get_storage_stats, update_storage_config
 from triptych.drive.client import DriveError
 from triptych.drive.oauth import OAuthError
+from triptych.drive.outbox import BLOCKED_BY
 from triptych.drive.scope import SyncMode, SyncScope, apply_scope, estimate, load_scope, save_scope
 from triptych.library.archive_scope import archive_folder_id
-from triptych.session import LockedError, Services
+from triptych.session import AppState, LockedError, Services
 
 router = APIRouter(prefix="/api", dependencies=[RequireUnlocked])
 callback_router = APIRouter(prefix="/api")
@@ -32,7 +33,11 @@ def _status(services: Services) -> dict[str, Any]:
         if state and state["root_folder_id"]
         else None
     )
-    waiting, failed = services.drive_outbox.counts() if services.drive_outbox is not None else (0, 0)
+    outbox = services.drive_outbox
+    last_error: str | None = state["last_error"] if state else None
+    blocked_by = outbox.blocked_by() if outbox is not None else None
+    if blocked_by is None and last_error is not None:
+        blocked_by = BLOCKED_BY.get(last_error)
     account = (
         services.drive.account()
         if services.drive is not None
@@ -40,14 +45,15 @@ def _status(services: Services) -> dict[str, Any]:
     )
     return {
         "connected": services.drive is not None,
-        "waiting": waiting,
-        "failed": failed,
+        "waiting": outbox.counts()[0] if outbox is not None else 0,
+        "unsaved": outbox.unsaved() if outbox is not None else [],
+        "blocked_by": blocked_by,
         "account": account,
         "root_folder_id": root["id"] if root else None,
         "archive_folder_id": archive_folder_id(conn),
         "indexed": state["indexed_at"] is not None if state else False,
         "synced_at": state["synced_at"] if state else None,
-        "last_error": state["last_error"] if state else None,
+        "last_error": last_error,
     }
 
 
@@ -190,6 +196,19 @@ class OAuthStartBody(BaseModel):
     client_secret: str | None = None
 
 
+def _redirect_uri(request: Request, st: AppState) -> str:
+    base = st.config.public_origin or str(request.base_url).rstrip("/")
+    return f"{base}/api/drive/oauth/callback"
+
+
+@router.post("/drive/oauth/restart")
+def drive_oauth_restart(request: Request, st: StateDep) -> dict[str, str]:
+    try:
+        return {"auth_url": st.restart_drive_oauth(_redirect_uri(request, st))}
+    except OAuthError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.post("/drive/oauth/start")
 def drive_oauth_start(body: OAuthStartBody, request: Request, st: StateDep) -> dict[str, str]:
     raw: str | dict[str, Any]
@@ -199,10 +218,8 @@ def drive_oauth_start(body: OAuthStartBody, request: Request, st: StateDep) -> d
         raw = {"client_id": body.client_id, "client_secret": body.client_secret}
     else:
         raise HTTPException(status_code=400, detail="provide OAuth client JSON or client_id and client_secret")
-    base = st.config.public_origin or str(request.base_url).rstrip("/")
-    redirect_uri = f"{base}/api/drive/oauth/callback"
     try:
-        auth_url = st.start_drive_oauth(raw, redirect_uri)
+        auth_url = st.start_drive_oauth(raw, _redirect_uri(request, st))
     except OAuthError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"auth_url": auth_url}

@@ -27,6 +27,7 @@ from triptych.drive.oauth import (
     build_auth_flow,
     parse_client_config,
 )
+from triptych.library import actions
 from triptych.session import AppState
 
 
@@ -510,6 +511,62 @@ def test_oauth_api_flow_persists_encrypted_and_disconnects(config: Config) -> No
     st.lock()
     st.unlock(PASSPHRASE)
     assert authed.get("/api/drive").json()["connected"] is False
+
+
+def test_signing_in_again_keeps_the_changes_that_were_waiting(config: Config) -> None:
+    signed_in = [True]
+    renamed: list[str] = []
+    photo = _sample_file("f1", "beach.jpg", parents=["root-1"])
+
+    def handler(method: str, url: str, headers: Mapping[str, str], body: bytes | None) -> HttpResponse:
+        del headers
+        if "oauth2.googleapis.com/token" in url:
+            if b"authorization_code" in (body or b""):
+                signed_in[0] = True
+            if not signed_in[0]:
+                return _json_resp({"error": "invalid_grant"}, 400)
+            return _json_resp({"access_token": "tok", "refresh_token": "ref", "expires_in": 3600})
+        if not signed_in[0]:
+            return _json_resp({"error": {"message": "expired"}}, 401)
+        if "/drive/v3/about" in url:
+            return _json_resp({"user": {"emailAddress": "user@example.com"}})
+        if "/drive/v3/files/root" in url:
+            return _json_resp({"id": "root-1"})
+        if "/drive/v3/changes/startPageToken" in url:
+            return _json_resp({"startPageToken": "1"})
+        if "/drive/v3/changes" in url:
+            return _json_resp({"changes": [], "newStartPageToken": "1"})
+        if method == "PATCH":
+            renamed.append(json.loads(body or b"{}")["name"])
+            return _json_resp({**photo, "name": renamed[-1]})
+        return _json_resp({"files": [] if "appDataFolder" in url else [photo]})
+
+    st = AppState(config, start_background=False, drive_transport=StubTransport(handler))
+    st.setup(PASSPHRASE)
+    api = TestClient(create_app(config, st), cookies={"triptych_session": config.token})
+    assert api.post("/api/drive/oauth/restart").status_code == 409
+
+    def finish(auth_url: str) -> None:
+        state = urllib.parse.parse_qs(urllib.parse.urlparse(auth_url).query)["state"][0]
+        assert api.get("/api/drive/oauth/callback", params={"code": "c", "state": state}).status_code == 200
+
+    finish(st.start_drive_oauth({"client_id": "cid", "client_secret": "sec"}, "http://testserver/cb"))
+    api.post("/api/drive/sync")
+    services = st.services()
+    media_id = int(services.catalog.conn().execute("SELECT id FROM media WHERE name = 'beach.jpg'").fetchone()[0])
+    actions.rename_item(services, media_id, None, "dunes")
+
+    signed_in[0] = False
+    assert services.drive_outbox is not None
+    services.drive_outbox.flush()
+    status = api.get("/api/drive").json()
+    assert (status["waiting"], status["unsaved"], status["blocked_by"]) == (1, [], "sign_in")
+
+    finish(str(api.post("/api/drive/oauth/restart").json()["auth_url"]))
+    services.drive_outbox.flush()
+    status = api.get("/api/drive").json()
+    assert (status["waiting"], status["unsaved"], status["blocked_by"]) == (0, [], None)
+    assert renamed == ["dunes.jpg"]
 
 
 def test_switching_google_drive_accounts_resets_cached_drive_data(config: Config) -> None:

@@ -179,3 +179,27 @@ test("Settings hides local folders, keeps Change passphrase closed on refresh, a
     expect(iconRes.headers()["content-type"]).toContain(type);
   }
 });
+
+test("an expired Google sign-in says so and can be renewed without signing out", async ({ page, enter }) => {
+  await page.route("**/api/drive", async (route) => {
+    const response = await route.fetch();
+    const status = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({ response, json: { ...status, waiting: 2, unsaved: ["trip.zip"], blocked_by: "sign_in" } });
+  });
+  await page.route("**/api/drive/oauth/restart", (route) =>
+    route.fulfill({ json: { auth_url: "/?drive=connected" } }),
+  );
+  await enter();
+  await expect(page.getByText("Google sign-in expired")).toBeVisible();
+  await expect(page.getByText("Not on Drive: trip.zip")).toBeVisible();
+
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Google Drive" }).click();
+  const bar = page.locator(".statusbar");
+  await expect(bar.getByText("Sign in to Google Drive again in Settings, 2 waiting")).toBeVisible();
+  await expect(bar.getByText("trip.zip isn't on Google Drive")).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("status-bar.png") });
+
+  await page.getByRole("navigation", { name: "Library" }).getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Sign in again" }).click();
+  await expect(page).toHaveURL(/drive=connected/);
+});

@@ -147,7 +147,7 @@ def test_a_change_drive_refuses_is_not_applied_and_drive_wins(srv: Services, dri
     drive.delete(next(f.id for f in drive.list_all() if f.name == "night.heic"))
     flush(srv)
     assert srv.drive_outbox is not None
-    assert srv.drive_outbox.counts() == (0, 1)
+    assert srv.drive_outbox.counts() == (0, 0)
     gone = srv.catalog.conn().execute("SELECT status FROM media WHERE id = ?", (mid,)).fetchone()[0]
     assert gone == "missing"
 

@@ -18,6 +18,18 @@ class DriveRateLimitedError(DriveError):
     pass
 
 
+class DriveUnavailableError(DriveError):
+    pass
+
+
+class DriveFullError(DriveError):
+    pass
+
+
+class DriveSignInError(DriveError):
+    pass
+
+
 class ChangesTokenExpiredError(DriveError):
     pass
 
@@ -26,7 +38,8 @@ class DriveNotFoundError(DriveError):
     pass
 
 
-RETRYABLE: tuple[type[DriveError], ...] = (DriveOfflineError, DriveRateLimitedError)
+RETRYABLE: tuple[type[DriveError], ...] = (DriveOfflineError, DriveRateLimitedError, DriveUnavailableError)
+BLOCKED: tuple[type[DriveError], ...] = (DriveSignInError, DriveFullError)
 
 
 class ByteStream(Protocol):

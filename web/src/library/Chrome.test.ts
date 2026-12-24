@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { currentJob, isLibraryView, jobProgressText, type Place, uploadProgressText } from "./Chrome";
+import {
+  currentJob,
+  driveProblemText,
+  isLibraryView,
+  jobProgressText,
+  type Place,
+  unsavedText,
+  uploadProgressText,
+} from "./Chrome";
 import type { BatchJob } from "./types";
 
 describe("isLibraryView", () => {
@@ -100,5 +108,27 @@ describe("uploadProgressText", () => {
 
   it("says it is saving once everything was sent", () => {
     expect(uploadProgressText({ ...upload, sent: upload.size })).toBe("Saving trip.zip");
+  });
+});
+
+describe("driveProblemText", () => {
+  it("says what is stopping Drive changes", () => {
+    expect(driveProblemText({ blocked_by: null, last_error: null, waiting: 3 })).toBeNull();
+    expect(driveProblemText({ blocked_by: null, last_error: "DriveOfflineError", waiting: 0 })).toBe(
+      "Google Drive offline",
+    );
+    expect(driveProblemText({ blocked_by: "full", last_error: null, waiting: 2 })).toBe(
+      "Google Drive is full, 2 waiting",
+    );
+    expect(driveProblemText({ blocked_by: "sign_in", last_error: "OAuthError", waiting: 1 })).toBe(
+      "Sign in to Google Drive again in Settings, 1 waiting",
+    );
+  });
+});
+
+describe("unsavedText", () => {
+  it("names a single file and counts several", () => {
+    expect(unsavedText(["trip.zip"])).toBe("trip.zip isn't on Google Drive");
+    expect(unsavedText(["a.zip", "b.zip"])).toBe("2 files aren't on Google Drive");
   });
 });

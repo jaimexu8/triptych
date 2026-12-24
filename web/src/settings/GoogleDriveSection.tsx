@@ -1,19 +1,8 @@
 import { useEffect, useState } from "react";
 import { getJson, send } from "../api";
 import { formatBytes, formatDate } from "../library/format";
-import type { Settings } from "../library/types";
+import type { DriveStatus, Settings } from "../library/types";
 import { LocalSyncSection } from "./LocalSyncSection";
-
-interface DriveStatus {
-  connected: boolean;
-  waiting: number;
-  failed: number;
-  account: string | null;
-  root_folder_id: number | null;
-  indexed: boolean;
-  synced_at: number | null;
-  last_error: string | null;
-}
 
 interface DriveStorage {
   pinned_bytes: number;
@@ -121,6 +110,18 @@ export function GoogleDriveSection({
     }
   };
 
+  const onSignInAgain = async () => {
+    setConnecting(true);
+    setMessage(null);
+    try {
+      const res = await send<{ auth_url: string }>("POST", "/api/drive/oauth/restart");
+      window.location.assign(res.auth_url);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Could not start Google Drive sign-in.");
+      setConnecting(false);
+    }
+  };
+
   const onPickClientFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -192,12 +193,19 @@ export function GoogleDriveSection({
               <small>
                 {status.account ?? "Connected"}
                 {status.synced_at ? ` · Last synced ${formatDate(status.synced_at)}` : ""}
-                {status.waiting > 0 ? ` · ${String(status.waiting)} upload waiting` : ""}
-                {status.failed > 0 ? ` · ${String(status.failed)} failed` : ""}
-                {status.last_error ? ` · Error: ${status.last_error}` : ""}
+                {status.waiting > 0 ? ` · ${String(status.waiting)} waiting` : ""}
+                {status.unsaved.length > 0 ? ` · Not on Drive: ${status.unsaved.join(", ")}` : ""}
+                {status.blocked_by === "full" ? " · Google Drive is full" : ""}
+                {status.blocked_by === "sign_in" ? " · Google sign-in expired" : ""}
+                {!status.blocked_by && status.last_error ? ` · Error: ${status.last_error}` : ""}
               </small>
             </span>
             <div style={{ display: "flex", gap: 8 }}>
+              {status.blocked_by === "sign_in" && (
+                <button onClick={() => void onSignInAgain()} disabled={connecting}>
+                  {connecting ? "Redirecting to Google…" : "Sign in again"}
+                </button>
+              )}
               <button onClick={() => void onSync()} disabled={syncing}>
                 {syncing ? "Syncing…" : "Sync now"}
               </button>

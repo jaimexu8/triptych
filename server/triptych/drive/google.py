@@ -13,8 +13,11 @@ from triptych.drive.client import (
     ByteStream,
     ChangesTokenExpiredError,
     DriveError,
+    DriveFullError,
     DriveNotFoundError,
     DriveRateLimitedError,
+    DriveSignInError,
+    DriveUnavailableError,
 )
 from triptych.drive.model import FOLDER_MIME, Change, ChangesPage, DriveFile, FilesPage
 from triptych.drive.oauth import (
@@ -41,6 +44,7 @@ COST_DOWNLOAD = 200
 UPLOAD_CHUNK_BYTES = 32 * 256 * 1024
 DEFAULT_UNITS_PER_MIN = 260_000  # 80% of Drive's 325,000 units/min per-user quota
 TOKEN_REFRESH_MARGIN_S = 60
+_RATE_LIMIT_REASONS = frozenset({"rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded"})
 
 
 class RateLimiter:
@@ -298,10 +302,14 @@ class GoogleDriveClient:
             raise DriveNotFoundError(msg or url)
         if resp.status == 410:
             raise ChangesTokenExpiredError(msg or "changes token expired")
-        if resp.status == 429 or (
-            resp.status == 403 and bool(reasons & {"rateLimitExceeded", "userRateLimitExceeded"})
-        ):
+        if resp.status == 429 or (resp.status == 403 and bool(reasons & _RATE_LIMIT_REASONS)):
             raise DriveRateLimitedError(msg or "rate limit exceeded")
+        if resp.status == 403 and "storageQuotaExceeded" in reasons:
+            raise DriveFullError(msg or "Drive storage is full")
+        if resp.status == 401:
+            raise DriveSignInError(msg or "Drive sign-in expired")
+        if resp.status >= 500 or resp.status == 408:
+            raise DriveUnavailableError(f"Drive API error ({resp.status}): {msg}")
         raise DriveError(f"Drive API error ({resp.status}): {msg}")
 
     def _cache_thumb_link(self, raw: Mapping[str, Any]) -> None:
@@ -581,9 +589,12 @@ class GoogleDriveClient:
                 raise DriveError("file ended before the upload finished")
             end = offset + len(chunk)
             content_range = f"bytes {offset}-{end - 1}/{size}" if chunk else f"bytes */{size}"
-            resp = self._request(
-                "PUT", session, cost=COST_EDIT, headers={"Content-Range": content_range}, body=chunk, timeout=300.0
-            )
+            try:
+                resp = self._request(
+                    "PUT", session, cost=COST_EDIT, headers={"Content-Range": content_range}, body=chunk, timeout=300.0
+                )
+            except (DriveNotFoundError, ChangesTokenExpiredError) as exc:
+                raise DriveUnavailableError("the Drive upload session expired") from exc
             if resp.status in (200, 201):
                 raw = resp.json()
                 self._cache_thumb_link(raw)

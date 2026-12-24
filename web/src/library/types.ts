@@ -64,7 +64,8 @@ export interface DriveStatus {
   synced_at: number | null;
   last_error: string | null;
   waiting: number;
-  failed: number;
+  unsaved: string[];
+  blocked_by: "full" | "sign_in" | null;
 }
 
 export interface BrowsePage {

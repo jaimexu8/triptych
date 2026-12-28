@@ -61,12 +61,18 @@ def browse_page(
     q = _query(params, services)
     conn = services.catalog.conn()
     try:
-        nf, nm = browse.counts(conn, q)
-        items = browse.page(conn, q, offset, limit)
+        found = browse.listing(conn, q, offset, limit)
         crumbs = browse.breadcrumb(conn, q.folder_id) if q.view == "folder" and q.folder_id else []
     except browse.UnknownFolderError as exc:
         raise HTTPException(status_code=404, detail="no such folder") from exc
-    return {"total": nf + nm, "folders": nf, "media": nm, "offset": offset, "items": items, "breadcrumb": crumbs}
+    return {
+        "total": found.folders + found.media,
+        "folders": found.folders,
+        "media": found.media,
+        "offset": offset,
+        "items": found.items,
+        "breadcrumb": crumbs,
+    }
 
 
 @router.get("/browse/keys")

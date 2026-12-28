@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Generator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -145,6 +146,35 @@ def test_folder_view_search_filters_sibling_folders(conn: Connection) -> None:
     folder_names = [i["name"] for i in items if i["kind"] == "folder"]
     assert folder_names == ["sub"]
     assert "Another" not in folder_names
+
+
+def test_folder_view_search_matches_a_child_through_deeper_hits(conn: Connection) -> None:
+    with transaction(conn):
+        conn.execute(
+            "INSERT INTO folder (id, source, local_folder_id, parent_id, rel_path, name, name_key) VALUES "
+            "(4, 'local', 1, 2, 'sub/inner', 'inner', 'inner')"
+        )
+        conn.execute(
+            "INSERT INTO media (id, source, local_folder_id, folder_id, rel_path, name, name_key, type, ext, "
+            "size_bytes, mtime, status) VALUES (300, 'local', 1, 4, 'sub/inner/needle.jpg', 'needle.jpg', "
+            "'needle.jpg', 'image', 'jpg', 1, 1, 'ok')"
+        )
+    at_root = browse.page(conn, BrowseQuery(view="folder", folder_id=1, search="needle"), 0, 100)
+    assert [(i["kind"], i["name"]) for i in at_root] == [("folder", "sub")]
+    in_sub = browse.page(conn, BrowseQuery(view="folder", folder_id=2, search="needle"), 0, 100)
+    assert [(i["kind"], i["name"]) for i in in_sub] == [("folder", "inner")]
+
+
+def test_listing_totals_match_counts_on_every_page(conn: Connection) -> None:
+    for search in ("", "deep", "img", "tag:a", "zzz"):
+        for base in (BrowseQuery(view="all"), BrowseQuery(view="folder", folder_id=1)):
+            q = replace(base, search=search)
+            expected = browse.counts(conn, q)
+            every = browse.page(conn, q, 0, 100)
+            for offset in range(len(every) + 2):
+                found = browse.listing(conn, q, offset, 2)
+                assert (found.folders, found.media) == expected
+                assert found.items == every[offset : offset + 2]
 
 
 def test_search_includes_tagged_folder(conn: Connection) -> None:

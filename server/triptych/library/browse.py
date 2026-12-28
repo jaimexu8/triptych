@@ -236,6 +236,24 @@ def _folder_tag_match(conn: Connection, search: str) -> tuple[str, tuple[object,
     return sql, tuple(uniq)
 
 
+def _child_with_hits(conn: Connection, folder_id: int | None, s_where: str) -> tuple[str, tuple[object, ...]]:
+    if folder_id is None:
+        raise UnknownFolderError(None)
+    parent = _folder_row(conn, folder_id)
+    rel = str(parent["rel_path"])
+    prefix = rel + "/" if rel else ""
+    start = len(prefix) + 1
+    scope = "m.source = ?" + (" AND m.rel_path >= ? AND m.rel_path < ?" if rel else "")
+    scope_params = (parent["source"], prefix, rel + "0") if rel else (parent["source"],)
+    rest = "substr(m.rel_path, ?)"
+    hits = (
+        f"SELECT m.source, ? || substr(m.rel_path, ?, instr({rest}, '/') - 1) FROM media m "
+        f"WHERE m.status != 'missing' AND NOT {archived_media()} AND {scope} AND instr({rest}, '/') > 0 "
+        f"AND ({s_where})"
+    )
+    return f"(f.source, f.rel_path) IN ({hits})", (prefix, start, start, *scope_params, start)
+
+
 def _folder_search_match(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[object, ...]]:
     s_where, s_params = compile_query(q.search, conn, q.folder_id)
     name_sql, name_params = _folder_name_match(q.search)
@@ -243,21 +261,16 @@ def _folder_search_match(conn: Connection, q: BrowseQuery) -> tuple[str, tuple[o
     # In folder view, any descendant hit makes a child navigable. Elsewhere, only the
     # immediate parent of matching media (plus name/tag hits) to avoid flooding roots.
     if q.view == "folder":
-        scope = (
-            "m.source = f.source "
-            "AND (f.rel_path = '' OR (m.rel_path >= f.rel_path || '/' AND m.rel_path < f.rel_path || '0'))"
-        )
-        media_exists = (
-            "EXISTS (SELECT 1 FROM media m WHERE m.status != 'missing' AND NOT "
-            f"{archived_media()} AND {scope} AND ({s_where}))"
-        )
+        hits_sql, hits_params = _child_with_hits(conn, q.folder_id, s_where)
+        media_hit = (hits_sql, (*hits_params, *s_params))
     else:
-        media_exists = (
-            "EXISTS (SELECT 1 FROM media m WHERE m.folder_id = f.id AND m.status != 'missing' AND NOT "
-            f"{archived_media()} AND ({s_where}))"
+        media_hit = (
+            "f.id IN (SELECT m.folder_id FROM media m WHERE m.status != 'missing' AND NOT "
+            f"{archived_media()} AND ({s_where}))",
+            tuple(s_params),
         )
-    sql = f"(({name_sql}) OR ({tag_sql}) OR ({media_exists}))"
-    return sql, (*name_params, *tag_params, *s_params)
+    sql = f"(({name_sql}) OR ({tag_sql}) OR ({media_hit[0]}))"
+    return sql, (*name_params, *tag_params, *media_hit[1])
 
 
 def _folder_scope(q: BrowseQuery) -> tuple[str, tuple[object, ...]] | None:
@@ -294,15 +307,30 @@ def _folder_order_sql(q: BrowseQuery) -> tuple[str, tuple[object, ...]]:
     return f"CASE WHEN {name_sql} THEN 0 ELSE 1 END, {base}", name_params
 
 
-def counts(conn: Connection, q: BrowseQuery) -> tuple[int, int]:
+def _folder_total(conn: Connection, q: BrowseQuery) -> int:
     fw = _folder_where(conn, q)
+    return int(conn.execute(f"SELECT count(*) FROM folder f WHERE {fw[0]}", fw[1]).fetchone()[0]) if fw else 0
+
+
+def _media_total(conn: Connection, q: BrowseQuery) -> int:
     mw = _media_where(conn, q)
-    nf = conn.execute(f"SELECT count(*) FROM folder f WHERE {fw[0]}", fw[1]).fetchone()[0] if fw else 0
-    nm = conn.execute(f"SELECT count(*) FROM media m WHERE {mw[0]}", mw[1]).fetchone()[0] if mw else 0
-    return int(nf), int(nm)
+    return int(conn.execute(f"SELECT count(*) FROM media m WHERE {mw[0]}", mw[1]).fetchone()[0]) if mw else 0
 
 
-def _media_rows(conn: Connection, q: BrowseQuery, offset: int, limit: int, columns: str) -> list[Row]:
+def counts(conn: Connection, q: BrowseQuery) -> tuple[int, int]:
+    return _folder_total(conn, q), _media_total(conn, q)
+
+
+def _window_total(q: BrowseQuery) -> str:
+    # A search visits every match anyway; plain browsing stops at the page, so it counts separately.
+    return "count(*) OVER ()" if q.search else "NULL"
+
+
+def _total_of(rows: list[Row]) -> int | None:
+    return None if not rows or rows[0]["total"] is None else int(rows[0]["total"])
+
+
+def _media_rows(conn: Connection, q: BrowseQuery, offset: int, limit: int) -> list[Row]:
     mw = _media_where(conn, q)
     if mw is None or limit <= 0:
         return []
@@ -310,8 +338,10 @@ def _media_rows(conn: Connection, q: BrowseQuery, offset: int, limit: int, colum
         order, args = "m.last_opened_at DESC, m.id DESC", ()
     else:
         order, args = media_order(q.sort, q.desc, q.seed)
-    picked = f"SELECT m.id FROM media m WHERE {mw[0]} ORDER BY {order} LIMIT ? OFFSET ?"
-    sql = f"SELECT {columns} FROM ({picked}) p JOIN media m ON m.id = p.id {_THUMB_JOIN} ORDER BY {order}"
+    picked = f"SELECT m.id, {_window_total(q)} AS total FROM media m WHERE {mw[0]} ORDER BY {order} LIMIT ? OFFSET ?"
+    sql = (
+        f"SELECT {MEDIA_COLUMNS}, p.total FROM ({picked}) p JOIN media m ON m.id = p.id {_THUMB_JOIN} ORDER BY {order}"
+    )
     return conn.execute(sql, (*mw[1], *args, limit, offset, *args)).fetchall()
 
 
@@ -320,17 +350,18 @@ def _folder_rows(conn: Connection, q: BrowseQuery, offset: int, limit: int) -> l
     if fw is None or limit <= 0:
         return []
     order_sql, order_params = _folder_order_sql(q)
+    picked = (
+        f"SELECT f.id, {_window_total(q)} AS total FROM folder f WHERE {fw[0]} ORDER BY {order_sql} LIMIT ? OFFSET ?"
+    )
     sql = (
         "SELECT f.id, f.name, f.rel_path, "
         "(f.important = 1 OR EXISTS (SELECT 1 FROM folder a WHERE a.important = 1 AND a.source = f.source "
         "AND a.id != f.id "
         "AND (a.rel_path = '' OR substr(f.rel_path, 1, length(a.rel_path) + 1) = a.rel_path || '/'))) AS important, "
-        "(SELECT count(*) FROM folder_tag ft WHERE ft.folder_id = f.id) AS tag_count "
-        "FROM folder f "
-        f"WHERE {fw[0]} "
-        f"ORDER BY {order_sql} LIMIT ? OFFSET ?"
+        "(SELECT count(*) FROM folder_tag ft WHERE ft.folder_id = f.id) AS tag_count, p.total "
+        f"FROM ({picked}) p JOIN folder f ON f.id = p.id ORDER BY {order_sql}"
     )
-    return conn.execute(sql, (*fw[1], *order_params, limit, offset)).fetchall()
+    return conn.execute(sql, (*fw[1], *order_params, limit, offset, *order_params)).fetchall()
 
 
 def media_item(row: Row) -> dict[str, object]:
@@ -372,14 +403,27 @@ def folder_item(row: Row) -> dict[str, object]:
     }
 
 
+@dataclass(frozen=True)
+class Listing:
+    folders: int
+    media: int
+    items: list[dict[str, object]]
+
+
+def listing(conn: Connection, q: BrowseQuery, offset: int, limit: int) -> Listing:
+    folder_rows = _folder_rows(conn, q, offset, limit)
+    nf = _total_of(folder_rows)
+    if nf is None:
+        nf = _folder_total(conn, q)
+    media_rows = _media_rows(conn, q, max(0, offset - nf), limit - len(folder_rows))
+    nm = _total_of(media_rows)
+    if nm is None:
+        nm = _media_total(conn, q)
+    return Listing(nf, nm, [folder_item(r) for r in folder_rows] + [media_item(r) for r in media_rows])
+
+
 def page(conn: Connection, q: BrowseQuery, offset: int, limit: int) -> list[dict[str, object]]:
-    nf, _ = counts(conn, q)
-    items: list[dict[str, object]] = []
-    if offset < nf:
-        items += [folder_item(r) for r in _folder_rows(conn, q, offset, min(limit, nf - offset))]
-    remaining = limit - len(items)
-    items += [media_item(r) for r in _media_rows(conn, q, max(0, offset - nf), remaining, MEDIA_COLUMNS)]
-    return items
+    return listing(conn, q, offset, limit).items
 
 
 def keys(conn: Connection, q: BrowseQuery, offset: int, limit: int) -> list[str]:

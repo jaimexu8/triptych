@@ -41,23 +41,22 @@ def test_compile_plain_text(catalog_conn: Connection) -> None:
 def test_compile_tag_path_and_shortened(catalog_conn: Connection) -> None:
     where, params = compile_query("tag:alice", catalog_conn)
     assert "media_tag WHERE tag_id IN (?)" in where
-    assert params == [1, 1]
+    assert set(params) == {1}
 
     where2, params2 = compile_query("tag:People/Family/Alice", catalog_conn)
     assert "media_tag WHERE tag_id IN (?)" in where2
-    assert params2 == [1, 1]
+    assert set(params2) == {1}
 
     _, params3 = compile_query("tag:Family/Alice", catalog_conn)
-    assert params3 == [1, 1]
+    assert set(params3) == {1}
 
 
 def test_compile_tag_inclusive_and_exact(catalog_conn: Connection) -> None:
     _, params = compile_query("tag:People", catalog_conn)
     assert set(params) == {10, 11, 1}
-    assert len(params) == 6
 
     where_exact, params_exact = compile_query("tag:=People", catalog_conn)
-    assert params_exact == [10, 10]
+    assert set(params_exact) == {10}
     assert "media_tag WHERE tag_id IN (?)" in where_exact
 
 
@@ -69,7 +68,7 @@ def test_compile_tag_group_alias(catalog_conn: Connection) -> None:
 
 def test_compile_tag_wildcard_children(catalog_conn: Connection) -> None:
     where, params = compile_query("tag:People/*", catalog_conn)
-    assert params == [11, 11]
+    assert set(params) == {11}
     assert "media_tag WHERE tag_id IN (?)" in where
 
 
@@ -106,7 +105,7 @@ def test_compile_negated_quoted_tag_excludes_tagged_media(catalog_conn: Connecti
         assert params == expected_params
         assert "media_fts" not in where
         assert "media_tag WHERE tag_id IN (?)" in where
-        assert params == [3, 3]
+        assert set(params) == {3}
         rows = catalog_conn.execute(
             f"SELECT m.id FROM media m WHERE {where} ORDER BY m.id",
             params,
@@ -139,3 +138,21 @@ def test_tag_filter_matches_files_inside_a_tagged_folder(catalog_conn: Connectio
     assert ids("tag:trip") == [10]
     assert ids("-tag:trip") == [11, 12]
     assert ids("is:untagged") == [10, 11, 12]
+
+
+def test_tag_on_a_root_folder_matches_every_file_of_that_source(catalog_conn: Connection) -> None:
+    with catalog_conn:
+        catalog_conn.execute("INSERT INTO tag (id, name) VALUES (9, 'mine')")
+        catalog_conn.execute(
+            "INSERT INTO folder (id, source, rel_path, name, name_key) VALUES (60, 'drive', '', 'Drive', 'drive')"
+        )
+        catalog_conn.execute("INSERT INTO folder_tag (folder_id, tag_id) VALUES (60, 9)")
+        catalog_conn.execute(
+            "INSERT INTO media (id, source, rel_path, name, name_key, type, ext, mtime) VALUES "
+            "(20, 'drive', 'top.jpg', 'top.jpg', 'top.jpg', 'image', 'jpg', 1), "
+            "(21, 'drive', 'a/b/deep.jpg', 'deep.jpg', 'deep.jpg', 'image', 'jpg', 1), "
+            "(22, 'local', 'top.jpg', 'top.jpg', 'top.jpg', 'image', 'jpg', 1)"
+        )
+    where, params = compile_query("tag:mine", catalog_conn)
+    rows = catalog_conn.execute(f"SELECT m.id FROM media m WHERE {where} ORDER BY m.id", params).fetchall()
+    assert [int(r[0]) for r in rows] == [20, 21]

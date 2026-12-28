@@ -180,14 +180,16 @@ def find_tag_ids(conn: Connection, path_or_name: str, *, exact: bool = False, ch
 
 def tagged_condition(tag_ids: list[int], alias: str = "m") -> tuple[str, list[int]]:
     placeholders = ",".join("?" for _ in tag_ids)
-    m = alias
+    tagged_folders = f"folder_tag ft JOIN folder f ON f.id = ft.folder_id WHERE ft.tag_id IN ({placeholders})"
     sql = (
-        f"({m}.id IN (SELECT media_id FROM media_tag WHERE tag_id IN ({placeholders})) OR EXISTS ("
-        "SELECT 1 FROM folder_tag ft JOIN folder f ON f.id = ft.folder_id "
-        f"WHERE ft.tag_id IN ({placeholders}) AND f.source = {m}.source "
-        f"AND (f.rel_path = '' OR substr({m}.rel_path, 1, length(f.rel_path) + 1) = f.rel_path || '/')))"
+        f"{alias}.id IN (SELECT media_id FROM media_tag WHERE tag_id IN ({placeholders}) "
+        "UNION ALL SELECT tm.id FROM media tm JOIN "
+        f"(SELECT f.source, f.rel_path FROM {tagged_folders} AND f.rel_path != '') tf ON tm.source = tf.source "
+        "AND tm.rel_path >= tf.rel_path || '/' AND tm.rel_path < tf.rel_path || '0' "
+        f"UNION ALL SELECT tm.id FROM media tm WHERE tm.source IN (SELECT f.source FROM {tagged_folders} "
+        "AND f.rel_path = ''))"
     )
-    return sql, [*tag_ids, *tag_ids]
+    return sql, [*tag_ids, *tag_ids, *tag_ids]
 
 
 class Compiler:
